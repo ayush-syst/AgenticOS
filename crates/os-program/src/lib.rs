@@ -7,9 +7,30 @@ use alloc::vec::Vec;
 use core::arch::asm;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU32, Ordering};
-use os_core::abi::{self, Ended, GIFTS, MESSAGE, Wait, call, error, news, right};
+use os_core::abi::{self, Ended, GIFTS, MESSAGE, Wait, error, news, right};
 use os_core::image;
 use os_core::pages::PAGE;
+
+#[doc(hidden)]
+pub use os_core::abi::call as abi_call;
+
+/// The same, for calls that write to no address.
+macro_rules! ask {
+    // SAFETY: these calls change nothing in our memory, or only what the caller lent them.
+    ($what:ident $(, $with:expr)*) => {{
+        let (given, mut with): (&[u64], _) = (&[$($with as u64),*], [0; 6]);
+        with[..given.len()].copy_from_slice(given);
+        unsafe { $crate::ask($crate::abi_call::$what, with) }
+    }};
+}
+
+pub mod clients;
+pub mod disk;
+pub mod input;
+pub mod machine;
+pub mod manager;
+pub mod picture;
+pub mod virtio;
 
 pub type Answer<T = u64> = Result<T, i64>;
 
@@ -26,16 +47,6 @@ pub unsafe fn ask(what: u64, with: [u64; 6]) -> Answer {
             lateout("rcx") _, lateout("r11") _, options(nostack))
     }
     if answer < 0 { Err(answer) } else { Ok(answer as u64) }
-}
-
-/// The same, for calls that write to no address.
-macro_rules! ask {
-    // SAFETY: these calls change nothing in our memory, or only what the caller lent them.
-    ($what:ident $(, $with:expr)*) => {{
-        let (given, mut with): (&[u64], _) = (&[$($with as u64),*], [0; 6]);
-        with[..given.len()].copy_from_slice(given);
-        unsafe { ask(call::$what, with) }
-    }};
 }
 
 /// A thing that we may use. When it goes away, we may not any more.
@@ -99,6 +110,21 @@ pub fn look(from: &Handle) -> Answer<Message> {
     Ok(Message { bytes, handles: handles[..sizes[1] as usize].iter().map(|n| Handle(*n)).collect() })
 }
 
+/// Numbers as bytes, for a message.
+pub fn pack(numbers: &[u64]) -> Vec<u8> {
+    numbers.iter().flat_map(|n| n.to_le_bytes()).collect()
+}
+
+/// The first `N` numbers of a message, and the bytes behind them.
+pub fn unpack<const N: usize>(bytes: &[u8]) -> Option<([u64; N], &[u8])> {
+    let (head, rest) = bytes.split_at_checked(8 * N)?;
+    let mut all = [0; N];
+    for (n, b) in all.iter_mut().zip(head.as_chunks::<8>().0) {
+        *n = u64::from_le_bytes(*b);
+    }
+    Some((all, rest))
+}
+
 /// Waits for the next message.
 pub fn receive(from: &Handle) -> Answer<Message> {
     loop {
@@ -129,6 +155,10 @@ pub fn end(code: u64) -> ! {
 
 pub fn memory(size: usize) -> Answer<Handle> {
     ask!(MEMORY, size).map(|h| Handle(h as u32))
+}
+
+pub fn size(memory: &Handle) -> Answer<usize> {
+    ask!(SIZE, memory.0).map(|n| n as usize)
 }
 
 /// Puts memory at an address of ours, which the kernel chooses.
@@ -189,6 +219,11 @@ pub fn log_to(log: Handle) {
 
 pub fn log() -> u32 {
     LOG.load(Ordering::Relaxed)
+}
+
+/// For another program that may also write there.
+pub fn log_copy() -> Answer<Handle> {
+    ask!(COPY, log(), right::ALL).map(|h| Handle(h as u32))
 }
 
 pub struct Log;

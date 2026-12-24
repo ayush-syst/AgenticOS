@@ -63,6 +63,21 @@ numbers! {
         SIZE = 24,
         /// (address): where the thread has its own data
         OWN_DATA = 25,
+        /// (machine, first, count) -> handle for these ports
+        PORTS = 26,
+        /// (ports, which of them, bytes: 1, 2 or 4) -> value
+        IN = 27,
+        /// (ports, which of them, bytes, value)
+        OUT = 28,
+        /// (machine, place, bytes) -> handle for the memory of a device
+        DEVICE = 29,
+        /// (machine, bytes, place for the place) -> handle for memory in one piece, for a device
+        SHARED = 30,
+        /// (machine, line or `MESSAGE_LINE`, place for address and value) -> handle for an event.
+        /// The kernel sets it at each interrupt. A device that sends messages gets address and value.
+        INTERRUPT = 31,
+        /// (program) -> so many billionths of a second it had the processor
+        RAN = 32,
     }
 }
 
@@ -119,8 +134,12 @@ numbers! {
 /// The largest message, and the most handles in one.
 pub const MESSAGE: usize = 64 << 10;
 pub const GIFTS: usize = 8;
+/// No old line: the device sends a message for an interrupt.
+pub const MESSAGE_LINE: u64 = 256;
 /// Wait for ever.
 pub const NEVER: u64 = u64::MAX;
+/// In billionths.
+pub const SECOND: u64 = 1_000_000_000;
 /// Addresses of programs end here.
 pub const END: u64 = 0x7FFF_FFFF_0000;
 

@@ -16,6 +16,39 @@ pub fn find<'a>(root: u64, name: &[u8; 4], mut bytes: impl FnMut(u64, usize) -> 
     all.get(36..)?.as_chunks::<8>().0.iter().filter_map(|at| list(u64::from_le_bytes(*at))).find(|l| l.starts_with(name))
 }
 
+/// Which old interrupt line arrives where ("MADT").
+#[derive(Debug, PartialEq)]
+pub struct Lines {
+    /// The place of the chip that collects them.
+    pub at: u64,
+    /// Where each line arrives, if it is quick: it says something only once.
+    pub to: [Option<u8>; 16],
+}
+
+impl Lines {
+    pub fn read(list: &[u8]) -> Option<Lines> {
+        let mut lines = Lines { at: 0, to: core::array::from_fn(|n| Some(n as u8)) };
+        let mut rest = list.get(44..)?;
+        while let [kind, size, ..] = *rest
+            && size >= 2
+        {
+            let (one, more) = rest.split_at_checked(size.into())?;
+            let n = |at| number::<4>(one, at).unwrap_or(0) as u32;
+            match kind {
+                // Only the first chip has the old lines.
+                1 if n(8) == 0 => lines.at = n(4).into(),
+                2 => {
+                    let quick = number::<2>(one, 8)? >> 2 & 3 != 3;
+                    *lines.to.get_mut(usize::from(one[3]))? = u8::try_from(n(4)).ok().filter(|to| quick && *to < 24);
+                }
+                _ => {}
+            }
+            rest = more;
+        }
+        (lines.at != 0).then_some(lines)
+    }
+}
+
 /// Numbers of ports ("FADT").
 #[derive(Debug, PartialEq)]
 pub struct Power {
@@ -53,6 +86,24 @@ impl Power {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_lines_arrive_where_the_list_says() {
+        let mut list = vec![0; 44];
+        list.extend([0, 8, 0, 0, 1, 0, 0, 0]); // a processor
+        list.extend([1, 12, 0, 0, 0, 0, 0xC0, 0xFE, 0, 0, 0, 0]);
+        list.extend([1, 12, 0, 0, 0, 0, 0xD0, 0xFE, 24, 0, 0, 0]);
+        list.extend([2, 10, 0, 0, 2, 0, 0, 0, 0, 0]);
+        list.extend([2, 10, 0, 9, 9, 0, 0, 0, 13, 0]); // a slow one
+        let lines = Lines::read(&list).unwrap();
+        assert_eq!((lines.at, lines.to[0], lines.to[1], lines.to[9], lines.to[12]), (0xFEC0_0000, Some(2), Some(1), None, Some(12)));
+        for end in 0..list.len() {
+            let _ = Lines::read(&list[..end]);
+        }
+        list.extend([7, 0]); // it has no size
+        assert!(Lines::read(&list).is_some());
+        assert_eq!(Lines::read(&list[..52]), None);
+    }
 
     #[test]
     fn the_right_list_is_found() {

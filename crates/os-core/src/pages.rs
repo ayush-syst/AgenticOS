@@ -40,6 +40,21 @@ impl<'a> Pages<'a> {
         None
     }
 
+    /// So many pages that nobody has, one after the other. Gives the first number.
+    pub fn take_row(&mut self, count: usize) -> Option<usize> {
+        let mut row = 0;
+        for page in self.from * 64..self.used.len() * 64 {
+            row = if self.used[page / 64] >> (page % 64) & 1 == 0 { row + 1 } else { 0 };
+            if row == count {
+                let first = page + 1 - count;
+                (first..=page).for_each(|p| self.used[p / 64] |= 1 << (p % 64));
+                self.free -= count;
+                return Some(first);
+            }
+        }
+        None
+    }
+
     pub fn give(&mut self, page: usize) {
         let (word, bit) = (page / 64, 1 << (page % 64));
         assert!(self.used[word] & bit != 0, "page {page} is free already");
@@ -77,5 +92,17 @@ mod tests {
         let mut p = Pages::new(&mut bits);
         p.give(7);
         p.give(7);
+    }
+
+    #[test]
+    fn a_row_has_no_holes() {
+        let mut bits = [0; 4];
+        let mut pages = Pages::new(&mut bits);
+        (3..200).filter(|p| *p != 70).for_each(|p| pages.give(p));
+        assert_eq!(pages.take_row(67), Some(3));
+        assert_eq!(pages.take_row(67), Some(71), "70 is a hole");
+        assert_eq!((pages.take_row(63), pages.free()), (None, 62));
+        assert_eq!((pages.take_row(62), pages.free(), pages.take()), (Some(138), 0, None));
+        assert_eq!(pages.take_row(1), None);
     }
 }

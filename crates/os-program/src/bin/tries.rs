@@ -8,9 +8,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::hint::black_box;
-use os_core::abi::{self, Ended, GIFTS, MESSAGE, Wait, call, error, news, right, why};
+use os_core::abi::{self, Ended, GIFTS, MESSAGE, SECOND, Wait, call, error, news, right, why};
 use os_core::pages::PAGE;
-use os_program::{Answer, Handle, ask, channel, end, ended, log, log_to, look, map, memory, now, receive, say, send, sleep, start, wait};
+use os_program::clients::{Disk, Line, Picture, events};
+use os_program::disk::SECTOR;
+use os_program::machine::Shared;
+use os_program::manager::{Manager, drive, form, name};
+use os_program::{Answer, Handle, ask, channel, end, ended, log, log_to, look, map, memory, now, pack, receive, say, send, sleep, start, wait};
 
 const MB: usize = 1 << 20;
 
@@ -25,7 +29,10 @@ fn raw(what: u64, with: &[u64]) -> Answer {
 fn begin(from: Handle) {
     let Ok(mut m) = receive(&from) else { return };
     log_to(m.handles.remove(0));
-    if !m.bytes.is_empty() {
+    if m.bytes.first().is_some_and(|b| *b != 0) {
+        if ["disk", "keys", "mouse", "screen"].contains(&name(&m.bytes)) {
+            drive(name(&m.bytes.clone()), &from, m);
+        }
         return role(core::str::from_utf8(&m.bytes).unwrap_or_default(), &from, m.handles);
     }
     let files = m.handles.remove(0);
@@ -55,6 +62,198 @@ fn begin(from: Handle) {
         say!("TEST {name}: ok");
     }
     say!("PROGRAMS: all passed");
+    let machine = m.handles.remove(0);
+    the_machine(&machine);
+    let screen = m.handles.pop().zip(form(&m.bytes));
+    let mut manager = Manager::new(machine, screen, me);
+    manager.open = true;
+    let (p, side) = child(me, "try drivers", 64 * MB, vec![]);
+    manager.serve(side, &["disk0", "disk1", "disk7", "keys0", "mouse0", "screen0"]);
+    let (greedy, side) = child(me, "try too much", 2 * MB, vec![]);
+    manager.serve(side, &["disk0", "screen0"]);
+    manager.run();
+    let end = ended(&p).unwrap();
+    assert_eq!((end.why, end.code), (why::DONE, 0), "{end:x?}");
+    // It used up its own memory, so it may have ended because of that. No other program may.
+    let end = ended(&greedy).unwrap();
+    assert!((end.why, end.code) == (why::DONE, 0) || end.why == why::MEMORY, "{end:x?}");
+    say!("DRIVERS: all passed");
+}
+
+/// What the right to use devices does not allow, and what nobody can do without it.
+fn the_machine(machine: &Handle) {
+    let (m, page) = (machine.0.into(), PAGE as u64);
+    let place = &raw const DATA as u64;
+    for (what, with) in [(call::PORTS, [log().into(), 0x60, 1]), (call::DEVICE, [log().into(), 0xFE00_0000, page]), (call::SHARED, [log().into(), page, place]), (call::INTERRUPT, [log().into(), 1, place])] {
+        assert_eq!(raw(what, &with), Err(error::HANDLE));
+    }
+    let less = machine.copy(right::READ).unwrap();
+    assert_eq!(raw(call::PORTS, &[less.0.into(), 0x60, 1]), Err(error::RIGHT));
+    for (first, count) in [(0x60, 0), (0xFFFF, 2), (0x1_0000, 1), (0, 0x1_0000), (u64::MAX, 1)] {
+        assert_eq!(raw(call::PORTS, &[m, first, count]), Err(error::VALUE), "{first:x}");
+    }
+    // Only these ports, and all bytes of them.
+    let ports = Handle(raw(call::PORTS, &[m, 0x60, 5]).unwrap() as u32);
+    let p = ports.0.into();
+    assert!(raw(call::IN, &[p, 4, 1]).is_ok());
+    for (at, size) in [(5, 1), (4, 2), (2, 4), (0, 3), (0, 0), (u64::MAX, 1)] {
+        assert_eq!(raw(call::IN, &[p, at, size]), Err(error::VALUE), "{at} {size}");
+        assert_eq!(raw(call::OUT, &[p, at, size, 0]), Err(error::VALUE), "{at} {size}");
+    }
+    // Normal memory and the kernel's own chips are no devices.
+    for (at, size) in [(0x10_0000, page), (0, page), (0x20_0000, 1 << 31), (0xFEE0_0000, page), (0xFEC0_0000, page), (0xFEBF_F000, 2 * page), (0xE000_0001, page), (0xE000_0000, 0), (u64::MAX - 4095, page), (1 << 60, page)] {
+        assert_eq!(raw(call::DEVICE, &[m, at, size]), Err(error::VALUE), "{at:x}");
+    }
+    // The kernel itself never goes into the memory of a device for us. (Nothing is at this place.)
+    let device = Handle(raw(call::DEVICE, &[m, 0xF_0000_0000, page]).unwrap() as u32);
+    let at = map(&device, PAGE, right::READ | right::WRITE).unwrap() as u64;
+    assert_eq!(raw(call::CHANNEL, &[at]), Err(error::ADDRESS));
+    assert_eq!(raw(call::SAY, &[log().into(), at, 8]), Err(error::ADDRESS));
+    // Memory in one piece counts, and it is empty.
+    assert_eq!(raw(call::SHARED, &[m, 0, place]), Err(error::VALUE));
+    assert_eq!(raw(call::SHARED, &[m, 1 << 40, place]), Err(error::VALUE));
+    let before = raw(call::FREE, &[log().into()]).unwrap();
+    let mut where_ = 0u64;
+    let shared = Handle(raw(call::SHARED, &[m, 16 * page, &raw mut where_ as u64]).unwrap() as u32);
+    assert!(where_ != 0 && where_.is_multiple_of(page));
+    assert_eq!(raw(call::FREE, &[log().into()]).unwrap(), before - 16);
+    let all = Shared::new(&shared).unwrap();
+    assert!((0..16 * PAGE).step_by(8).all(|n| all.get::<u64>(n) == 0));
+    drop((all, shared));
+    assert_eq!(raw(call::INTERRUPT, &[m, 99, 0]), Err(error::VALUE), "there is no such line");
+    say!("TEST the machine: ok");
+}
+
+/// Ends a driver: somebody stops it, or it makes a mistake because its commands are gone.
+fn break_it(p: &Handle, mistake: bool) {
+    let done = if mistake { raw(call::UNMAP, &[p.0.into(), 0x1_0000_0000, 1 << 30]) } else { raw(call::STOP, &[p.0.into()]) };
+    done.unwrap();
+}
+
+/// Wants more than it may have. No driver ends because of that.
+fn greedy(manager: &Handle) {
+    for name in ["disk1", "keys0", "disk7", ""] {
+        assert_eq!(Line::new(manager, name).err(), Some(error::RIGHT), "{name}");
+    }
+    let lines: Vec<_> = (0..70).map(|_| Line::new(manager, "disk0").unwrap()).collect();
+    let open = lines.iter().filter(|l| receive_soon(&l.to) != Some(error::CLOSED)).count();
+    assert_eq!(open, 1, "one place for each program");
+    assert!(Disk(lines.into_iter().last().unwrap()).read(0, 1).is_ok());
+    say!("TEST a program that wants too much: ok");
+    // It can't pay for the memory in which it paints. The test outside counts the ends of the driver.
+    match Picture::new(manager) {
+        Err(e) => assert!([error::MEMORY, error::EMPTY].contains(&e), "{e}"),
+        Ok(_) => panic!("2 MB are not enough for that"),
+    }
+}
+
+/// The error of this channel after a moment, if there is one.
+fn receive_soon(from: &Handle) -> Option<i64> {
+    let mut one = [Wait { handle: from.0, want: news::MESSAGE, got: 0 }];
+    let _ = wait(&mut one, now() + SECOND / 100);
+    os_program::look(from).err()
+}
+
+fn drivers(manager: &Handle) -> Answer<()> {
+    // The system's disk. It is read-only.
+    let mut system = Disk::new(manager, "disk0")?;
+    let (sectors, read_only) = system.info()?;
+    assert!(sectors > 1000 && read_only);
+    let first = system.read(0, 1)?;
+    assert_eq!(first[510..], [0x55, 0xAA]);
+    assert_eq!(system.write(0, &first).unwrap_err(), error::RIGHT);
+    for (at, count) in [(sectors, 1), (sectors - 1, 2), (u64::MAX, 1), (0, 0), (0, 65), (0, usize::MAX)] {
+        assert_eq!(system.read(at, count).unwrap_err(), error::VALUE, "{at} {count}");
+    }
+    assert_eq!(system.read(sectors - 64, 64)?.len(), 64 * SECTOR);
+    assert_eq!(Line::new(manager, "disk7").err(), Some(error::EMPTY));
+    // While nobody wants something, no driver gets the processor.
+    let quiet: Vec<_> = ["disk0", "keys0", "screen0"].iter().filter_map(|n| Line::new(manager, n).ok()?.program).collect();
+    sleep(SECOND / 5);
+    let ran = || quiet.iter().map(|p| raw(call::RAN, &[p.0.into()]).unwrap()).collect::<Vec<_>>();
+    let before = ran();
+    sleep(SECOND / 2);
+    assert_eq!(ran(), before, "they sleep");
+    assert!(before.iter().all(|n| *n > 0));
+    say!("TEST the system's disk: ok");
+
+    let Ok(mut disk) = Disk::new(manager, "disk1") else {
+        say!("there is no second disk");
+        return Ok(());
+    };
+    let pattern = |n: u8| (0..64 * SECTOR).map(|i| (i / 7) as u8 ^ n).collect::<Vec<u8>>();
+    assert!(!disk.info()?.1);
+    assert_eq!(disk.write(3, &[1; 100]).unwrap_err(), error::VALUE);
+    for (n, mistake) in [(1u8, false), (2, true)] {
+        disk.write(u64::from(n) * 100, &pattern(n))?;
+        disk.keep()?;
+        // The driver ends while it has an order.
+        let program = disk.0.program.take().unwrap();
+        let mut order = pack(&[1, 1000, 64]);
+        order.extend(pattern(9));
+        send(&disk.0.to, &order, vec![])?;
+        break_it(&program, mistake);
+        assert_eq!(ended(&program)?.why, if mistake { why::FAULT } else { why::STOPPED });
+        disk.write(1000, &pattern(9))?;
+        assert!((1..=n).all(|n| disk.read(u64::from(n) * 100, 64).unwrap() == pattern(n)), "all is still there");
+        assert!(system.0.program.is_some() && system.read(0, 1)? == first, "the other disk goes on");
+    }
+    disk.keep()?;
+    say!("TEST the second disk: ok");
+
+    let mut picture = Picture::new(manager)?;
+    let mut keys = Line::new(manager, "keys0")?;
+    let mut mouse = Line::new(manager, "mouse0")?;
+    let [width, height, ..] = picture.form.map(|n| n as usize);
+    for (n, mistake) in [(0, false), (1, true), (2, true)] {
+        // The test outside looks at the screen, presses a key and clicks.
+        picture.dots.fill([0xFF0000, 0x00FF00, 0x0000FF][n]);
+        picture.show([0, 0, width, height])?;
+        picture.show([usize::MAX, 5, usize::MAX, usize::MAX])?; // nothing is there
+        say!("look: {n}");
+        let next = |line: &mut Line, count: usize| {
+            let mut all = vec![];
+            while all.len() < count {
+                wait(&mut [Wait { handle: line.to.0, want: news::MESSAGE, got: 0 }], abi::NEVER).unwrap();
+                all.extend(events(line).unwrap());
+            }
+            all
+        };
+        assert_eq!(next(&mut keys, 4), [[1, 30, 1], [1, 30, 0], [1, 48, 1], [1, 48, 0]], "a and b");
+        // It moves there before it presses, and again before it lets go.
+        let all = next(&mut mouse, 6);
+        for (half, down) in all.chunks(3).zip([1, 0]) {
+            let place = |n: usize| half[n][..2] == [3, n as u64] && (8000..8400).contains(&half[n][2]);
+            assert!(place(0) && place(1) && half[2] == [1, 0x110, down], "{all:?}");
+        }
+        if n == 2 {
+            break;
+        }
+        for line in [&mut picture.line, &mut keys, &mut mouse] {
+            let p = line.program.take().unwrap();
+            break_it(&p, mistake);
+            // Who sleeps makes no mistake, so this wakes it.
+            let _ = send(&line.to, b"", vec![]);
+            assert_eq!(ended(&p)?.why, if mistake { why::FAULT } else { why::STOPPED });
+        }
+        keys.again()?;
+        mouse.again()?;
+    }
+    say!("TEST screen, keyboard and mouse: ok");
+
+    // A driver that always ends is not started for ever.
+    let mut count = 0;
+    while let Ok(line) = Line::new(manager, "disk1") {
+        let p = line.program.unwrap();
+        break_it(&p, false);
+        ended(&p)?;
+        count += 1;
+        assert!(count < 100);
+    }
+    assert_eq!(disk.read(0, 1).err(), Some(error::EMPTY));
+    assert!(system.read(0, 1)? == first);
+    say!("TEST a driver that always ends: ok");
+    Ok(())
 }
 
 os_program::program!(begin);
@@ -136,6 +335,8 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                 receive(from).unwrap();
                 end((&raw const MINE).read_volatile())
             }
+            "try too much" => greedy(from),
+            "try drivers" => drivers(from).unwrap(),
             "echo" => {
                 while let Ok(m) = receive(from) {
                     send(from, &m.bytes, m.handles).unwrap();

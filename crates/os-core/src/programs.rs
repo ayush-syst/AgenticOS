@@ -89,16 +89,30 @@ pub struct Memory {
     pages: RefCell<BTreeMap<u64, u64>>,
     /// It lies there all the time, and nobody gives it back.
     fixed: Option<u64>,
+    /// How the processor uses it, if it belongs to a device (see `maps`). The kernel never does.
+    device: u64,
     limit: Rc<Limit>,
 }
 
 impl Memory {
     pub fn new(size: u64, limit: &Rc<Limit>) -> Rc<Memory> {
-        Rc::new(Memory { size, pages: RefCell::default(), fixed: None, limit: limit.clone() })
+        Rc::new(Memory { size, pages: RefCell::default(), fixed: None, device: 0, limit: limit.clone() })
     }
 
-    pub fn fixed(place: u64, size: u64) -> Rc<Memory> {
-        Rc::new(Memory { size, pages: RefCell::default(), fixed: Some(place), limit: Limit::new(0) })
+    /// Memory in one piece, for a device. It is all there at once. Also gives the place.
+    pub fn row(size: u64, limit: &Rc<Limit>) -> Answer<(Rc<Memory>, u64)> {
+        let count = size.div_ceil(PAGE as u64);
+        limit.take(count as usize)?;
+        let Some(at) = memory::row(count as usize) else {
+            limit.give(count as usize);
+            return Err(error::MEMORY);
+        };
+        let pages = (0..count).map(|n| (n, at + n * PAGE as u64)).collect();
+        Ok((Rc::new(Memory { size, pages: RefCell::new(pages), fixed: None, device: 0, limit: limit.clone() }), at))
+    }
+
+    pub fn fixed(place: u64, size: u64, device: u64) -> Rc<Memory> {
+        Rc::new(Memory { size, pages: RefCell::default(), fixed: Some(place), device, limit: Limit::new(0) })
     }
 
     /// The place of a page.
@@ -309,6 +323,10 @@ pub enum Thing {
     Channel(Rc<Side>),
     Program(Rc<Program>),
     Event(Rc<Event>),
+    /// The right to use devices. Whoever has it is trusted.
+    Machine,
+    /// These ports: the first one, and how many.
+    Ports(u16, u16),
 }
 
 impl Thing {
@@ -433,6 +451,8 @@ pub struct Program {
     pub limit: Rc<Limit>,
     pub ended: Cell<Ended>,
     pub threads: Cell<usize>,
+    /// So many billionths of a second it had the processor.
+    pub ran: Cell<u64>,
     /// So many tables its addresses need. They stay until it ends.
     tables: Cell<usize>,
     pub waiting: Waiting,
@@ -461,6 +481,7 @@ impl Program {
             limit,
             ended: Cell::default(),
             threads: Cell::new(0),
+            ran: Cell::new(0),
             tables: Cell::new(0),
             waiting: Waiting::default(),
             maker: maker.clone(),
@@ -565,7 +586,7 @@ impl Program {
         let space = self.space.borrow();
         let space = space.as_ref().ok_or(Missing::Address)?;
         if space.look(start).is_none() {
-            let may = USER | if area.rights & right::WRITE != 0 { WRITE } else { 0 } | if area.rights & right::RUN != 0 { 0 } else { NO_RUN };
+            let may = USER | if area.rights & right::WRITE != 0 { WRITE } else { 0 } | if area.rights & right::RUN != 0 { 0 } else { NO_RUN } | area.memory.device;
             let tables = space.missing(start);
             self.limit.take(tables).map_err(|_| Missing::Memory)?;
             if !space.map(start, place, may) {
@@ -585,6 +606,9 @@ impl Program {
         while done < size {
             let at = address + done as u64;
             let count = (PAGE - at as usize % PAGE).min(size - done);
+            if self.areas.borrow().range(..=at).next_back().is_some_and(|(_, a)| a.memory.device != 0) {
+                return Err(error::ADDRESS); // it is not in the kernel's own tables
+            }
             let place = self.place(at, need).map_err(|m| if let Missing::Memory = m { error::MEMORY } else { error::ADDRESS })?;
             each((ALL + place) as *mut u8, done, count);
             done += count;

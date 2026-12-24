@@ -320,6 +320,24 @@ Acceptance tests, in the virtual machine:
 
 Edge cases: each call with wrong addresses, with huge numbers and with handles of the wrong kind. Registers for decimal numbers stay right when programs take turns.
 
+#### Phase 2, milestone 3 — Drivers outside
+
+The drivers for the disk, the keyboard, the mouse and the screen are normal programs. The first program looks for the devices. It gives each driver only its own device: the ports, the memory and the interrupt of this one, and nothing else. It also starts a driver again that has ended.
+
+Acceptance tests, in the virtual machine:
+
+1. A program reads the system disk, and writes to a second disk and reads it back. Afterwards, the file of this disk outside the virtual machine has the same bytes.
+2. Keys that somebody presses, and moves and clicks of the mouse, reach a program in the right order.
+3. A program draws the picture. The kernel draws only its first picture and its faults.
+4. Each driver ends in the middle of its work, once by a mistake and once because somebody stops it. It comes back by itself. All other programs go on, and what the disk said is written is still there.
+5. A driver can't use another device, other ports or the memory of others.
+6. While nobody uses a device, its driver sleeps.
+7. A driver that ends again and again is not started for ever. The rest goes on without it.
+
+Edge cases: no second disk, no mouse, no screen. A read or a write behind the end of the disk, of nothing, and of too much at once, is an error. A disk that is read-only says so.
+
+One wall is still missing: a device can write to any place of the memory by itself ("DMA"), and so a driver that is evil, and not only broken, can use its device for that. The processor has a part against this (IOMMU). Milestone 10 decides about it.
+
 ### Phase 3 — Product
 
 - Pilot users, pricing, support, legal/tax/payment setup before real money.
