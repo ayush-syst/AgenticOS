@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 1, milestones 1 to 3 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 to 4 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
 use serde_json::{Value, json};
@@ -175,12 +175,18 @@ impl Vm {
     }
 
     fn write(&mut self, text: &str) {
-        for c in text.chars().chain(['\n']) {
+        self.press(&format!("{text}\n"));
+    }
+
+    fn press(&mut self, text: &str) {
+        for c in text.chars() {
             let name = match c {
                 ' ' => "spc".into(),
                 '.' => "dot".into(),
                 '\n' => "ret".into(),
                 '@' => "2".into(),
+                '\t' => "tab".into(),
+                '-' => "minus".into(),
                 c => c.to_ascii_lowercase().to_string(),
             };
             let shift = (c.is_ascii_uppercase() || c == '@').then_some("shift");
@@ -204,6 +210,56 @@ impl Vm {
 
     fn says(&mut self, words: &str) {
         self.until(words, |vm| vm.serial().contains(words));
+    }
+
+    /// The recovery code is only on the screen and in the memory of the machine. So this looks
+    /// there: five groups of five signs.
+    fn code(&mut self) -> String {
+        let file = self.pictures.join("memory");
+        self.tell("pmemsave", json!({"val": 0, "size": 1u64 << 30, "filename": file}));
+        let mut memory = BufReader::with_capacity(1 << 20, std::fs::File::open(&file).unwrap());
+        let (mut part, mut groups) = (vec![], vec![]);
+        let group = |g: &[u8]| g.len() == 5 && g.iter().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+        let code = loop {
+            part.clear();
+            assert!(memory.read_until(b'-', &mut part).unwrap() > 0, "there is no code in the memory");
+            let word = part.strip_suffix(b"-").unwrap_or(&part);
+            // The last group ends with something else, and the first one begins after it.
+            if groups.len() == 4 && word.len() >= 5 && group(&word[..5]) {
+                groups.push(word[..5].to_vec());
+                break groups.join(&b'-');
+            }
+            if group(word) && !groups.is_empty() {
+                groups.push(word.to_vec());
+                continue;
+            }
+            let last = &word[word.len().saturating_sub(5)..];
+            groups = if group(last) { vec![last.to_vec()] } else { vec![] };
+        };
+        std::fs::remove_file(file).unwrap();
+        String::from_utf8(code).unwrap()
+    }
+
+    /// After a new password: waits for the page with the code, reads it and goes on to the board.
+    fn note_the_code(&mut self) -> String {
+        self.says("disk: open");
+        let mut place = None;
+        self.until("the page with the code", |vm| {
+            // The mascot on the left has the same blue.
+            let mut s = vm.screen();
+            let half = s.width / 2;
+            s.dots = s.dots.chunks_exact(s.width).flat_map(|row| &row[half..]).copied().collect();
+            s.width = half;
+            place = s.area(BODY).map(|(left, right, y)| (half + (left + right) / 2, y));
+            place.is_some()
+        });
+        self.picture("code");
+        let code = self.code();
+        assert!(!self.serial().contains("the board") && !self.serial().contains(&code[..5]), "{}", self.serial());
+        let (x, y) = place.unwrap();
+        self.click(x, y);
+        self.board();
+        code
     }
 
     /// Opens a disk that has a password, and waits for the board.
@@ -389,7 +445,7 @@ fn set_up(name: &str, disk: &Path) -> Vm {
     vm.says("the password screen is on");
     vm.write(PASSWORD);
     vm.write(PASSWORD);
-    vm.board();
+    vm.note_the_code();
     vm
 }
 
@@ -429,7 +485,7 @@ fn it_remembers_on_an_encrypted_disk() {
     // 2. Then the board comes, and the work is saved.
     vm.write(PASSWORD);
     vm.write(PASSWORD);
-    vm.board();
+    let code = vm.note_the_code();
     vm.picture("4-board");
     vm.write("Write a file called note.txt saying buy milk");
     vm.state("Done");
@@ -447,7 +503,7 @@ fn it_remembers_on_an_encrypted_disk() {
     let raw = std::fs::read(&disk).unwrap();
     let used: Vec<_> = raw.chunks(4096).filter(|b| **b != [0; 4096]).flatten().copied().collect();
     assert!(used.len() > 1 << 20, "{}", used.len());
-    for word in PRIVATE.iter().chain(&["Mascot", "audit", "lost+found", "Freeze", "hash"]) {
+    for word in PRIVATE.iter().chain(&["Mascot", "audit", "lost+found", "Freeze", "hash", &code, &code.replace('-', "")]) {
         assert!(!used.windows(word.len()).any(|w| w == word.as_bytes()), "\"{word}\" can be read on the disk");
     }
 
@@ -472,6 +528,68 @@ fn it_remembers_on_an_encrypted_disk() {
     vm.picture("4-still-frozen");
     let serial = vm.off();
     assert!(log_lines(&serial) > lines, "the log began anew:\n{serial}");
+    std::fs::remove_file(disk).unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn a_forgotten_password_is_not_the_end() {
+    let disk = new_disk("forgotten");
+    // 1. The code comes after the first password.
+    let mut vm = Vm::start("forgotten-1", Some(&disk));
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    let code = vm.note_the_code();
+    vm.write("Write a file called note.txt saying buy milk");
+    vm.state("Done");
+    vm.off();
+
+    // Edge case: turning off in the middle changes nothing.
+    let before = std::fs::read(&disk).unwrap()[..512].to_vec();
+    let mut vm = Vm::start("forgotten-2", Some(&disk));
+    vm.says("the password screen is on");
+    vm.write(&code);
+    vm.says("disk: choose");
+    vm.off();
+    assert!(std::fs::read(&disk).unwrap()[..512] == before);
+
+    // 2. The code opens it, typed by hand in small letters. Then there is a new password.
+    let mut vm = Vm::start("forgotten-3", Some(&disk));
+    vm.says("the password screen is on");
+    vm.write(&code.to_lowercase().replace('-', ""));
+    vm.says("disk: choose");
+    std::thread::sleep(Duration::from_millis(500));
+    vm.picture("1-choose");
+    vm.write("five green cars");
+    vm.write("five green cars");
+    let second = vm.note_the_code();
+    assert_ne!(code, second);
+    vm.write("Read the file note.txt");
+    vm.state("Done");
+    vm.off();
+
+    // 3. What was used before is worth nothing now.
+    let mut vm = Vm::start("forgotten-4", Some(&disk));
+    vm.says("the password screen is on");
+    for (n, old) in [PASSWORD, &code].into_iter().enumerate() {
+        vm.write(old);
+        vm.until("a no to the old one", |vm| vm.serial().matches("disk: wrong").count() == n + 1);
+    }
+    // 4. A change without need, with the keyboard only: the password, the second small box, the button.
+    std::thread::sleep(Duration::from_millis(500));
+    vm.press("five green cars\t\t ");
+    vm.picture("2-change");
+    vm.press("\t ");
+    vm.says("disk: choose");
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    let third = vm.note_the_code();
+    assert!(third != second && third != code);
+    vm.off();
+    let mut vm = Vm::start("forgotten-5", Some(&disk));
+    vm.unlock();
+    vm.off();
     std::fs::remove_file(disk).unwrap();
 }
 

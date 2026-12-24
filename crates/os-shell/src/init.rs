@@ -1,7 +1,7 @@
 //! The first process. It gets the machine ready, keeps the window running and turns off.
 //! It is the only part that runs as root. The window and the service run as the user "Mascot".
 use crate::disk::{self, Disk};
-use crate::keys_on_disk::Kind;
+use crate::keys_on_disk::{Keys, Kind, recovery_code};
 use crate::net;
 use std::ffi::CStr;
 use std::fs;
@@ -64,13 +64,17 @@ fn open(disk: &Disk) -> bool {
     }
 }
 
-/// Each line from the screen is a password. The answer is "open", "wrong" or what the trouble is.
-/// After "open" the screen sends one more line, to say that it saw it. `None`: the screen crashed.
+/// The screen sends "open" or "change" with a password or a recovery code. The answer is "open",
+/// "wrong", "choose" or what the trouble is. After "choose", and at once on a new disk, the next
+/// line is a new password, and the answer is "code" with the new recovery code. When the disk is
+/// open, the screen sends one more line, to say that the user saw it. `None`: the screen crashed.
 fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
     let (mut ours, theirs) = UnixStream::pair()?;
     // The command keeps its end open, so it must be gone before the reading starts.
     let mut screen = user("/init", page).stdin(OwnedFd::from(theirs)).spawn()?;
     let mut lines = BufReader::new(ours.try_clone()?);
+    // Known keys wait for a new password.
+    let mut keys = if disk.kind == Kind::New { Some(Keys::new().map_err(io::Error::other)?) } else { None };
     let (mut opened, mut seen) = (false, false);
     loop {
         let mut line = Zeroizing::new(String::with_capacity(1024));
@@ -81,16 +85,27 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
             seen = true;
             continue;
         }
-        let answer = match disk.unlock(line.trim_end_matches('\n')).and_then(|key| key.map(|k| use_disk(&k)).transpose()) {
-            Ok(Some(())) => {
+        let mut answer = || -> Result<Zeroizing<String>, String> {
+            let line = line.trim_end_matches('\n');
+            if let Some(keys) = &keys {
+                let code = recovery_code()?;
+                use_disk(&disk.open(keys, Some((line, &code)))?)?;
                 opened = true;
-                "open".into()
+                return Ok(format!("code {}", *code).into());
             }
-            Ok(None) => "wrong".into(),
-            Err(e) => e.replace('\n', " "),
+            let (what, typed) = line.split_once(' ').unwrap_or_default();
+            let Some((found, by_code)) = disk.keys(typed)? else { return Ok(Zeroizing::new("wrong".into())) };
+            if by_code || what == "change" {
+                keys = Some(found);
+                return Ok(Zeroizing::new("choose".into()));
+            }
+            use_disk(&disk.open(&found, None)?)?;
+            opened = true;
+            Ok(Zeroizing::new("open".into()))
         };
-        println!("disk: {answer}");
-        let _ = writeln!(ours, "{answer}");
+        let answer = answer().unwrap_or_else(|e| e.replace('\n', " ").into());
+        println!("disk: {}", if opened { "open" } else { &answer }); // never the code
+        let _ = ours.write_all(format!("{}\n", *answer).as_bytes());
     }
     let good = screen.wait()?.success();
     if opened && good && !seen {

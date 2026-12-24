@@ -24,7 +24,9 @@ There is now a small system that starts straight into the Mascot and its task bo
 powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1
 ```
 
-The first start asks you to **choose a password**. After that it asks for this password at each start. Write it down in a safe place: **if you forget it, nobody can open your data again.**
+The first start asks you to **choose a password**. After that it asks for this password at each start. Then it shows a **recovery code**. Write the code on paper: if you forget the password, type the code in its place. **If you lose both, nobody can open your data again.**
+
+To change the password, tick "Then I want to choose a new password" on the password screen. If you made your disk before there were codes, do this once to get a code.
 
 Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click **Turn off**.
 
@@ -36,7 +38,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 |---|---|
 | Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
 | Typed commands, mouse and keyboard | Sound and talking |
-| Test payments, limits and the wallet freeze | A recovery code, and a way to change the password |
+| Test payments, limits and the wallet freeze | Walls between the window and the service |
 | Files: write, read, list, delete with a yes | Battery and sleep |
 | Memory notes, rules and the log | Updates |
 | It remembers all of this after it turns off, on an encrypted disk | A web browser and coding workers |
@@ -113,6 +115,8 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - The code review found one more: the power button did nothing while the disk was being opened. It is fixed.
 
 - **The internet connection** passed its tests with the real Wikipedia: research, private words that ask first, a pulled cable, and the cable back again without a restart. Wrong and old certificates are refused. Nothing in the system can be called from outside.
+
+- **The recovery code** passed its test: it opens the disk, the notes are still there, and the old password and the old code stop working.
 
 ## What was wrong with the voice
 
