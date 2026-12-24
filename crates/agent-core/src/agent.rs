@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 use storage::{AuditLog, MemoryItem, MemoryKind, Vault};
-use tool_runtime::{browser::Chrome, shop};
+use tool_runtime::{browser::Browser, shop};
 use wallet_service::Wallet;
 use worker_adapters::{ModelConfig, coding};
 
@@ -26,7 +26,7 @@ pub struct Agent {
     pub folder: PathBuf,
     pub policy: Mutex<Policy>,
     pub wallet: Wallet,
-    pub chrome: Mutex<Option<Chrome>>,
+    pub chrome: Mutex<Option<Browser>>,
     log: Mutex<AuditLog>,
     memory: Mutex<Vec<MemoryItem>>,
     /// `None`: the user never chose. `Some(None)`: the user wants none.

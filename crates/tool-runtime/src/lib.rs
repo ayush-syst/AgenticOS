@@ -2,6 +2,8 @@
 pub mod apps;
 pub mod browser;
 pub mod files;
+#[cfg(any(target_os = "linux", test))]
+pub mod reader;
 pub mod shop;
 pub mod system;
 pub mod wiki;

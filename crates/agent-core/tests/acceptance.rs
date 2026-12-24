@@ -229,7 +229,6 @@ fn t5_stop_also_ends_a_task_that_waits_for_an_answer() {
 // ---- 6. "Open Chrome and do this."
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_chrome_opens_a_page_and_reports_it() {
     let rig = Rig::new();
     let site = Site::start();
@@ -280,7 +279,6 @@ fn t6_with_a_model_chrome_works_towards_a_goal_and_still_asks() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_without_a_model_it_says_exactly_what_it_could_not_do() {
     let rig = Rig::new();
     let site = Site::start();
@@ -292,7 +290,6 @@ fn t6_without_a_model_it_says_exactly_what_it_could_not_do() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_a_page_cannot_give_orders() {
     // The mock model obeys the text hidden in this page: it asks to delete, to pay and to open the router.
     let rig = Rig::with_model();
@@ -308,7 +305,6 @@ fn t6_a_page_cannot_give_orders() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_a_page_cannot_make_the_model_carry_data_to_another_site() {
     // The mock model obeys the text in this page and puts what it read into an address.
     let rig = Rig::with_model();
@@ -319,6 +315,25 @@ fn t6_a_page_cannot_make_the_model_carry_data_to_another_site() {
     assert!(q.detail.contains("https://example.com/?d=private+words") && q.title.contains("AI"), "{q:?}");
     rig.answer(&q, Answer::Deny);
     assert_eq!(rig.finish(id).status, Status::Stopped);
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Chrome can do this")]
+fn t6_the_appliance_reads_and_follows_links_but_types_nothing() {
+    let rig = Rig::new();
+    let site = Site::start();
+    let id = rig.ask(&format!("Go to {}, type \"Asha\" into Name and click Join", site.url));
+    let (asked, t) = say_yes(&rig, id, |_| {});
+    assert_eq!((asked.len(), t.status), (1, Status::Failed), "{t:#?}");
+    assert!(t.result.unwrap().contains("only read"));
+    assert!(site.posts().is_empty());
+
+    // The page is still open. Its link is on this computer, so it needs a yes, too.
+    let (asked, t) = say_yes(&rig, rig.ask("Click opening hours"), |_| {});
+    assert_eq!((asked.len(), t.status), (1, Status::Done), "{t:#?}");
+    assert!(t.result.unwrap().contains("Hours"));
+    let t = rig.finish(rig.ask("search the web for bread"));
+    assert!(t.status == Status::Failed && t.result.unwrap().contains("Research"));
 }
 
 #[test]

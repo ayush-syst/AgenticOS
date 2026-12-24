@@ -12,6 +12,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use storage::{Label, set_label};
 
+/// What opens web pages: Chrome on Windows, and our own reader on the appliance.
+#[cfg(windows)]
+pub type Browser = Chrome;
+#[cfg(target_os = "linux")]
+pub type Browser = crate::reader::Reader;
+
 /// Chrome, or Edge, which works the same way.
 pub fn find() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("MASCOT_CHROME") {
@@ -49,7 +55,7 @@ pub struct Target {
     pub search: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Page {
     pub title: String,
     pub url: String,

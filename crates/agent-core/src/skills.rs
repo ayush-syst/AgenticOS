@@ -8,7 +8,7 @@ use regex_lite::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use storage::MemoryKind;
-use tool_runtime::browser::{Chrome, site};
+use tool_runtime::browser::{Browser, site};
 use tool_runtime::{apps, files, shop, system, wiki};
 use wallet_service::{Outcome, Receipt};
 use worker_adapters::{coding, process::End};
@@ -101,11 +101,15 @@ pub static SKILLS: [Skill; 14] = [
         tests: &["t4_send_and_publish_ask_first_and_say_what_really_happened"],
     },
     Skill {
-        name: "Use Chrome",
-        example: "Open Chrome, go to example.com and click More information",
+        name: if cfg!(windows) { "Use Chrome" } else { "Read a website" },
+        example: if cfg!(windows) { "Open Chrome, go to wikipedia.org and click English" } else { "Go to wikipedia.org and click English" },
         may: &["open apps", "read web pages", "use web pages", AI],
         cost: "Free. A cloud model may cost a little.",
-        can_fail: "The page needs a login or a robot check, or the goal needs a planning model.",
+        can_fail: if cfg!(windows) {
+            "The page needs a login or a robot check, or the goal needs a planning model."
+        } else {
+            "The page needs a login, a robot check or its own code. I can only read and follow links here."
+        },
         tests: &["t6_chrome_fills_a_form_without_any_ai_but_asks_before_sending", "t6_a_page_cannot_give_orders"],
     },
     Skill {
@@ -136,7 +140,7 @@ pub static SKILLS: [Skill; 14] = [
 ];
 
 /// The appliance has no other programs yet, so these can't work there.
-const NEED_WINDOWS: [&str; 3] = ["Make a project", "Use Chrome", "Open an app"];
+const NEED_WINDOWS: [&str; 2] = ["Make a project", "Open an app"];
 
 pub fn card(i: &Intent) -> &'static Skill {
     use Intent::*;
@@ -512,12 +516,14 @@ fn order_pizza(t: &Task) -> Res<String> {
     Ok(format!("{status}\nPaid {} in TEST money, receipt {}. No real pizza will come.", rupees(total), receipt.number))
 }
 
-// ---- Chrome
+// ---- Websites, with Chrome on Windows and our own reader on the appliance
 
 fn web_task(t: &Task, goal: &str) -> Res<String> {
     let (steps, rest) = web_steps(goal);
-    t.step("Open Chrome");
-    t.permit(Action::OpenApp { app: "chrome".into() })?;
+    if cfg!(windows) {
+        t.step("Open Chrome");
+        t.permit(Action::OpenApp { app: "chrome".into() })?;
+    }
     // One task at a time drives the window. Waiting for it can be stopped too.
     let mut window = loop {
         match t.agent.chrome.try_lock() {
@@ -533,7 +539,7 @@ fn web_task(t: &Task, goal: &str) -> Res<String> {
     }
     let c = match window.as_mut() {
         Some(c) => c,
-        None => window.insert(Chrome::open(&t.agent.chrome_folder(), std::env::var_os("MASCOT_HEADLESS").is_some(), &t.stop)?),
+        None => window.insert(Browser::open(&t.agent.chrome_folder(), std::env::var_os("MASCOT_HEADLESS").is_some(), &t.stop)?),
     };
     for s in steps {
         web_step(t, c, s, true)?;
@@ -542,7 +548,8 @@ fn web_task(t: &Task, goal: &str) -> Res<String> {
         if t.agent.model().is_none() {
             let at = c.page(&t.stop)?.title;
             return fail(format!(
-                "Chrome is open{}. I could not do this part: \"{rest}\". {NO_MODEL}. You can tell me the exact steps instead, like: type \"Asha\" into Name and click Join.",
+                "{}{}. I could not do this part: \"{rest}\". {NO_MODEL}. You can tell me the exact steps instead, like: type \"Asha\" into Name and click Join.",
+                if cfg!(windows) { "Chrome is open" } else { "I can read websites" },
                 if at.is_empty() { String::new() } else { format!(" at \"{at}\"") }
             ));
         }
@@ -552,6 +559,13 @@ fn web_task(t: &Task, goal: &str) -> Res<String> {
     if page.robot_check {
         return fail(format!("{} asks to prove that you are human. I don't do those. Please do it in the Chrome window, then ask me again.", page.site()));
     }
+    if cfg!(target_os = "linux") {
+        if page.url == "about:blank" {
+            return fail("Which page? Say for example: Go to wikipedia.org");
+        }
+        let links = if page.links.is_empty() { String::new() } else { format!("\n\nLinks: {}\nTo follow one, say: Click {}", clip(&page.links.join(", "), 1500), page.links[0]) };
+        return Ok(format!("{} ({})\n\n{}{links}", page.title, page.site(), clip(&page.text, 4000)));
+    }
     if goal.is_empty() || page.url == "about:blank" {
         return Ok("Chrome is open. It is my own window, separate from yours.".into());
     }
@@ -559,7 +573,7 @@ fn web_task(t: &Task, goal: &str) -> Res<String> {
 }
 
 /// Lets the planning model pick one step at a time. Each step still goes through the policy.
-fn work_towards(t: &Task, c: &mut Chrome, goal: &str) -> Res<String> {
+fn work_towards(t: &Task, c: &mut Browser, goal: &str) -> Res<String> {
     let mut done: Vec<String> = vec![];
     for _ in 0..12 {
         let page = c.page(&t.stop)?;
@@ -582,7 +596,7 @@ fn work_towards(t: &Task, c: &mut Chrome, goal: &str) -> Res<String> {
     fail("I tried 12 steps and did not get there, so I stopped.")
 }
 
-fn web_step(t: &Task, c: &mut Chrome, step: WebStep, from_user: bool) -> Res<()> {
+fn web_step(t: &Task, c: &mut Browser, step: WebStep, from_user: bool) -> Res<()> {
     match step {
         WebStep::GoTo { url } => {
             t.step(format!("Go to {url}"));

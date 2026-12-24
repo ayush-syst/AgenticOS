@@ -266,6 +266,21 @@ What it does not protect yet:
 
 A real laptop needs more: other drivers, and the volume of its microphone. That comes with the reference laptop.
 
+## 24. The appliance reads websites, but it has no browser
+
+| Question | Decision | Why |
+|---|---|---|
+| How does it show a website? | Our own small reader (`crates/tool-runtime/src/reader.rs`). It shows the words and the links | A real browser engine is hundreds of megabytes of code by others, and most attacks come through the code of pages. Reading needs none of that |
+| What can a page do? | Nothing. Its code does not run, cookies are not kept, and nothing is typed or sent | Then a bad page can only show wrong words. The planning model treats them as information, and the rules check each step |
+| Can a website reach the laptop or the home network? | No. The appliance checks each address after it looked up the name, also when a website sends it on. A page there opens only after the user saw its address and said yes | In the virtual machine, 10.0.2.2 is the laptop itself |
+| What does not work? | Pages that need a login, a robot check or their own code. Searching the whole web | "Research" and a topic still looks in Wikipedia. A full browser is a later milestone, as SPEC.md says |
+
 ## Needs Ayush
 
-Nothing right now.
+All that Phase 1 can do in the virtual machine without new downloads is done. The rest needs Ayush. Nothing here is downloaded yet. Sizes and checksums are from 24 December 2026.
+
+| What | Why it needs Ayush | File, source, size, SHA-256 |
+|---|---|---|
+| A voice that speaks | New download, 29 MB, free (Apache 2.0) | From `huggingface.co/KittenML/kitten-tts-2-nano`: `kitten_tts_2_nano_en.onnx`, 17.4 MB, `3a63a18b3f5cb1dbd99d7f53cb60fdb995e23a21e98d21f9f32d378668dab98e`; `voices_en.npz`, 5.2 MB, `8dd673489b0130f23dd32d8c8b7cd49cf454cad029eaa6f0cd8c0f386c374e3e`; `g2p/g2p_bart_en_us/model.safetensors`, 3.0 MB, `dc4a02e62d4fcb4bb4097ecf00db89b8e1a12a549a52ab6adfbba220b80a55c5`; `g2p/cmu_misaki_us.json`, 3.4 MB; and its small settings files. The source gives no checksum for these last ones |
+| A real laptop, with Wi-Fi | A spare laptop, never the main one (entry 1). Then new drivers, 378 MB | `alpine-standard-3.25.1-x86_64.iso` from `dl-cdn.alpinelinux.org`, `13057c3b790989a1a37a7543818545152a78d6eb7e90c8cbe7b48e98fc19fbc9` |
+| Coding workers in a strong box | New download, 317 MB, and a sign-in that only Ayush can do. The box comes with it, because it must fit what the worker needs | Claude Code 2.1.358 for `linux-x64-musl` from `downloads.claude.ai`, `ef4c574a90b1cfe128cd39f4a607567fad10312e130db64057e9a60ed3c4c3ac` |

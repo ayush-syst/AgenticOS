@@ -194,7 +194,21 @@ Edge cases: no microphone gives a clear text. A long talk is cut where the user 
 
 It can't speak yet, because there is no voice for it.
 
-Later milestones of Phase 1: Wi-Fi, a voice that speaks, a controlled web view, coding workers in a strong box, and the reference laptop.
+#### Milestone 8 — It reads websites
+
+A controlled web view: the words and the links of a page, on the task board. It is not a browser. No code of a page runs, nothing is typed or sent, and cookies are not kept.
+
+Acceptance tests:
+
+1. With the real image and the internet: "Go to en.wikipedia.org/wiki/Tea" shows the title and the words of the page. "Click Camellia sinensis" follows the link.
+2. A page on this computer or the home network opens only after a yes, also when the user clicks a link to it. A website can never send us there by itself, and neither can a name on the internet that belongs to a home address.
+3. "Type Asha into Name" says clearly that this does not work here yet. Nothing is sent.
+4. A page can't give orders, and it can't make the model carry data to another website.
+5. A page that does not exist, a picture, a robot check, no internet: each gives a clear text.
+
+Edge cases: a very large or broken page gives what can be read. "Stop" works while a website is slow.
+
+Later milestones of Phase 1: Wi-Fi, a voice that speaks, coding workers in a strong box, and the reference laptop.
 
 ### Phase 2 — Our Rust OS
 
