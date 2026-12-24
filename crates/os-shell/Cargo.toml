@@ -15,11 +15,13 @@ zeroize = "1"
 agent-core.workspace = true
 libc = "0.2"
 mascot-ui.workspace = true
+os-update.workspace = true
 storage.workspace = true
 tool-runtime.workspace = true
 
 [dev-dependencies]
 mascot-ui.workspace = true
+os-update.workspace = true
 serde_json.workspace = true
 
 [lints]

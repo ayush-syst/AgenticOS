@@ -1,3 +1,7 @@
 # The appliance's program is built on Windows for Linux. Rust brings all that it needs.
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
+
+# The loader. The compiler crashes on the fast versions of these two, and the plain ones will do.
+[target.x86_64-unknown-uefi]
+rustflags = ["--cfg", 'sha2_backend="soft"', "--cfg", 'curve25519_dalek_backend="serial"']

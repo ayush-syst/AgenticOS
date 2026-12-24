@@ -235,6 +235,25 @@ The first sector of the disk now holds two sealed copies of the keys. It is writ
 
 A virtual machine has no battery. The tests give it a make-believe one. The lid and a real battery are not tested before the reference laptop.
 
+## 22. Signed updates
+
+| Question | Decision | Why |
+|---|---|---|
+| Where does a new version go? | The system's disk has two places. The new version goes to the one that is not in use | The old one stays until the new one works. A power cut in the middle does no harm |
+| How does the computer know that it is ours? | We sign each version (Ed25519). The loader checks the signature and every byte at each start, and so does the first process before it offers one | A damaged or a foreign system never starts |
+| What if the new one does not work? | The loader counts. After three starts without the board, it takes the other place, and this version is not offered again | The user can't repair it, so the computer must |
+| How does a new version come? | On a disk that somebody connects. The board asks, and nothing happens without a click | A server needs an account. Entry 1 says: not without Ayush |
+| Can somebody bring back an old version with a known mistake? | Not in this way. Only a newer one is offered | |
+| Who checks the signature? | `ed25519-dalek`, a Rust library that many programs use | No C compiler is needed, and it also works in the loader |
+
+**The secret key** is in the folder `keys`, only on this laptop, and never in Git. The first build makes it. Who has it can make a system that the appliance trusts. Without it, there are no more updates for a computer that is already set up.
+
+What it does not protect yet:
+
+- Somebody who can write on the disk from outside can change the loader itself. "Secure Boot" in the firmware can stop that. It needs a key in the firmware of the reference laptop, so we decide it there.
+- An update does not replace the loader.
+- Three starts that end at the password screen also count as "it does not work". Then the old version comes back. No data is lost.
+
 ## Needs Ayush
 
 Nothing right now.
