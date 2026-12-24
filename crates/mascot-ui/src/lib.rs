@@ -1,6 +1,7 @@
 //! The mascot and its panel. The Windows app shows them in a small floating window (`main.rs`),
 //! the appliance on the whole screen (`os-shell`).
 mod link;
+pub mod lock;
 mod mascot;
 mod panel;
 
@@ -26,6 +27,8 @@ pub struct App {
     link: Link,
     /// The appliance: the mascot has the whole screen and is always open.
     full: bool,
+    /// The appliance has no data disk, so everything is gone when it turns off.
+    forgets: bool,
     open: bool,
     placed: bool,
     tab: Tab,
@@ -75,6 +78,7 @@ impl App {
         App {
             link,
             full: false,
+            forgets: false,
             open: false,
             placed: false,
             tab: Tab::Tasks,

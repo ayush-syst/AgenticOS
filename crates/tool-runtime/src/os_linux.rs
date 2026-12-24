@@ -39,6 +39,20 @@ pub fn recycle(path: &Path) -> Result<(), String> {
     go().map_err(|e| format!("I could not move {} to the {BIN}: {e}", path.display()))
 }
 
+/// True when everything in this folder is gone after the power goes off.
+pub fn in_memory_only(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(folder) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return false };
+    // SAFETY: the path ends with 0, and the call fills a struct of its own type.
+    let kind = unsafe {
+        let mut s: libc::statfs = std::mem::zeroed();
+        if libc::statfs(folder.as_ptr(), &mut s) == 0 { s.f_type as i64 } else { 0 }
+    };
+    const TMPFS: i64 = 0x0102_1994;
+    const RAMFS: i64 = 0x8584_58F6;
+    kind == TMPFS || kind == RAMFS
+}
+
 /// Battery, storage, memory, network and running programs, one per line.
 pub fn info() -> Vec<String> {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
@@ -51,13 +65,17 @@ pub fn info() -> Vec<String> {
         Some(b) => format!("Battery: {}%, {}", read(b.join("capacity")), if read(b.join("status")) == "Discharging" { "on battery" } else { "plugged in" }),
         None => "Battery: none found".into(),
     }];
+    // Where the user's files are. That is the data disk, if there is one.
+    let home = std::env::home_dir().unwrap_or_else(|| "/".into());
+    let path = std::ffi::CString::new(home.to_string_lossy().as_bytes()).unwrap_or_default();
     // SAFETY: the path ends with 0, and the call fills a struct of its own type.
     let disk = unsafe {
         let mut s: libc::statvfs = std::mem::zeroed();
-        (libc::statvfs(c"/".as_ptr(), &mut s) == 0).then_some(s)
+        (libc::statvfs(path.as_ptr(), &mut s) == 0).then_some(s)
     };
     if let Some(s) = disk {
-        out.push(format!("Storage: {} free of {}, in memory only", gb(s.f_bavail * s.f_frsize), gb(s.f_blocks * s.f_frsize)));
+        let kind = if in_memory_only(&home) { "in memory only" } else { "on the encrypted disk" };
+        out.push(format!("Storage: {} free of {}, {kind}", gb(s.f_bavail * s.f_frsize), gb(s.f_blocks * s.f_frsize)));
     }
     let memory = read("/proc/meminfo".into());
     let kb = |name: &str| memory.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix(" kB")?.parse::<u64>().ok());

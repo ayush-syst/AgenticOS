@@ -1,5 +1,7 @@
 # Builds the appliance (Phase 1) and starts it in QEMU, a virtual machine. It installs nothing in
-# Windows, changes no setting, and never touches a real disk: the image is a normal file.
+# Windows, changes no setting, and never touches a real disk: the image is a normal file, and so is
+# the encrypted disk of the virtual machine, "disk\mascot.img". It holds the user's data. To begin
+# with an empty one, move that file away.
 #   appliance.ps1           build the image and start it in a window
 #   appliance.ps1 build     only build the image
 #   appliance.ps1 test      run the acceptance tests of SPEC.md in the virtual machine
@@ -84,6 +86,22 @@ function Get-Machine($name) {
     '-vga', 'virtio', '-device', 'virtio-tablet-pci'
   )
 }
+
+# A new data disk. The appliance only ever writes to a disk with this mark. An existing file is
+# never replaced.
+function New-Disk($path, $size) {
+  if (Test-Path $path) { return }
+  [IO.File]::WriteAllBytes("$PWD\$path.new", @())
+  # Then the file takes only the space that is used, and Windows does not fill it with zeros first.
+  Run fsutil sparse setflag "$path.new"
+  $file = [IO.File]::Open("$PWD\$path.new", 'Open')
+  try {
+    $file.SetLength($size)
+    $mark = [Text.Encoding]::ASCII.GetBytes("MASCOT NEW DISK`n")
+    $file.Write($mark, 0, $mark.Length)
+  } finally { $file.Close() }
+  Move-Item "$path.new" $path
+}
 $qemu = "$PWD\base\qemu\qemu-system-x86_64.exe"
 
 Get-Base
@@ -92,7 +110,12 @@ Build-Image
 if ($do -eq 'build') { return }
 if ($do -eq 'start') {
   'Close the window or press "Turn off" to end it.'
-  Run $qemu @(Get-Machine mascot-os) -name MascotOS -serial "file:$out\serial.log"
+  New-Item -ItemType Directory -Force disk | Out-Null
+  New-Disk disk\mascot.img 1GB
+  # QEMU would let two virtual machines write to one disk, and that destroys it.
+  try { [IO.File]::Open("$PWD\disk\mascot.img", 'Open', 'ReadWrite', 'None').Close() }
+  catch { throw 'MascotOS is running already, or another program uses disk\mascot.img.' }
+  Run $qemu @(Get-Machine mascot-os) -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
   return
 }
 
@@ -114,7 +137,10 @@ $log = "$out\inside.log"
 $options = @(Get-Machine tests-inside) + @('-display', 'none', '-serial', "file:$log")
 $machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru -WindowStyle Hidden
 try {
-  # Tests 1 to 7: the real image, used like a person does.
+  # The real image, used like a person does, without a disk and with one.
+  if (Test-Path "$out\test-disk.img") { Remove-Item "$out\test-disk.img" }
+  New-Disk "$out\test-disk.img" 64MB
+  $env:MASCOT_DISK = "$PWD\$out\test-disk.img"
   $env:MASCOT_QEMU = (@($qemu) + (Get-Machine mascot-os)) -join "`n"
   $env:MASCOT_IMAGE = "$PWD\$out\mascot-os.img"
   Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture

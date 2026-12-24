@@ -8,3 +8,5 @@ pub fn info(permit: &Permit) -> Result<Vec<String>, String> {
     }
     Ok(os::info())
 }
+
+pub use os::in_memory_only;

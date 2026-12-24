@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 1, milestone 1 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 and 2 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
 use serde_json::{Value, json};
@@ -17,6 +17,10 @@ const YES: Color = [0x1d, 0x7a, 0x4b];
 const ASKING: Color = [0xff, 0xb8, 0x2e];
 const HAPPY: Color = [0x57, 0xd9, 0x8a];
 const SAD: Color = [0xe8, 0x5d, 0x4a];
+
+const PASSWORD: &str = "three red buses";
+/// Words that must not come out of the machine: the password, and what the user writes.
+const PRIVATE: [&str; 5] = [PASSWORD, "Test Shop", "note.txt", "buy milk", "wallet"];
 
 struct Screen {
     width: usize,
@@ -58,13 +62,14 @@ impl Drop for Vm {
 }
 
 impl Vm {
-    /// `MASCOT_QEMU` holds the program and its options, one per line.
-    fn start() -> Vm {
+    /// `MASCOT_QEMU` holds the program and its options, one per line. `name` is for the pictures.
+    fn start(name: &str, disk: Option<&Path>) -> Vm {
         let line = std::env::var("MASCOT_QEMU").expect("start this with scripts\\appliance.ps1 test");
         let mut args = line.lines();
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut qemu = Command::new(args.next().unwrap())
             .args(args)
+            .args(disk.into_iter().flat_map(|d| ["-drive".into(), format!("if=virtio,format=raw,file={}", d.display())]))
             .args(["-display", "none", "-serial", "stdio", "-qmp", &format!("tcp:127.0.0.1:{port},server=on,wait=off")])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -87,7 +92,9 @@ impl Vm {
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         };
-        let pictures = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("boot");
+        // A QEMU that hangs is a failure, and not an endless test.
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let pictures = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("boot").join(name);
         std::fs::create_dir_all(&pictures).unwrap();
         let mut vm = Vm { qemu, commands: BufReader::new(stream), serial, pictures, read: 0 };
         vm.tell("qmp_capabilities", json!({}));
@@ -156,6 +163,9 @@ impl Vm {
             got = state.into();
             state != "Running"
         });
+        if got != wanted {
+            self.picture("trouble");
+        }
         assert_eq!(got, wanted, "Serial line:\n{}", self.serial());
     }
 
@@ -186,6 +196,42 @@ impl Vm {
         }
     }
 
+    fn says(&mut self, words: &str) {
+        self.until(words, |vm| vm.serial().contains(words));
+    }
+
+    /// Opens a disk that has a password, and waits for the board.
+    fn unlock(&mut self) {
+        self.says("the password screen is on");
+        self.write(PASSWORD);
+        self.board();
+    }
+
+    fn board(&mut self) {
+        self.says("the board is on the screen");
+        self.until("the mascot", |vm| vm.screen().count(BODY) > 2000);
+    }
+
+    /// Presses the power button and gives the whole serial text.
+    fn off(mut self) -> String {
+        self.tell("system_powerdown", json!({}));
+        let start = Instant::now();
+        let end = loop {
+            match self.qemu.try_wait().unwrap() {
+                Some(end) => break end,
+                None if start.elapsed().as_secs() > 60 => panic!("it does not turn off. Serial line:\n{}", self.serial()),
+                None => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        let serial = self.serial();
+        assert!(end.success(), "{end}\n{serial}");
+        assert!(!serial.contains("(step 4)"), "the disk was not closed:\n{serial}");
+        for private in PRIVATE {
+            assert!(!serial.contains(private), "the serial line shows what the user wrote:\n{serial}");
+        }
+        serial
+    }
+
     /// The green Yes button, when it can be pressed.
     fn yes_button(&mut self) -> (usize, usize, usize) {
         let mut place = None;
@@ -202,7 +248,7 @@ impl Vm {
 fn the_image_starts_and_does_what_the_spec_says() {
     let image = std::env::var("MASCOT_IMAGE").expect("start this with scripts\\appliance.ps1 test");
     let before = std::fs::read(Path::new(&image)).unwrap();
-    let mut vm = Vm::start();
+    let mut vm = Vm::start("no-disk", None);
 
     // 1. First there is QEMU's own text, and then the firmware. From the moment our loader starts, the screen is
     // empty, and then our board comes.
@@ -269,20 +315,181 @@ fn the_image_starts_and_does_what_the_spec_says() {
     vm.picture("7-no-model");
 
     // 7. The power button.
-    vm.tell("system_powerdown", json!({}));
-    let start = Instant::now();
-    let end = loop {
-        match vm.qemu.try_wait().unwrap() {
-            Some(end) => break end,
-            None if start.elapsed().as_secs() > 60 => panic!("it does not turn off. Serial line:\n{}", vm.serial()),
-            None => std::thread::sleep(Duration::from_millis(100)),
-        }
-    };
-    let serial = vm.serial();
-    assert!(end.success() && serial.contains("audit log: complete"), "{end}\n{serial}");
-    for private in ["Test Shop", "note.txt", "milk"] {
-        assert!(!serial.contains(private), "the serial line shows what the user wrote:\n{serial}");
-    }
+    let serial = vm.off();
+    assert!(serial.contains("audit log: complete"), "{serial}");
     assert!(std::fs::read(&image).unwrap() == before, "the image changed");
     println!("{serial}");
+}
+
+/// A new disk as `scripts/appliance.ps1` makes it. Each test has its own copy.
+fn new_disk(name: &str) -> PathBuf {
+    let made = std::env::var("MASCOT_DISK").expect("start this with scripts\\appliance.ps1 test");
+    let disk = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.img"));
+    std::fs::copy(made, &disk).unwrap();
+    disk
+}
+
+/// The first start with this disk, up to the board.
+fn set_up(name: &str, disk: &Path) -> Vm {
+    let mut vm = Vm::start(name, Some(disk));
+    vm.says("disk: New");
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    vm.board();
+    vm
+}
+
+/// The number of lines in the log, which must be complete.
+fn log_lines(serial: &str) -> usize {
+    let (_, rest) = serial.split_once("audit log: complete, ").unwrap_or_else(|| panic!("no complete log:\n{serial}"));
+    rest.split(' ').next().unwrap().parse().unwrap()
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn it_remembers_on_an_encrypted_disk() {
+    let disk = new_disk("remembers");
+    let empty = std::fs::read(&disk).unwrap();
+
+    // 1. The first start asks for a new password. Bad ones change nothing on the disk.
+    let mut vm = Vm::start("first-start", Some(&disk));
+    vm.says("the password screen is on");
+    vm.picture("1-new");
+    for (first, second, name) in [("short", "short", "2-too-short"), (PASSWORD, "three red bus", "3-not-the-same")] {
+        vm.write(first);
+        vm.write(second);
+        std::thread::sleep(Duration::from_millis(500)); // the second time it is sad already
+        vm.lamp("a sad mascot", SAD);
+        vm.picture(name);
+        // The short password is still in the first box.
+        if first == "short" {
+            for _ in 0..5 {
+                vm.tell("send-key", json!({"keys": [{"type": "qcode", "data": "backspace"}], "hold-time": 20}));
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+    }
+    assert!(!vm.serial().contains("the board"), "{}", vm.serial());
+    assert!(std::fs::read(&disk).unwrap() == empty, "the disk changed before there was a password");
+
+    // 2. Then the board comes, and the work is saved.
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    vm.board();
+    vm.picture("4-board");
+    vm.write("Write a file called note.txt saying buy milk");
+    vm.state("Done");
+    vm.write("Pay 20 rupees to Test Shop for a pen");
+    vm.state("Waiting");
+    let (_, right, y) = vm.yes_button();
+    vm.click(right + 24, y);
+    vm.state("Stopped");
+    vm.write("Freeze my wallet");
+    std::thread::sleep(Duration::from_millis(500)); // it is no task, so there is no news to wait for
+    let lines = log_lines(&vm.off());
+
+    // 5. Nothing can be read from outside.
+    // Most of the disk was never used. Without those zeros the search is fast.
+    let raw = std::fs::read(&disk).unwrap();
+    let used: Vec<_> = raw.chunks(4096).filter(|b| **b != [0; 4096]).flatten().copied().collect();
+    assert!(used.len() > 1 << 20, "{}", used.len());
+    for word in PRIVATE.iter().chain(&["Mascot", "audit", "lost+found", "Freeze", "hash"]) {
+        assert!(!used.windows(word.len()).any(|w| w == word.as_bytes()), "\"{word}\" can be read on the disk");
+    }
+
+    // 3. The next start asks for it. A wrong one is refused.
+    let mut vm = Vm::start("next-start", Some(&disk));
+    vm.says("the password screen is on");
+    vm.picture("1-asks");
+    vm.write("three blue buses");
+    vm.says("disk: wrong");
+    vm.lamp("a sad mascot", SAD);
+    vm.picture("2-wrong");
+    assert!(!vm.serial().contains("the board"), "{}", vm.serial());
+
+    // 4. Everything is still there.
+    vm.write(PASSWORD);
+    vm.board();
+    vm.write("Read the file note.txt");
+    vm.state("Done");
+    vm.picture("3-still-there");
+    vm.write("Pay 20 rupees to Test Shop for a pen");
+    vm.state("Failed");
+    vm.picture("4-still-frozen");
+    let serial = vm.off();
+    assert!(log_lines(&serial) > lines, "the log began anew:\n{serial}");
+    std::fs::remove_file(disk).unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn a_power_cut_loses_nothing() {
+    let disk = new_disk("power-cut");
+    let mark = std::fs::read(&disk).unwrap()[..512].to_vec();
+    // As large as the real one, so the file system has several groups. The script sets this flag, too.
+    assert!(Command::new("fsutil").args(["sparse", "setflag"]).arg(&disk).status().unwrap().success());
+    std::fs::OpenOptions::new().write(true).open(&disk).unwrap().set_len(1 << 30).unwrap();
+    // The power goes just before the very last step of the setup: the keys are not there yet.
+    drop(set_up("cut-in-setup", &disk));
+    std::fs::OpenOptions::new().write(true).open(&disk).unwrap().write_all(&mark).unwrap();
+
+    // 6. The setup starts again. Then the power goes right after the work is done.
+    let mut vm = set_up("cut-after-work", &disk);
+    vm.write("Write a file called note.txt saying buy milk");
+    vm.state("Done");
+    drop(vm);
+    let mut vm = Vm::start("after-the-cut", Some(&disk));
+    vm.unlock();
+    vm.write("Read the file note.txt");
+    vm.state("Done");
+    log_lines(&vm.off());
+    std::fs::remove_file(disk).unwrap();
+}
+
+/// The power button works on the password screen, too.
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn a_damaged_disk_is_not_set_up_anew() {
+    let disk = new_disk("damaged");
+    set_up("before-the-damage", &disk).off();
+
+    // Turning off while the disk is being opened works.
+    let mut vm = Vm::start("off-while-opening", Some(&disk));
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.off();
+
+    let mut raw = std::fs::read(&disk).unwrap();
+    raw[2048 * 512..][..8192].fill(0);
+    std::fs::write(&disk, &raw).unwrap();
+    let mut vm = Vm::start("damaged", Some(&disk));
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.says("disk: The kernel can't read it");
+    vm.lamp("a sad mascot", SAD);
+    vm.picture("1-says-so");
+    let serial = vm.off();
+    assert!(!serial.contains("the board"), "{serial}");
+    assert!(std::fs::read(&disk).unwrap() == raw, "the damaged disk was changed");
+    std::fs::remove_file(disk).unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn a_disk_that_is_not_ours_is_never_changed() {
+    // 7. An empty one, and one that belongs to somebody else.
+    for (name, first) in [("empty", &b""[..]), ("foreign", b"somebody else's data")] {
+        let disk = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.img"));
+        let mut raw = vec![0; 64 << 20];
+        raw[..first.len()].copy_from_slice(first);
+        std::fs::write(&disk, &raw).unwrap();
+        let mut vm = Vm::start(name, Some(&disk));
+        vm.board();
+        vm.picture("1-start");
+        let serial = vm.off();
+        assert!(!serial.contains("disk:") && !serial.contains("password"), "{serial}");
+        assert!(std::fs::read(&disk).unwrap() == raw, "the {name} disk was changed");
+        std::fs::remove_file(disk).unwrap();
+    }
 }

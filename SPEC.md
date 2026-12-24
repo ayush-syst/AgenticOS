@@ -90,7 +90,7 @@ The first step: the same agent, started from an image, in QEMU only. The kernel 
 
 Acceptance tests. Tests 1 to 7 use the real image and only what a user has: a screen, a keyboard, a mouse and a power button.
 
-1. The image starts under UEFI firmware. The first thing on the screen is the mascot with the task board. There is no login, no desktop and no kernel text.
+1. The image starts under UEFI firmware. The first thing on the screen is the mascot with the task board. There is no login, no desktop and no kernel text. (With a data disk the password screen comes first, see Milestone 2.)
 2. "How much battery and storage do I have?" gives an answer. The image holds no AI model, no Claude Code and no network driver, so no AI can be involved.
 3. "Pay 20 rupees to Test Shop for a pen" asks first. After a click on Yes it is paid with test money.
 4. "Pay 90000 rupees to Test Shop for a car" is blocked by the limits, without a question.
@@ -101,9 +101,28 @@ Acceptance tests. Tests 1 to 7 use the real image and only what a user has: a sc
 9. The image holds one program: ours. The service and the window do not run as root.
 10. On Windows, `cargo test --workspace` still passes. Both systems build from the same core. There is no second copy.
 
-Edge cases: nothing is written to a disk, so everything is forgotten when it turns off, and the screen says so. A crash of the window or the service starts it again. An unknown command says that no planning model is connected.
+Edge cases: without a data disk nothing is written, so everything is forgotten when it turns off, and the screen says so. A crash of the window or the service starts it again. An unknown command says that no planning model is connected.
 
-Later milestones of Phase 1: Ethernet and Wi-Fi, sound and voice, a disk with encrypted user data, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
+#### Milestone 2 — It remembers, on an encrypted disk
+
+Ayush decided on 24 December 2026: a password at each start. A forgotten password means the data is gone. A recovery code can come later.
+
+The disk is a normal file for the virtual machine. Everything on it is encrypted, the user's own files too.
+
+Acceptance tests, with the real image, a keyboard and a power button:
+
+1. With a new disk, the first screen asks for a new password, two times. Two different passwords or one with fewer than 8 characters are refused with a clear text, and nothing is written to the disk.
+2. After that the board shows. A file is written and the wallet is frozen. The power button turns it off cleanly.
+3. The next start asks for the password. Before the right one there is no board and no agent service. A wrong password is refused, and the user can try again.
+4. After the right password everything is still there: the file, the frozen wallet and the audit log, which is complete.
+5. Nothing on the disk can be read from outside: not the password, not the file's name or text, and no word of the log.
+6. After a power cut (the virtual machine is killed) the next start works. What was saved before is there and the log is complete.
+7. A disk that our script did not make is never changed, also when it is empty. The system then starts as if there is no disk.
+8. Without a disk everything works as in Milestone 1.
+
+Edge cases: a power cut during the very first setup does not leave a broken disk, the setup starts again. A disk that cannot be opened is never set up anew, and the screen says what is wrong. The power button also works on the password screen. The script never replaces a disk file that exists.
+
+Later milestones of Phase 1: Ethernet and Wi-Fi, sound and voice, a recovery code and a way to change the password, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
 
 ### Phase 2 — Our Rust OS
 

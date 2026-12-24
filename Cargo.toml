@@ -22,10 +22,17 @@ chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.11"
 base64 = "0.23"
 getrandom = "0.4"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 tempfile = "3"
 
 [workspace.lints.clippy]
 inconsistent_digit_grouping = "allow" # 500_00 is 500 rupees and 00 paise
+
+# Making a key from a password is slow on purpose. Without this, the tests take half a minute.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

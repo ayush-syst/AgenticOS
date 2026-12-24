@@ -1,14 +1,18 @@
 //! The first process. It gets the machine ready, keeps the window running and turns off.
 //! It is the only part that runs as root. The window and the service run as the user "Mascot".
+use crate::disk::{self, Disk};
+use crate::keys_on_disk::Kind;
 use std::ffi::CStr;
 use std::fs;
-use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{PermissionsExt, chown};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 /// The number of the user "Mascot".
 const USER: u32 = 1000;
@@ -23,13 +27,98 @@ pub fn run() -> ! {
         off();
     }
     println!("first process: ready");
+    let disk = disk::find();
+    if let Some(d) = &disk
+        && !open(d)
+    {
+        off(); // the power button on the password screen
+    }
     keep_running(|| user("/init", "shell"));
     end_all();
     // Root never reads what the user's programs wrote. So the check runs as the user, too.
     if let Err(e) = user("/init", "check-log").status() {
         println!("audit log: {e}");
     }
+    if disk.is_some() {
+        disk::close();
+    }
     off()
+}
+
+/// Shows the password screen until the disk is open. False: the user wants to turn it off.
+/// The screen runs as the user. Only the first process touches the disk and its keys.
+fn open(disk: &Disk) -> bool {
+    println!("disk: {:?}", disk.kind);
+    let page = if disk.kind == Kind::New { "choose-password" } else { "ask-password" };
+    loop {
+        match ask(disk, page) {
+            Ok(Some(open)) => return open,
+            Ok(None) => println!("window: it ended, starting it again"),
+            Err(e) => println!("window: {e}"),
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Each line from the screen is a password. The answer is "open", "wrong" or what the trouble is.
+/// After "open" the screen sends one more line, to say that it saw it. `None`: the screen crashed.
+fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
+    let (mut ours, theirs) = UnixStream::pair()?;
+    // The command keeps its end open, so it must be gone before the reading starts.
+    let mut screen = user("/init", page).stdin(OwnedFd::from(theirs)).spawn()?;
+    let mut lines = BufReader::new(ours.try_clone()?);
+    let (mut opened, mut seen) = (false, false);
+    loop {
+        let mut line = Zeroizing::new(String::with_capacity(1024));
+        if !lines.read_line(&mut line).is_ok_and(|n| n > 0) {
+            break;
+        }
+        if opened {
+            seen = true;
+            continue;
+        }
+        let answer = match disk.unlock(line.trim_end_matches('\n')).and_then(|key| key.map(|k| use_disk(&k)).transpose()) {
+            Ok(Some(())) => {
+                opened = true;
+                "open".into()
+            }
+            Ok(None) => "wrong".into(),
+            Err(e) => e.replace('\n', " "),
+        };
+        println!("disk: {answer}");
+        let _ = writeln!(ours, "{answer}");
+    }
+    let good = screen.wait()?.success();
+    if opened && good && !seen {
+        disk::close(); // turned off while the disk was being opened
+        return Ok(Some(false));
+    }
+    Ok(if opened { Some(true) } else { good.then_some(false) })
+}
+
+/// From now on the agent's data and the user's files are on the open disk.
+fn use_disk(key: &[u8]) -> Result<(), String> {
+    let go = || {
+        for (name, at) in [("data", DATA), ("home", FOLDER)] {
+            own_folder(&format!("/disk/{name}"))?;
+            disk::show(name, at)?;
+        }
+        // `storage` looks for its key here. This folder is in memory.
+        let file = format!("{RUN}/mascot.key");
+        let mut to = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file).map_err(|e| e.to_string())?;
+        to.write_all(key).and_then(|()| chown(&file, Some(USER), Some(USER))).map_err(|e| e.to_string())
+    };
+    go().inspect_err(|_| disk::close())
+}
+
+/// Only the user "Mascot" can look into it.
+fn own_folder(dir: &str) -> Result<(), String> {
+    let go = || {
+        fs::create_dir_all(dir)?;
+        chown(dir, Some(USER), Some(USER))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    };
+    go().map_err(|e| format!("{dir}: {e}"))
 }
 
 /// The last thing before the power goes off: is the log whole?
@@ -67,14 +156,13 @@ pub fn prepare() -> Result<(), String> {
     console(KDSETMODE, KD_GRAPHICS);
     loopback_up().map_err(|e| format!("loopback: {e}"))?;
     for dir in [DATA, FOLDER, RUN] {
-        fs::create_dir_all(dir).and_then(|()| chown(dir, Some(USER), Some(USER))).map_err(|e| format!("{dir}: {e}"))?;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{dir}: {e}"))?;
+        own_folder(dir)?;
     }
     // Devices can come later, so this never ends.
     std::thread::spawn(|| {
         loop {
             give_devices();
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(100));
         }
     });
     Ok(())

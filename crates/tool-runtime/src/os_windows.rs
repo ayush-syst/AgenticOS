@@ -77,6 +77,11 @@ pub fn recycle(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Windows always has a disk.
+pub fn in_memory_only(_: &Path) -> bool {
+    false
+}
+
 /// Battery, storage, memory, network and running programs, one per line.
 pub fn info() -> Vec<String> {
     let gb = |b: u64| format!("{:.0} GB", b as f64 / 1e9);
