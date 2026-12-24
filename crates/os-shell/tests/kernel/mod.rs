@@ -46,7 +46,6 @@ fn our_own_kernel_starts_shows_itself_and_turns_off() {
 #[ignore = "needs QEMU"]
 fn every_page_is_given_once() {
     let mut vm = try_it("pages");
-    vm.patience = Duration::from_secs(120);
     vm.says("done: pages");
     let free = number(&vm, " MB, ");
     // 256 MB have 65,536 pages. Most of them have to be free.
