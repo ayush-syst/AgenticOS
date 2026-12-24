@@ -150,7 +150,22 @@ Acceptance tests, with the real image:
 
 Edge cases: the code works in small letters, without the lines between the groups, and with O for 0 or I for 1. A disk from before this milestone still opens, and gets its code when the password changes. Turning off in the middle keeps the old password.
 
-Later milestones of Phase 1: Wi-Fi, sound and voice and a way to change the password, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
+#### Milestone 5 — Battery and sleep
+
+A virtual machine has no battery, so the tests give it a make-believe one.
+
+Acceptance tests, with the real image:
+
+1. With a battery, the screen always shows how full it is. "How much battery and storage do I have?" says it, too.
+2. At 10% on battery the screen asks for the charger. At 3% the computer turns off by itself, cleanly, and the log is complete. This also works on the password screen.
+3. The Sleep button, the sleep key or a closed lid makes it sleep. A key or the power button wakes it, and does nothing else.
+4. With a data disk it asks for the password after it wakes. Before the right one there is no board. A task of before and the user's files are still there.
+5. After it wakes, the network works again without a restart.
+6. Nobody touches it for 10 minutes, it runs on battery, and no task is running: then it sleeps by itself. With the charger it never does.
+
+Edge cases: on the password screen it sleeps after one minute without a key, on battery. One wrong reading of the battery does not turn it off. The recovery code also opens it after sleep, and then the user must choose a new password.
+
+Later milestones of Phase 1: Wi-Fi, sound and voice, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
 
 ### Phase 2 — Our Rust OS
 

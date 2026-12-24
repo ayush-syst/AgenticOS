@@ -2596,6 +2596,7 @@ dependencies = [
  "mascot-ui",
  "serde_json",
  "storage",
+ "tool-runtime",
  "zeroize",
 ]
 

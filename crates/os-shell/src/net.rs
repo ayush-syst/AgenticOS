@@ -9,11 +9,13 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A user that owns nothing and runs nothing else.
 const NOBODY: u32 = 1001;
+/// The computer slept. The cable may lead to another place now, and the address may be too old.
+pub static WOKE: AtomicBool = AtomicBool::new(false);
 const CARDS: &str = "/sys/class/net";
 
 /// Never ends. Cables come and go.
@@ -27,8 +29,9 @@ pub fn keep() {
     let mut next = Instant::now();
     loop {
         let cable = cable();
+        let woke = WOKE.swap(false, Ordering::SeqCst);
         // Without the cable, or when its time is over, the address is not ours any more.
-        let over = now.as_ref().is_some_and(|(card, lease, since)| cable.as_ref() != Some(card) || since.elapsed().as_secs() >= lease.seconds.into());
+        let over = now.as_ref().is_some_and(|(card, lease, since)| woke || cable.as_ref() != Some(card) || since.elapsed().as_secs() >= lease.seconds.into());
         if over && let Some((card, ..)) = now.take() {
             let _ = set(&card, None);
             println!("network: not connected");

@@ -23,6 +23,8 @@ const FOLDER: &str = "/home/Mascot";
 const RUN: &str = "/run/mascot";
 /// From now on nothing new may start.
 pub static ENDING: AtomicBool = AtomicBool::new(false);
+/// The window ends with this number when the user wants the computer to sleep.
+pub const SLEEP: i32 = 3;
 
 /// Never returns: a computer whose first process ends just stops.
 pub fn run() -> ! {
@@ -31,13 +33,22 @@ pub fn run() -> ! {
         off();
     }
     println!("first process: ready");
-    let disk = disk::find();
-    if let Some(d) = &disk
-        && !open(d)
+    let mut disk = disk::find();
+    if let Some(d) = &mut disk
+        && !open(d, false)
     {
         off(); // the power button on the password screen
     }
-    keep_running(|| user("/init", "shell"));
+    // The service goes on while the window is closed for the sleep, so no task is lost.
+    while keep_running(|| user("/init", "shell")) == SLEEP {
+        let Some(d) = &mut disk else {
+            sleep(); // there is no password to ask for
+            continue;
+        };
+        if !open(d, true) {
+            break;
+        }
+    }
     end_all();
     // Root never reads what the user's programs wrote. So the check runs as the user, too.
     if let Err(e) = user("/init", "check-log").status() {
@@ -51,11 +62,16 @@ pub fn run() -> ! {
 
 /// Shows the password screen until the disk is open. False: the user wants to turn it off.
 /// The screen runs as the user. Only the first process touches the disk and its keys.
-fn open(disk: &Disk) -> bool {
+/// `asleep`: the disk is open already. The screen hides the board, and then the computer sleeps.
+fn open(disk: &mut Disk, asleep: bool) -> bool {
     println!("disk: {:?}", disk.kind);
-    let page = if disk.kind == Kind::New { "choose-password" } else { "ask-password" };
+    let page = match disk.kind {
+        _ if asleep => "sleep",
+        Kind::New => "choose-password",
+        Kind::Locked => "ask-password",
+    };
     loop {
-        match ask(disk, page) {
+        match ask(disk, page, asleep) {
             Ok(Some(open)) => return open,
             Ok(None) => println!("window: it ended, starting it again"),
             Err(e) => println!("window: {e}"),
@@ -69,7 +85,8 @@ fn open(disk: &Disk) -> bool {
 /// line is a new password, and the answer is "code" with the new recovery code. Both count only
 /// after the next line, which says that the user wrote the code down. When the disk is open, the
 /// screen sends one more line, to say that it saw it. `None`: the screen crashed.
-fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
+/// The line "sleep" can come at any time. It is too short for a password. The answer is "awake".
+fn ask(disk: &mut Disk, page: &str, asleep: bool) -> io::Result<Option<bool>> {
     let (mut ours, theirs) = UnixStream::pair()?;
     // The command keeps its end open, so it must be gone before the reading starts.
     let mut screen = user("/init", page).stdin(OwnedFd::from(theirs)).spawn()?;
@@ -87,6 +104,11 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
             seen = true;
             continue;
         }
+        if *line == "sleep\n" {
+            sleep();
+            let _ = ours.write_all(b"awake\n");
+            continue;
+        }
         let mut answer = || -> Result<Zeroizing<String>, String> {
             let line = line.trim_end_matches('\n');
             if let Some(keys) = &keys {
@@ -96,7 +118,11 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
                     fresh = Some((Zeroizing::new(line.into()), code));
                     return Ok(answer);
                 };
-                use_disk(&disk.open(keys, Some((password, code)))?)?;
+                if asleep {
+                    disk.seal(keys, password, code)?;
+                } else {
+                    use_disk(&disk.open(keys, Some((password, code)))?)?;
+                }
                 opened = true;
                 return Ok(Zeroizing::new("open".into()));
             }
@@ -106,7 +132,9 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
                 keys = Some(found);
                 return Ok(Zeroizing::new("choose".into()));
             }
-            use_disk(&disk.open(&found, None)?)?;
+            if !asleep {
+                use_disk(&disk.open(&found, None)?)?;
+            }
             opened = true;
             Ok(Zeroizing::new("open".into()))
         };
@@ -116,10 +144,34 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
     }
     let good = screen.wait()?.success();
     if opened && good && !seen {
-        disk::close(); // turned off while the disk was being opened
+        // Turned off while the disk was being opened.
+        if !asleep {
+            disk::close();
+        }
         return Ok(Some(false));
     }
     Ok(if opened { Some(true) } else { good.then_some(false) })
+}
+
+/// Returns when a key, the power button or the lid wakes the computer. This is the light kind of
+/// sleep: the memory and the screen keep what they hold. The deep kind needs a driver for each
+/// screen, and new laptops do not have it.
+fn sleep() {
+    // The mouse does not wake it. A closed laptop in a bag would never sleep.
+    for d in fs::read_dir("/sys/bus/serio/devices").into_iter().flatten().flatten().map(|d| d.path()) {
+        if fs::read_to_string(d.join("description")).is_ok_and(|t| t.contains("KBD")) {
+            let _ = fs::write(d.join("power/wakeup"), "enabled");
+        }
+    }
+    println!("sleeping");
+    // SAFETY: the call takes a plain number.
+    unsafe { libc::tcdrain(1) };
+    std::thread::sleep(Duration::from_millis(200)); // the last picture is on its way to the screen
+    match fs::write("/sys/power/state", "freeze") {
+        Ok(()) => println!("awake"),
+        Err(e) => println!("awake: {e}"),
+    }
+    net::WOKE.store(true, Ordering::SeqCst);
 }
 
 /// From now on the agent's data and the user's files are on the open disk.
@@ -209,21 +261,21 @@ pub fn user(program: &str, arg: &str) -> Command {
     c
 }
 
-/// Starts the program again whenever it ends, until it ends without an error.
-pub fn keep_running(program: impl Fn() -> Command) {
+/// Starts the program again whenever it crashes. Gives 0 or `SLEEP` when it ends on purpose.
+pub fn keep_running(program: impl Fn() -> Command) -> i32 {
     loop {
         match program().spawn() {
             Err(e) => println!("window: {e}"),
             Ok(child) => {
-                let good = loop {
+                let end = loop {
                     match reap(0) {
-                        Some((id, good)) if id == child.id() => break good,
+                        Some((id, end)) if id == child.id() => break end,
                         Some(_) => {} // a process that lost its parent
-                        None => break false,
+                        None => break None,
                     }
                 };
-                if good {
-                    return;
+                if let Some(end @ (0 | SLEEP)) = end {
+                    return end;
                 }
                 println!("window: it ended, starting it again");
             }
@@ -232,12 +284,12 @@ pub fn keep_running(program: impl Fn() -> Command) {
     }
 }
 
-/// The next process that ended, and whether it ended well.
-fn reap(flags: i32) -> Option<(u32, bool)> {
+/// The next process that ended, and its number at the end. `None` there: it was killed.
+fn reap(flags: i32) -> Option<(u32, Option<i32>)> {
     let mut status = 0;
     // SAFETY: the call writes one number.
     let id = unsafe { libc::waitpid(-1, &mut status, flags) };
-    (id > 0).then_some((id as u32, libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0))
+    (id > 0).then_some((id as u32, libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status))))
 }
 
 /// The service ends by itself. What is left after two seconds is stopped.

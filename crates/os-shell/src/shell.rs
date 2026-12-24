@@ -1,9 +1,11 @@
 //! The window on the appliance. It draws straight into the screen's memory and reads the
 //! keyboard and the mouse from the kernel. There is no desktop below it.
-use crate::keys::{self, Input, POWER};
+use crate::init::SLEEP;
+use crate::keys::{self, Input};
 use crate::paint::Canvas;
 use egui::{Color32, Context, Event, OutputCommand, RawInput, Rect, Shape, Stroke, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use mascot_ui::lock::Lock;
+use mascot_ui::LOW;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -15,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
+use tool_runtime::system::{self, Battery};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -23,19 +26,28 @@ trait Page {
     fn frame(&mut self, ui: &mut Ui);
     /// The frame can be seen now.
     fn shown(&mut self);
-    /// The power button was pressed.
+    /// The power button was pressed, or the battery is empty.
     fn power(&mut self, ctx: &Context);
+    /// The sleep key was pressed, the lid was closed, or nobody was here for a while.
+    fn sleep(&mut self, ctx: &Context);
+    /// Nobody touched anything since then. Is it time to sleep, to save the battery?
+    fn bored(&self, since: Instant) -> bool;
+    fn battery(&mut self, now: Option<Battery>);
 }
 
 /// The mascot and the task board.
 struct Board {
     app: mascot_ui::App,
     news: News,
+    sleeps: bool,
 }
 
 impl Page for Board {
     fn frame(&mut self, ui: &mut Ui) {
         self.app.frame(ui);
+        if std::mem::take(&mut self.app.sleep) {
+            self.sleep(ui.ctx());
+        }
     }
 
     fn shown(&mut self) {
@@ -47,10 +59,37 @@ impl Page for Board {
     fn power(&mut self, ctx: &Context) {
         self.app.quit(ctx);
     }
+
+    /// Only this window ends. The service stays.
+    fn sleep(&mut self, ctx: &Context) {
+        self.sleeps = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    fn bored(&self, since: Instant) -> bool {
+        since.elapsed() > 600 * SECOND && !self.app.works()
+    }
+
+    fn battery(&mut self, now: Option<Battery>) {
+        self.app.battery = now;
+    }
 }
 
 pub fn run() -> Result<(), String> {
-    show(|ctx| Board { app: mascot_ui::App::new(ctx, true), news: News::default() })
+    // Text that is not sent yet outlives the sleep. This folder is only in memory.
+    let draft = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("draft");
+    let board = show(|ctx| {
+        let mut app = mascot_ui::App::new(ctx, true);
+        app.input = fs::read_to_string(&draft).unwrap_or_default();
+        let _ = fs::remove_file(&draft);
+        Board { app, news: News::default(), sleeps: false }
+    })?;
+    // A lid that closes right after "Turn off" does not turn that into a sleep.
+    if board.sleeps && !board.app.ends {
+        fs::write(&draft, &board.app.input).map_err(|e| format!("draft: {e}")).unwrap_or_else(|e| println!("{e}"));
+        std::process::exit(SLEEP);
+    }
+    Ok(())
 }
 
 /// The password screen. The first process is at the other end of `first`, and opens the disk.
@@ -59,6 +98,11 @@ struct Password {
     first: UnixStream,
     answers: Receiver<String>,
     told: bool,
+    /// The computer sleeps as soon as this screen hides the board.
+    sleep_first: bool,
+    /// The first process was told to sleep, and did not say "awake" yet.
+    asleep: bool,
+    woke: Instant,
 }
 
 impl Page for Password {
@@ -71,6 +115,10 @@ impl Page for Password {
                 }
                 "wrong" => self.lock.wrong(ui.ctx()),
                 "choose" => self.lock.choose(ui.ctx()),
+                "awake" => {
+                    self.lock.awake(ui.ctx());
+                    (self.asleep, self.woke) = (false, Instant::now());
+                }
                 other => match other.strip_prefix("code ") {
                     Some(code) => self.lock.code(code),
                     None => self.lock.trouble(other),
@@ -87,16 +135,40 @@ impl Page for Password {
     fn shown(&mut self) {
         if !std::mem::replace(&mut self.told, true) {
             println!("window: the password screen is on");
+            if self.sleep_first {
+                self.tell_to_sleep();
+            }
         }
     }
 
     fn power(&mut self, ctx: &Context) {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
+
+    fn sleep(&mut self, _: &Context) {
+        self.tell_to_sleep();
+    }
+
+    fn bored(&self, since: Instant) -> bool {
+        !self.asleep && since.max(self.woke).elapsed() > 60 * SECOND
+    }
+
+    fn battery(&mut self, now: Option<Battery>) {
+        self.lock.battery = now;
+    }
 }
 
-/// `new`: the user chooses a password for a new disk.
-pub fn password(new: bool) -> Result<(), String> {
+impl Password {
+    fn tell_to_sleep(&mut self) {
+        if !std::mem::replace(&mut self.asleep, true) && self.first.write_all(b"sleep\n").is_err() {
+            self.asleep = false;
+        }
+    }
+}
+
+/// `new`: the user chooses a password for a new disk. `sleep`: the disk is open. The computer
+/// sleeps now, and asks for the password when it wakes.
+pub fn password(new: bool, sleep: bool) -> Result<(), String> {
     // SAFETY: the first process gave us this socket in the place of the usual input, and nothing
     // else here uses that.
     let first = unsafe { UnixStream::from_raw_fd(0) };
@@ -110,11 +182,46 @@ pub fn password(new: bool) -> Result<(), String> {
                 ctx2.request_repaint();
             }
         });
-        Password { lock: Lock::new(ctx, new), first, answers, told: false }
+        Password { lock: Lock::new(ctx, new), first, answers, told: false, sleep_first: sleep, asleep: false, woke: Instant::now() }
     })
+    .map(drop)
 }
 
-fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<(), String> {
+/// What the battery says, looked up again and again.
+#[derive(Default)]
+struct Watch {
+    now: Option<Battery>,
+    looked: Option<Instant>,
+    /// How many times in a row it was empty. One wrong number must not turn the computer off.
+    empty: u8,
+}
+
+impl Watch {
+    /// True when it looked, every five seconds.
+    fn look(&mut self) -> bool {
+        if self.looked.is_some_and(|t| t.elapsed() < 5 * SECOND) {
+            return false;
+        }
+        self.looked = Some(Instant::now());
+        self.take(system::battery());
+        true
+    }
+
+    fn take(&mut self, now: Option<Battery>) {
+        let below = |b: Option<Battery>, percent| b.is_some_and(|b| !b.plugged && b.percent <= percent);
+        if below(now, LOW) && !below(self.now, LOW) {
+            println!("battery: low");
+        }
+        self.empty = if below(now, 3) { self.empty.saturating_add(1) } else { 0 };
+        if self.empty == 2 {
+            println!("battery: empty");
+        }
+        self.now = now;
+    }
+}
+
+/// Shows the page until it closes, and gives it back.
+fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<P, String> {
     let mut screen = Screen::open()?;
     // A screen with very small dots gets everything twice as large.
     let scale = (screen.height / 800).max(1) as f32;
@@ -135,6 +242,7 @@ fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<(), String> {
 
     let mut page = make(&ctx);
     let mut devices = Devices::default();
+    let mut watch = Watch::default();
     let start = Instant::now();
     // The first picture comes when the keys work, so no letter is lost. Without a keyboard it
     // comes anyway.
@@ -142,6 +250,7 @@ fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<(), String> {
         devices.look();
         std::thread::sleep(SECOND / 50);
     }
+    let mut touched = Instant::now();
     loop {
         let mut raw = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
@@ -168,7 +277,7 @@ fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<(), String> {
 
         let window = out.viewport_output.get(&ViewportId::ROOT);
         if window.is_some_and(|w| w.commands.contains(&ViewportCommand::Close)) {
-            return Ok(());
+            return Ok(page);
         }
         let mut due = Instant::now();
         if events.is_empty() {
@@ -177,8 +286,23 @@ fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<(), String> {
         loop {
             devices.look();
             let left = due.saturating_duration_since(Instant::now());
-            if devices.wait(&woken, left.min(SECOND), &mut input, &mut events) {
+            let pressed = devices.wait(&woken, left.min(SECOND), &mut input, &mut events);
+            if pressed.power {
                 page.power(&ctx);
+            }
+            if watch.look() {
+                page.battery(watch.now);
+                ctx.request_repaint();
+                if watch.empty == 2 {
+                    page.power(&ctx);
+                }
+            }
+            if pressed.power || !events.is_empty() {
+                touched = Instant::now();
+            }
+            if pressed.sleep || watch.now.is_some_and(|b| !b.plugged) && page.bored(touched) {
+                page.sleep(&ctx);
+                touched = Instant::now();
             }
             if waiting.load(Ordering::SeqCst) {
                 // First the byte, then the flag. The other way round, a call in between adds a
@@ -289,6 +413,21 @@ struct Device {
     keyboard: bool,
 }
 
+/// The buttons that are for the computer itself.
+#[derive(Default, Debug, PartialEq)]
+struct Pressed {
+    power: bool,
+    /// The sleep key, or the lid was closed.
+    sleep: bool,
+}
+
+impl Pressed {
+    fn take(&mut self, kind: u16, code: u16, value: i32) {
+        self.power |= (kind, code, value) == (1, 116, 1);
+        self.sleep |= matches!((kind, code, value), (1, 142, 1) | (5, 0, 1));
+    }
+}
+
 #[derive(Default)]
 struct Devices {
     list: Vec<Device>,
@@ -318,14 +457,14 @@ impl Devices {
         }
     }
 
-    /// Waits for a key, the mouse or a wake-up. True when the power button was pressed.
-    fn wait(&mut self, wake: &io::PipeReader, most: Duration, input: &mut Input, events: &mut Vec<Event>) -> bool {
+    /// Waits for a key, the mouse or a wake-up.
+    fn wait(&mut self, wake: &io::PipeReader, most: Duration, input: &mut Input, events: &mut Vec<Event>) -> Pressed {
         let watch = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let mut all: Vec<_> = self.list.iter().map(|d| watch(d.file.as_raw_fd())).collect();
         all.push(watch(wake.as_raw_fd()));
         // SAFETY: the list lives until the call is over, and its length is right.
         unsafe { libc::poll(all.as_mut_ptr(), all.len() as _, most.as_micros().div_ceil(1000) as i32) };
-        let mut power = false;
+        let mut pressed = Pressed::default();
         let mut ready = all.iter().map(|p| p.revents != 0);
         self.list.retain_mut(|d| {
             if !ready.next().unwrap_or(false) {
@@ -341,12 +480,12 @@ impl Devices {
             for m in raw[..n].as_chunks::<MESSAGE>().0 {
                 let (kind, code) = (u16::from_ne_bytes([m[16], m[17]]), u16::from_ne_bytes([m[18], m[19]]));
                 let value = i32::from_ne_bytes([m[20], m[21], m[22], m[23]]);
-                power |= (kind, code, value) == (1, POWER, 1);
+                pressed.take(kind, code, value);
                 input.take(kind, code, value, d.size, events);
             }
             true
         });
-        power
+        pressed
     }
 }
 
@@ -366,4 +505,41 @@ fn largest(device: &File, axis: u32) -> f32 {
     // SAFETY: the kernel writes 24 bytes.
     let good = unsafe { libc::ioctl(device.as_raw_fd(), (EVIOCGABS + axis) as _, info.as_mut_ptr()) } == 0;
     if good { info[2] as f32 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_empty_battery_without_a_charger_turns_it_off() {
+        let empty = |list: &[(u8, bool)]| {
+            let mut w = Watch::default();
+            list.iter().any(|(percent, plugged)| {
+                w.take(Some(Battery { percent: *percent, plugged: *plugged }));
+                w.empty >= 2
+            })
+        };
+        assert!(empty(&[(4, false), (3, false), (2, false)]));
+        assert!(!empty(&[(50, false), (0, false), (50, false), (0, false)]), "wrong numbers, one at a time");
+        assert!(!empty(&[(2, true), (2, true), (3, true)]), "it is charging");
+        let mut w = Watch::default();
+        (0..5).for_each(|_| w.take(None));
+        assert_eq!(w.empty, 0, "no battery is not an empty one");
+    }
+
+    #[test]
+    fn the_lid_and_the_sleep_key_mean_sleep() {
+        let pressed = |kind, code, value| {
+            let mut p = Pressed::default();
+            p.take(kind, code, value);
+            (p.power, p.sleep)
+        };
+        assert_eq!(pressed(1, 116, 1), (true, false));
+        assert_eq!(pressed(1, 142, 1), (false, true));
+        assert_eq!(pressed(5, 0, 1), (false, true));
+        for other in [(1, 116, 0), (1, 142, 0), (5, 0, 0), (5, 1, 1), (1, 30, 1)] {
+            assert_eq!(pressed(other.0, other.1, other.2), (false, false), "{other:?}");
+        }
+    }
 }

@@ -15,9 +15,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
+use tool_runtime::system::Battery;
 
 pub const SMALL: Vec2 = vec2(116.0, 132.0);
 const LARGE: Vec2 = vec2(430.0, 660.0);
+
+/// From here on the battery is low.
+pub const LOW: u8 = 10;
 
 /// Starts a program without a black console window.
 #[cfg(windows)]
@@ -29,10 +33,17 @@ pub struct App {
     full: bool,
     /// The appliance has no data disk, so everything is gone when it turns off.
     forgets: bool,
+    /// The appliance shows it all the time. Windows has its own place for it.
+    pub battery: Option<Battery>,
+    /// The user clicked "Sleep".
+    pub sleep: bool,
+    /// The end has begun, and nothing stops it.
+    pub ends: bool,
     open: bool,
     placed: bool,
     tab: Tab,
-    input: String,
+    /// What is written in the Ask box.
+    pub input: String,
     focus_input: bool,
     folder: Option<PathBuf>,
     file: Option<PathBuf>,
@@ -79,6 +90,9 @@ impl App {
             link,
             full: false,
             forgets: false,
+            battery: None,
+            sleep: false,
+            ends: false,
             open: false,
             placed: false,
             tab: Tab::Tasks,
@@ -238,7 +252,13 @@ impl App {
         }
     }
 
-    pub fn quit(&self, ctx: &Context) {
+    /// Something is going on that a sleep would stop.
+    pub fn works(&self) -> bool {
+        self.link.get().snap.as_ref().is_some_and(|s| s.tasks.iter().any(|t| t.status == Status::Running))
+    }
+
+    pub fn quit(&mut self, ctx: &Context) {
+        self.ends = true;
         let (link, ctx) = (self.link.clone(), ctx.clone());
         link.send(Request::Shutdown);
         std::thread::spawn(move || {

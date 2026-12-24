@@ -16,6 +16,7 @@ agent-core.workspace = true
 libc = "0.2"
 mascot-ui.workspace = true
 storage.workspace = true
+tool-runtime.workspace = true
 
 [dev-dependencies]
 mascot-ui.workspace = true

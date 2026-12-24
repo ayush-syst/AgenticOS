@@ -221,6 +221,20 @@ The encryption needs a processor with AVX2, from about 2014 or later. An older o
 
 The first sector of the disk now holds two sealed copies of the keys. It is written in one piece, so a power cut leaves the old one or the new one. A disk from before still opens. It gets its code with the next new password.
 
+## 21. Battery and sleep
+
+| Question | Decision | Why |
+|---|---|---|
+| Which kind of sleep? | The light one ("freeze"). All programs stop, and the memory and the screen keep what they hold | The deep one loses our screen, because we have no driver of our own for it. Many new laptops have only the light one. **Weak point:** it uses more power than the deep one, and on a real laptop the screen may stay lit. We measure this on the reference laptop |
+| What happens after sleep? | The password screen comes, as after a start. It is on the screen before the sleep begins | Somebody who takes a sleeping laptop sees no data |
+| What about work that is not done? | The service stays while the window is closed, and goes on after the sleep | No task is lost |
+| What wakes it? | A key, the power button or the lid. Not the mouse | A closed laptop in a bag must not wake up |
+| When does it turn off by itself? | At 3% on battery, seen two times in a row, 5 seconds apart | Better a clean end than a sudden one. One wrong number does nothing |
+
+**Know this about sleep:** the key of the disk stays in the memory, as in most laptops. Somebody with special tools can read the memory of a stolen laptop that sleeps. When it is turned off, the key is gone.
+
+A virtual machine has no battery. The tests give it a make-believe one. The lid and a real battery are not tested before the reference laptop.
+
 ## Needs Ayush
 
 Nothing right now.
