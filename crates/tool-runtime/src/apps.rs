@@ -1,9 +1,6 @@
-use crate::{WRONG_PERMIT, wide};
+use crate::{WRONG_PERMIT, os};
 use policy_engine::{Action, Permit};
 use std::path::Path;
-use std::ptr::null;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// What people call an app, and what Windows calls it.
 const NAMES: [(&str, &str); 14] = [
@@ -47,18 +44,10 @@ pub fn open(permit: &Permit) -> Result<(), String> {
             return Ok(());
         }
         let chrome = crate::browser::find().ok_or("Google Chrome is not installed.")?;
-        return start(app, chrome.as_os_str(), Some(address));
+        return os::start(app, chrome.as_os_str(), Some(address));
     }
     let target = target(app)?;
-    if written_down(&format!("app {}", target.trim_start_matches(FOLDER))) { Ok(()) } else { start(app, target.as_ref(), None) }
-}
-
-fn start(app: &str, file: &std::ffi::OsStr, args: Option<&str>) -> Result<(), String> {
-    let (file, args) = (wide(file), args.map(wide));
-    let args = args.as_ref().map_or(null(), |a| a.as_ptr());
-    // SAFETY: all strings end with 0 and live through the call.
-    let code = unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), file.as_ptr(), args, null(), SW_SHOWNORMAL) } as isize;
-    if code > 32 { Ok(()) } else { Err(format!("Windows could not open {app} (code {code}).")) }
+    if written_down(&format!("app {}", target.trim_start_matches(FOLDER))) { Ok(()) } else { os::start(app, target.as_ref(), None) }
 }
 
 /// For tests: with MASCOT_APPS set to a file, that file lists the installed apps, and what would
@@ -97,33 +86,7 @@ fn installed() -> Vec<(String, String)> {
         let text = std::fs::read_to_string(list).unwrap_or_default();
         return text.lines().filter_map(|l| l.split_once('\t')).map(|(n, id)| (n.into(), id.into())).collect();
     }
-    // Its own thread, because the shell wants a thread set up its way.
-    std::thread::spawn(|| all_apps().unwrap_or_default()).join().unwrap_or_default()
-}
-
-fn all_apps() -> windows::core::Result<Vec<(String, String)>> {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
-    use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
-    // SAFETY: plain COM calls on objects this function owns. Each name is freed once.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let folder: IShellItem = SHCreateItemFromParsingName(windows::core::w!("shell:AppsFolder"), None)?;
-        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
-        let text = |i: &IShellItem, kind: SIGDN| {
-            let p = i.GetDisplayName(kind)?;
-            let s = p.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(p.0.cast()));
-            windows::core::Result::Ok(s)
-        };
-        let mut all = vec![];
-        loop {
-            let mut one = [None];
-            let mut n = 0;
-            items.Next(&mut one, Some(&mut n))?;
-            let Some(i) = one[0].take().filter(|_| n == 1) else { return Ok(all) };
-            all.push((text(&i, SIGDN_NORMALDISPLAY)?, text(&i, SIGDN_PARENTRELATIVEPARSING)?));
-        }
-    }
+    os::installed()
 }
 
 /// Opens a link from the task board after the user clicked it: a folder, a document or a new
@@ -137,11 +100,9 @@ pub fn open_link(address: &str) -> Result<(), String> {
     let is_text = path.extension().is_some_and(|e| !e.eq_ignore_ascii_case("html")) && path.is_file();
     // With a backslash at the end, Windows can't take "game.bat" for the folder "game".
     let address = &if path.is_dir() { format!("{}\\", address.trim_end_matches('\\')) } else { address.to_string() };
-    let quoted = wide(format!("\"{address}\""));
-    let (file, args) = if is_text { (wide("notepad.exe"), quoted.as_ptr()) } else { (wide(address), null()) };
-    // SAFETY: all strings end with 0 and live through the call.
-    let code = unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), file.as_ptr(), args, null(), SW_SHOWNORMAL) } as isize;
-    if code > 32 { Ok(()) } else { Err(format!("Windows could not open {address} (code {code}).")) }
+    let quoted = format!("\"{address}\"");
+    let (file, args) = if is_text { ("notepad.exe", Some(&*quoted)) } else { (&**address, None) };
+    os::start(address, file.as_ref(), args)
 }
 
 #[cfg(test)]
@@ -162,16 +123,6 @@ mod tests {
         assert_eq!(pick("claude", all()).as_deref(), Some("c"));
         assert_eq!(pick("claude", all()[..1].to_vec()).as_deref(), Some("n"));
         assert_eq!(pick("cl", all()), None);
-    }
-
-    #[test]
-    fn windows_lists_its_apps() {
-        let all = all_apps_here();
-        assert!(all.iter().any(|(name, id)| !name.is_empty() && !id.is_empty()), "{all:?}");
-    }
-
-    fn all_apps_here() -> Vec<(String, String)> {
-        std::thread::spawn(|| all_apps().unwrap()).join().unwrap()
     }
 
     #[test]

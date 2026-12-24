@@ -1,11 +1,8 @@
-use crate::{WRONG_PERMIT, wide};
+use crate::{WRONG_PERMIT, os};
 use policy_engine::{Action, Permit, resolve};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
-use windows_sys::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
-};
 
 const MAX_READ: u64 = 1_000_000;
 
@@ -32,11 +29,11 @@ pub fn read(permit: &Permit) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&raw).trim_start_matches('\u{feff}').to_string())
 }
 
-/// Folder names end with a backslash.
+/// Folder names end with a slash, the one of this system.
 pub fn list(permit: &Permit) -> Result<Vec<String>, String> {
     let Action::ListFolder { path } = permit.action() else { return Err(WRONG_PERMIT.into()) };
     let dir = fs::read_dir(path).map_err(|e| format!("I can't look inside {}: {e}", path.display()))?;
-    let name = |e: fs::DirEntry| e.file_name().to_string_lossy().to_string() + if e.path().is_dir() { "\\" } else { "" };
+    let name = |e: fs::DirEntry| e.file_name().to_string_lossy().to_string() + if e.path().is_dir() { std::path::MAIN_SEPARATOR_STR } else { "" };
     let mut names: Vec<_> = dir.flatten().map(name).collect();
     names.sort_by_key(|n| n.to_lowercase());
     Ok(names)
@@ -64,17 +61,7 @@ pub fn recycle(permit: &Permit) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("{} does not exist.", path.display()));
     }
-    let mut from = wide(path);
-    from.push(0); // a list of names ends with two zeros
-    // Windows warns by itself if something cannot go to the Recycle Bin.
-    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING;
-    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: from.as_ptr(), fFlags: flags as u16, ..Default::default() };
-    // SAFETY: `from` lives through the call.
-    let code = unsafe { SHFileOperationW(&mut op) };
-    if code != 0 || op.fAnyOperationsAborted != 0 || path.exists() {
-        return Err(format!("Windows did not delete {} (code {code}). Another program may be using it.", path.display()));
-    }
-    Ok(())
+    os::recycle(path)
 }
 
 #[cfg(test)]
@@ -100,6 +87,6 @@ mod tests {
         assert_eq!(read(&r).unwrap(), "three");
         assert!(write(&r, "x").is_err() && recycle(&r).is_err(), "a read permit only reads");
         let Verdict::Allow(l) = p.check(Action::ListFolder { path: root.clone() }) else { panic!() };
-        assert_eq!(list(&l).unwrap(), ["sub\\"]);
+        assert_eq!(list(&l).unwrap(), [format!("sub{}", std::path::MAIN_SEPARATOR)]);
     }
 }

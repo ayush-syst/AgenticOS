@@ -84,6 +84,27 @@ Rules:
 - Browser capability: start with a controlled web view/research tool; full browser compatibility is a later milestone.
 - Keep Windows prototype and appliance sharing the same Rust agent core, policy engine, wallet policy and audit format.
 
+#### Milestone 1 — It starts in QEMU
+
+The first step: the same agent, started from an image, in QEMU only. The kernel is Linux for now. That is scaffolding, not our OS (see `DECISIONS.md`, 17).
+
+Acceptance tests. Tests 1 to 7 use the real image and only what a user has: a screen, a keyboard, a mouse and a power button.
+
+1. The image starts under UEFI firmware. The first thing on the screen is the mascot with the task board. There is no login, no desktop and no kernel text.
+2. "How much battery and storage do I have?" gives an answer. The image holds no AI model, no Claude Code and no network driver, so no AI can be involved.
+3. "Pay 20 rupees to Test Shop for a pen" asks first. After a click on Yes it is paid with test money.
+4. "Pay 90000 rupees to Test Shop for a car" is blocked by the limits, without a question.
+5. "Delete the file note.txt" asks first. After a No the file is still there.
+6. The kill switch works: after "freeze my wallet" a payment is blocked.
+7. The power button turns it off. Before that, the appliance checks its own audit log, and the log is complete.
+8. The tests of the shared core (rules, wallet, storage, tools, agent) also pass inside the appliance, on its own kernel. Left out are only the tests that need Windows, Chrome or a coding worker.
+9. The image holds one program: ours. The service and the window do not run as root.
+10. On Windows, `cargo test --workspace` still passes. Both systems build from the same core. There is no second copy.
+
+Edge cases: nothing is written to a disk, so everything is forgotten when it turns off, and the screen says so. A crash of the window or the service starts it again. An unknown command says that no planning model is connected.
+
+Later milestones of Phase 1: Ethernet and Wi-Fi, sound and voice, a disk with encrypted user data, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
+
 ### Phase 2 — Our Rust OS
 
 Grow into Ayush's own Rust operating system.

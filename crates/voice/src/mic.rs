@@ -1,6 +1,6 @@
 //! Takes sound from the microphone: 16,000 numbers a second, one channel, from -1 to 1.
 //! The sound stays in memory. It is never saved.
-use crate::start_com;
+use crate::os::start_com;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::*;

@@ -1,31 +1,23 @@
 //! Drives a Chrome window of the agent's own. It has a separate profile, so the user's own
 //! tabs, logins and history are not in reach. Chrome is controlled over a private pipe, not a
 //! network port, so other programs cannot take it over.
-use crate::WRONG_PERMIT;
+use crate::{WRONG_PERMIT, os};
 use policy_engine::{Action, Permit, web_place};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, PipeWriter, Write};
-use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use storage::{Label, set_label};
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-use worker_adapters::process::{Job, SPAWN};
 
 /// Chrome, or Edge, which works the same way.
 pub fn find() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("MASCOT_CHROME") {
         return Some(PathBuf::from(p)).filter(|p| p.is_file());
     }
-    let roots: Vec<_> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).collect();
-    ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"]
-        .iter()
-        .flat_map(|exe| roots.iter().map(move |r| Path::new(r).join(exe)))
-        .find(|p| p.is_file())
+    os::browsers().into_iter().find(|p| p.is_file())
 }
 
 /// Finds things on a page by the words people see.
@@ -113,7 +105,7 @@ pub struct Chrome {
     session: Option<String>,
     /// The user agreed to a page on this computer or network.
     local_ok: bool,
-    _job: Job, // closes Chrome when the agent ends
+    _keep: Box<dyn Send>, // closes Chrome when the agent ends
 }
 
 impl Chrome {
@@ -121,28 +113,11 @@ impl Chrome {
         let exe = find().ok_or("Chrome is not installed on this computer.")?;
         std::fs::create_dir_all(profile).map_err(|e| format!("I can't make Chrome's folder: {e}"))?;
         set_label(profile, Label::Normal)?; // Chrome's own boxed-in parts must be able to read it
-        let job = Job::new()?;
-        let (to, from) = {
-            let _one_at_a_time = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-            let pipes = || Ok((std::io::pipe()?, std::io::pipe()?));
-            let ((chrome_reads, to), (from, chrome_writes)) = pipes().map_err(|e: std::io::Error| e.to_string())?;
-            for h in [chrome_reads.as_raw_handle(), chrome_writes.as_raw_handle()] {
-                // SAFETY: the handle is open.
-                unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
-            }
-            let handles = format!("{},{}", chrome_reads.as_raw_handle() as usize, chrome_writes.as_raw_handle() as usize);
-            let mut cmd = Command::new(exe);
-            cmd.arg("--remote-debugging-pipe").arg(format!("--remote-debugging-io-pipes={handles}"));
-            cmd.arg(format!("--user-data-dir={}", profile.display()));
-            cmd.args(["--no-first-run", "--no-default-browser-check", "--disable-sync"]);
-            if headless {
-                cmd.arg("--headless=new");
-            }
-            cmd.arg("about:blank").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            let child = cmd.spawn().map_err(|e| format!("Chrome did not start: {e}"))?;
-            job.add(&child)?;
-            (to, from)
-        };
+        let mut args = vec![format!("--user-data-dir={}", profile.display())];
+        args.extend(["--no-first-run", "--no-default-browser-check", "--disable-sync"].map(String::from));
+        args.extend(headless.then(|| "--headless=new".into()));
+        args.push("about:blank".into());
+        let (to, from, keep) = os::start_chrome(&exe, &args)?;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut r = BufReader::new(from);
@@ -157,7 +132,7 @@ impl Chrome {
                 raw.clear();
             }
         });
-        let mut c = Chrome { to, from: rx, next: 0, session: None, local_ok: false, _job: job };
+        let mut c = Chrome { to, from: rx, next: 0, session: None, local_ok: false, _keep: keep };
         let t0 = Instant::now();
         let id = loop {
             let all = c.call("Target.getTargets", json!({}), stop)?;

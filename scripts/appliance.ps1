@@ -1,0 +1,143 @@
+# Builds the appliance (Phase 1) and starts it in QEMU, a virtual machine. It installs nothing in
+# Windows, changes no setting, and never touches a real disk: the image is a normal file.
+#   appliance.ps1           build the image and start it in a window
+#   appliance.ps1 build     only build the image
+#   appliance.ps1 test      run the acceptance tests of SPEC.md in the virtual machine
+#   appliance.ps1 get       only get the base files (270 MB) into the folder "base"
+param([ValidateSet('start', 'build', 'test', 'get')][string]$do = 'start')
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very slow
+Set-Location (Split-Path $PSScriptRoot)
+
+# The base files. Each one is checked by its checksum before it is used.
+$zip = 'https://github.com/ip7z/7zip/releases/download/26.06'
+$files = @( # name, address, kind of checksum, checksum
+  @('7zr.exe', "$zip/7zr.exe", 'SHA256', 'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc'),
+  @('7z-x64.exe', "$zip/7z2606-x64.exe", 'SHA256', '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'),
+  @('linux.iso', 'https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-virt-3.25.1-x86_64.iso', 'SHA256', '898a1dbca84095f8d154feb34c190d2e7d0c158057bf4013b41b666212d57352'),
+  @('qemu.exe', 'https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe', 'SHA512', 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8')
+)
+
+# No named parameters, so that PowerShell does not take "-p" for itself.
+function Run {
+  $program, $rest = $args
+  & $program @rest
+  if ($LASTEXITCODE) { throw "$program ended with error $LASTEXITCODE." }
+}
+
+# Unpacks into a new folder and gives it its name only when all went well.
+function Unpack($file, $to, $what) {
+  if (Test-Path $to) { return }
+  "unpack $to"
+  if (Test-Path "$to.new") { Remove-Item "$to.new" -Recurse -Force }
+  Run base\7zip\7z.exe x $file "-o$to.new" -y -bso0 -bsp0 @what
+  Move-Item "$to.new" $to
+}
+
+function Get-Base {
+  New-Item -ItemType Directory -Force base\download | Out-Null
+  foreach ($f in $files) {
+    $name, $url, $kind, $hash = $f
+    $path = "base\download\$name"
+    if ((Test-Path $path) -and (Get-FileHash $path -Algorithm $kind).Hash -eq $hash) { continue }
+    "download $url"
+    Invoke-WebRequest $url -OutFile "$path.new" -UseBasicParsing
+    if ((Get-FileHash "$path.new" -Algorithm $kind).Hash -ne $hash) { Remove-Item "$path.new"; throw "$url is not the file I expect. I did not keep it." }
+    Move-Item "$path.new" $path -Force
+  }
+  if (-not (Test-Path base\7zip)) {
+    Run base\download\7zr.exe x base\download\7z-x64.exe '-obase\7zip.new' -y -bso0 -bsp0
+    Move-Item base\7zip.new base\7zip
+  }
+  Unpack base\download\qemu.exe base\qemu @('qemu-system-x86_64.exe', '*.dll', 'share\*')
+  Unpack base\download\linux.iso base\linux @('boot\vmlinuz-virt', 'boot\modloop-virt')
+  Unpack base\linux\boot\modloop-virt base\drivers @('-r', 'modules.dep', '*.ko')
+  # Rust's own parts for the two kinds of program in the image.
+  Run rustup target add x86_64-unknown-linux-musl x86_64-unknown-uefi
+}
+
+$linux = 'x86_64-unknown-linux-musl'
+$out = 'target\appliance'
+
+# The image with our program as the first and only program, or with the tests.
+function New-Image($name, $first, $more) {
+  $drivers = (Get-ChildItem base\drivers -Recurse -Filter modules.dep).DirectoryName
+  Run cargo run --locked --release -q -p os-image '--' "$out\$name.img" target\x86_64-unknown-uefi\release\os-boot.efi base\linux\boot\vmlinuz-virt $drivers $first @more
+}
+
+function Build-Image {
+  New-Item -ItemType Directory -Force $out | Out-Null
+  Run cargo build --locked --release -p os-shell --bin os-shell --target $linux
+  Run cargo build --locked --release -p os-boot --target x86_64-unknown-uefi
+  New-Image mascot-os "target\$linux\release\os-shell" @()
+}
+
+# The virtual machine: no network, no sound, and the image is read-only. It uses the processor's
+# help for virtual machines when Windows already offers it, and works without. With that help, this
+# QEMU hangs as soon as a window shows its usual screen (VGA), so it gets another one (virtio).
+function Get-Machine($name) {
+  $share = Resolve-Path base\qemu\share
+  @(
+    '-machine', 'q35', '-accel', 'whpx', '-accel', 'tcg', '-smp', '2', '-m', '1024', '-nic', 'none', '-no-reboot',
+    '-drive', "if=pflash,format=raw,readonly=on,file=$share\edk2-x86_64-code.fd",
+    '-drive', "if=virtio,format=raw,readonly=on,file=$PWD\$out\$name.img",
+    '-vga', 'virtio', '-device', 'virtio-tablet-pci'
+  )
+}
+$qemu = "$PWD\base\qemu\qemu-system-x86_64.exe"
+
+Get-Base
+if ($do -eq 'get') { return }
+Build-Image
+if ($do -eq 'build') { return }
+if ($do -eq 'start') {
+  'Close the window or press "Turn off" to end it.'
+  Run $qemu @(Get-Machine mascot-os) -name MascotOS -serial "file:$out\serial.log"
+  return
+}
+
+# Test 8: the tests of the shared core inside the appliance, and crashes of the window and the service.
+$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell' | ForEach-Object { '-p', $_ }
+$built = Run cargo test --locked --release @core --target $linux --no-run --message-format=json | ForEach-Object { try { $_ | ConvertFrom-Json } catch {} } | Where-Object executable
+$inside = "$out\inside"
+if (Test-Path $inside) { Remove-Item $inside -Recurse -Force }
+New-Item -ItemType Directory $inside | Out-Null
+Copy-Item "target\$linux\release\os-shell" "$inside\mascot"
+$first = ($built | Where-Object { $_.target.name -eq 'tests-inside' }).executable
+$built | Where-Object { $_.profile.test -and $_.target.kind -notcontains 'example' -and $_.target.name -notin 'boot', 'real' } |
+  ForEach-Object { Copy-Item $_.executable ('{0}\test-{1}-{2}' -f $inside, $_.target.name, $_.target.kind[0]) }
+New-Image tests-inside $first (Get-ChildItem $inside).FullName
+Run cargo test --locked -p os-shell --test boot --no-run
+
+# Both virtual machines run at the same time.
+$log = "$out\inside.log"
+$options = @(Get-Machine tests-inside) + @('-display', 'none', '-serial', "file:$log")
+$machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru -WindowStyle Hidden
+try {
+  # Tests 1 to 7: the real image, used like a person does.
+  $env:MASCOT_QEMU = (@($qemu) + (Get-Machine mascot-os)) -join "`n"
+  $env:MASCOT_IMAGE = "$PWD\$out\mascot-os.img"
+  Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture
+  [void]$machine.WaitForExit(300000)
+} finally {
+  if (-not $machine.HasExited) { $machine.Kill() }
+}
+# The image in a real window, as "start" shows it.
+$log2 = "$out\window.log"
+if (Test-Path $log2) { Remove-Item $log2 }
+$options = @(Get-Machine mascot-os) + @('-name', 'MascotOS', '-serial', "file:$log2")
+$machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru
+try {
+  $end = (Get-Date).AddSeconds(60)
+  do {
+    Start-Sleep 1
+    $shown = (Test-Path $log2) -and (Select-String -Quiet 'the board is on the screen' $log2)
+  } until ($shown -or $machine.HasExited -or (Get-Date) -gt $end)
+} finally {
+  if (-not $machine.HasExited) { $machine.Kill() }
+}
+if (-not $shown) { throw "The image does not start in a window. See $log2." }
+'In a window: the board is on the screen'
+Get-Content $log | Select-String '^INSIDE|^test result|FAILED|panicked'
+if (-not (Select-String -Quiet '^INSIDE: all passed' $log)) { throw "Tests inside the appliance failed. See $log." }
+'All tests of the appliance passed.'

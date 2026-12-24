@@ -9,9 +9,11 @@ policy-engine.workspace = true
 storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+# https works on Windows only. The appliance has no network yet.
+ureq = { version = "3", default-features = false, features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]

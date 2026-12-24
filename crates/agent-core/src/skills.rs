@@ -65,7 +65,7 @@ pub static SKILLS: [Skill; 14] = [
         example: "Delete this file",
         may: &["delete files"],
         cost: FREE,
-        can_fail: "The file is in use, or it belongs to Windows.",
+        can_fail: "The file is in use, or it belongs to the system.",
         tests: &["t4_delete_asks_first"],
     },
     Skill {
@@ -134,6 +134,9 @@ pub static SKILLS: [Skill; 14] = [
     },
     Skill { name: "Answer", example: "What can you do?", may: &[], cost: FREE, can_fail: "", tests: &["simple_commands_never_call_claude_code_or_any_model"] },
 ];
+
+/// The appliance has no other programs and no network yet, so these can't work there.
+const NEED_WINDOWS: [&str; 4] = ["Make a project", "Research a topic", "Use Chrome", "Open an app"];
 
 pub fn card(i: &Intent) -> &'static Skill {
     use Intent::*;
@@ -240,7 +243,8 @@ pub fn run(t: &Task, i: Intent) -> Res<String> {
             if list.is_empty() { "I remember nothing about you yet.".into() } else { list.join("\n") }
         })),
         Intent::Help => {
-            let list: Vec<_> = SKILLS.iter().take(13).map(|s| format!("- {}. Say: \"{}\"", s.name, s.example)).collect();
+            let works = |s: &&Skill| cfg!(windows) || !NEED_WINDOWS.contains(&s.name);
+            let list: Vec<_> = SKILLS.iter().take(13).filter(works).map(|s| format!("- {}. Say: \"{}\"", s.name, s.example)).collect();
             Ok(format!("I can:\n{}\n\nSay \"stop\" at any time.", list.join("\n")))
         }
         Intent::Say { text } => Ok(text),
@@ -631,6 +635,11 @@ mod tests {
                 assert!(all.contains(&format!("fn {t}()")), "{} names a missing test: {t}", s.name);
             }
         }
+    }
+
+    #[test]
+    fn skills_that_need_windows_exist() {
+        assert!(NEED_WINDOWS.iter().all(|n| SKILLS.iter().any(|s| s.name == *n)));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The speech engine that is part of Windows. Only for when the real ears are missing or broken.
 use crate::mic;
-use crate::start_com;
+use crate::os::start_com;
 use crate::words::tidy;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};

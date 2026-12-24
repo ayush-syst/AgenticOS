@@ -1,5 +1,7 @@
 # What stays and what leaves
 
+This page is about the Windows app. **The appliance** (the system that starts by itself in a virtual machine) has no network and no microphone yet, so nothing leaves it. It keeps everything in memory only, and it forgets all of it when it turns off.
+
 **Stays on this computer:** your memory notes, rules, wallet, receipts, log and your voice. The planning model from Ollama also runs here, so free talk with it stays here too. The saved files are encrypted for your Windows account.
 
 **Your voice:**

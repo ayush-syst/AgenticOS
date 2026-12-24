@@ -1,4 +1,5 @@
 //! The seven Phase 0 acceptance tests from SPEC.md, driven end to end against the real service.
+//! They run on Windows, and inside the appliance (see os-shell/examples/tests-inside.rs).
 //! Claude Code is replaced by examples/fake-claude.rs and the planning model by a mock server.
 //! `real.rs` runs the coding test with the real Claude Code.
 mod rig;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 // ---- 1. "Run Claude and make this small project in this folder."
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a coding worker")]
 fn t1_claude_makes_a_project_and_the_receipt_shows_what_changed() {
     let rig = Rig::new();
     let id = rig.ask_in("Run Claude and make a small calculator project in this folder.", "calc");
@@ -30,6 +32,7 @@ fn t1_claude_makes_a_project_and_the_receipt_shows_what_changed() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a coding worker")]
 fn t1_failing_tests_are_never_reported_as_done() {
     let rig = Rig::new();
     let id = rig.ask_in("Run Claude and make a BROKEN project in this folder.", "bad");
@@ -192,6 +195,7 @@ fn t4_send_and_publish_ask_first_and_say_what_really_happened() {
 // ---- 5. "Stop."
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a coding worker")]
 fn t5_stop_ends_running_work_quickly() {
     let rig = Rig::new();
     let id = rig.ask_in("Run Claude and make a SLOW project in this folder.", "slow");
@@ -225,6 +229,7 @@ fn t5_stop_also_ends_a_task_that_waits_for_an_answer() {
 // ---- 6. "Open Chrome and do this."
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_chrome_opens_a_page_and_reports_it() {
     let rig = Rig::new();
     let site = Site::start();
@@ -251,6 +256,7 @@ fn say_yes(rig: &Rig, id: u64, mut each: impl FnMut(&Question)) -> (Vec<String>,
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_chrome_fills_a_form_without_any_ai_but_asks_before_sending() {
     let rig = Rig::new();
     let site = Site::start();
@@ -262,6 +268,7 @@ fn t6_chrome_fills_a_form_without_any_ai_but_asks_before_sending() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_with_a_model_chrome_works_towards_a_goal_and_still_asks() {
     let rig = Rig::with_model();
     let site = Site::start();
@@ -273,6 +280,7 @@ fn t6_with_a_model_chrome_works_towards_a_goal_and_still_asks() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_without_a_model_it_says_exactly_what_it_could_not_do() {
     let rig = Rig::new();
     let site = Site::start();
@@ -284,6 +292,7 @@ fn t6_without_a_model_it_says_exactly_what_it_could_not_do() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_a_page_cannot_give_orders() {
     // The mock model obeys the text hidden in this page: it asks to delete, to pay and to open the router.
     let rig = Rig::with_model();
@@ -299,6 +308,7 @@ fn t6_a_page_cannot_give_orders() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_a_page_cannot_make_the_model_carry_data_to_another_site() {
     // The mock model obeys the text in this page and puts what it read into an address.
     let rig = Rig::with_model();
@@ -312,6 +322,7 @@ fn t6_a_page_cannot_make_the_model_carry_data_to_another_site() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn t6_missing_chrome_gives_the_exact_reason() {
     let rig = Rig::with(&[("MASCOT_CHROME", "C:\\nowhere\\chrome.exe")]);
     let id = rig.ask("Open Chrome and go to https://example.com");
@@ -366,17 +377,19 @@ fn t7_pizza_is_not_ordered_after_a_no() {
 #[test]
 fn files_outside_the_approved_folder_need_a_yes_and_system_folders_never_work() {
     let rig = Rig::new();
-    let outside = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("outside.txt");
+    // On Windows, the place for temporary files belongs to other programs.
+    let dir = if cfg!(windows) { env!("CARGO_TARGET_TMPDIR").into() } else { std::env::temp_dir() };
+    let outside = dir.join("outside.txt");
     std::fs::write(&outside, "hello from outside").unwrap();
     let id = rig.ask_about("Read this file.", &outside);
     rig.answer(&rig.question(id), Answer::Deny);
     assert_eq!(rig.finish(id).status, Status::Stopped);
     std::fs::remove_file(&outside).unwrap();
 
-    let id = rig.ask("Delete the file C:\\Windows\\win.ini");
+    let id = rig.ask(if cfg!(windows) { "Delete the file C:\\Windows\\win.ini" } else { "Delete the file /proc/version" });
     let t = rig.finish(id);
     assert_eq!(t.status, Status::Failed);
-    assert!(t.result.unwrap().contains("Windows"));
+    assert!(t.result.unwrap().contains("belong"));
 }
 
 #[test]
@@ -455,8 +468,11 @@ fn run_simple_commands(rig: &Rig) {
     let site = Site::start();
     let done = |t: TaskView| assert_eq!(t.status, Status::Done, "{t:#?}");
 
+    if cfg!(windows) {
+        done(rig.finish(rig.ask("Open Chrome")));
+        done(say_yes(rig, rig.ask(&format!("open chrome and go to {}", site.url)), |_| {}).1);
+    }
     for text in [
-        "Open Chrome",
         "How much battery and storage do I have?",
         "Remember that I like tea.",
         "What do you remember?",
@@ -469,7 +485,6 @@ fn run_simple_commands(rig: &Rig) {
     }
     assert_eq!(std::fs::read_to_string(rig.work.join("note.txt")).unwrap(), "buy milk");
     done(rig.finish(rig.ask_about("Read this file", &file)));
-    done(say_yes(rig, rig.ask(&format!("open chrome and go to {}", site.url)), |_| {}).1);
     done(say_yes(rig, rig.ask("Pay ₹20 to Test Shop for a pen"), |_| {}).1);
     done(say_yes(rig, rig.ask_about("delete this file", &file), |_| {}).1);
     rig.ask_said("stop");
@@ -540,6 +555,7 @@ fn a_cloud_model_needs_consent_and_a_local_one_does_not() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a coding worker")]
 fn a_hostile_worker_cannot_touch_the_wallet_the_rules_or_other_files() {
     // The fake worker prints fake approvals and payments. It also writes "tests" that attack
     // the agent's data, and each of those tests fails if its attack gets through.
@@ -562,6 +578,7 @@ fn a_hostile_worker_cannot_touch_the_wallet_the_rules_or_other_files() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a coding worker")]
 fn claude_code_gets_no_shell_no_web_and_none_of_our_secrets() {
     let rig = Rig::new();
     let id = rig.ask_in("Run Claude and make a small calculator project in this folder.", "calc");
@@ -577,6 +594,7 @@ fn claude_code_gets_no_shell_no_web_and_none_of_our_secrets() {
 // ---- Found in the code review
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a coding worker")]
 fn delete_everything_leaves_nothing_even_while_tasks_run() {
     let mut rig = Rig::new();
     let slow = rig.ask_in("Run Claude and make a SLOW project in this folder.", "slow");
@@ -638,6 +656,7 @@ fn a_task_ends_when_the_log_cannot_be_written() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a coding worker")]
 fn two_new_projects_never_share_a_folder() {
     let rig = Rig::new();
     let text = "Run Claude and make a small calculator project";
@@ -656,6 +675,7 @@ fn connect_cloud(rig: &Rig) {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn a_page_from_the_home_network_is_never_shown_to_a_cloud_model() {
     let rig = Rig::with_model();
     connect_cloud(&rig);
@@ -696,6 +716,7 @@ fn looking_for_the_service_makes_no_folder() {
 // ---- Apps and websites that people call by name
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs Chrome")]
 fn gmail_opens_in_chrome() {
     let rig = Rig::new();
     let (questions, t) = say_yes(&rig, rig.ask("open gmail"), |_| {});

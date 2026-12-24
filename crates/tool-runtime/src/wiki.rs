@@ -20,14 +20,13 @@ pub fn search(permit: &Permit) -> Result<Vec<Source>, String> {
         Action::Search { site, query } if site == SITE => query,
         _ => return Err(WRONG_PERMIT.into()),
     };
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-    let http: ureq::Agent = ureq::Agent::config_builder()
+    let http = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
         .user_agent("MascotPrototype/0.1")
-        .http_status_as_error(false)
-        .tls_config(tls)
-        .build()
-        .into();
+        .http_status_as_error(false);
+    #[cfg(windows)] // the appliance has no network yet
+    let http = http.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build());
+    let http: ureq::Agent = http.build().into();
     let address = std::env::var("MASCOT_WIKI").unwrap_or_else(|_| "https://en.wikipedia.org/w/api.php".into());
     let ask = || {
         http.get(&address)

@@ -8,12 +8,13 @@ publish.workspace = true
 policy-engine.workspace = true
 storage.workspace = true
 wallet-service.workspace = true
-worker-adapters.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+# https works on Windows only. The appliance has no network yet.
+ureq = { version = "3", default-features = false, features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -25,6 +26,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+worker-adapters.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true

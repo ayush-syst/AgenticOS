@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 use storage::Vault;
 
-/// A line to the running service. Only this Windows user can read the token it needs.
+/// A line to the running service. Only this user can read the token it needs.
 pub struct Client {
     stream: BufReader<TcpStream>,
 }

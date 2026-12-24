@@ -6,10 +6,9 @@ pub mod shop;
 pub mod system;
 pub mod wiki;
 
-/// For Windows calls: UTF-16 with a 0 at the end.
-fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    s.as_ref().encode_wide().chain([0]).collect()
-}
+/// The calls that differ between Windows and the appliance.
+#[cfg_attr(windows, path = "os_windows.rs")]
+#[cfg_attr(target_os = "linux", path = "os_linux.rs")]
+mod os;
 
 const WRONG_PERMIT: &str = "This permit is for something else.";

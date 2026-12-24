@@ -1,9 +1,8 @@
 //! Keeps the window in touch with the service. Nothing here blocks the window.
 use agent_core::client::Client;
 use agent_core::protocol::{Reply, Request, Snapshot};
-use eframe::egui::Context;
+use egui::Context;
 use std::io::Read;
-use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -66,7 +65,7 @@ impl Link {
             let was_online = std::mem::replace(&mut self.get().online, false);
             // The service may end before this window ever reached it, for example in an update.
             if (was_online || service.is_some()) && agent_core::ended_on_purpose(&home) {
-                self.ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 self.ctx.request_repaint();
                 return; // starting the service again would undo the quit
             }
@@ -111,5 +110,7 @@ impl Link {
 
 fn start_service() -> Option<Child> {
     let mut c = Command::new(std::env::current_exe().ok()?);
-    c.arg("serve").creation_flags(crate::setup::CREATE_NO_WINDOW).stderr(Stdio::piped()).spawn().ok()
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, crate::CREATE_NO_WINDOW);
+    c.arg("serve").stderr(Stdio::piped()).spawn().ok()
 }

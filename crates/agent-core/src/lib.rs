@@ -59,11 +59,11 @@ pub fn work_folder() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::os::windows::fs::OpenOptionsExt;
-
+    #[cfg(windows)] // only Windows keeps an open file from being deleted
     #[test]
     fn erase_waits_for_chrome_and_keeps_the_window_lock() {
+        use super::erase;
+        use std::os::windows::fs::OpenOptionsExt;
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("data");
         storage::Vault::open(&home).unwrap().save("memory", &"tea").unwrap();

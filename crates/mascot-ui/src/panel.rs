@@ -2,13 +2,15 @@
 use crate::mascot::Mood;
 use crate::{App, SMALL};
 use agent_core::protocol::*;
-use eframe::egui::*;
+use egui::*;
 use policy_engine::rupees;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use wallet_service::Outcome;
 
+const SKY: Color32 = Color32::from_rgb(0xdf, 0xea, 0xf4);
 const PAPER: Color32 = Color32::from_rgb(0xf6, 0xf9, 0xfc);
 const CARD: Color32 = Color32::WHITE;
 const INK: Color32 = Color32::from_rgb(0x12, 0x25, 0x3a);
@@ -97,7 +99,34 @@ fn title(ui: &mut Ui, text: &str) {
     ui.label(bold(text, 15.0));
 }
 
+/// The user picks a folder or a file. The appliance has no such window yet.
+#[cfg(windows)]
+fn pick(title: &str, from: &Path, folder: bool) -> Option<PathBuf> {
+    let window = rfd::FileDialog::new().set_title(title).set_directory(from);
+    if folder { window.pick_folder() } else { window.pick_file() }
+}
+
+#[cfg(not(windows))]
+fn pick(_: &str, _: &Path, _: bool) -> Option<PathBuf> {
+    None
+}
+
 impl App {
+    /// The appliance: the mascot on the left, its panel on the right, and nothing else.
+    pub fn whole_screen(&mut self, ui: &mut Ui, snap: Option<&Snapshot>, mood: Mood) {
+        let all = ui.max_rect();
+        ui.painter().rect_filled(all, 0.0, SKY);
+        let (left, right) = all.split_left_right_at_x(all.right() - (all.width() * 0.5).clamp(430.0, 640.0));
+        self.paint(ui, left.center() - vec2(0.0, 20.0), left.width().min(left.height()) * 0.2, mood);
+        ui.scope_builder(UiBuilder::new().max_rect(left.shrink(24.0)).layout(Layout::bottom_up(Align::Center)), |ui| {
+            if ui.button("Turn off").clicked() {
+                self.quit(ui.ctx());
+            }
+            ui.label(soft("Early test version. I forget everything when I turn off."));
+        });
+        ui.scope_builder(UiBuilder::new().max_rect(right.shrink(12.0)), |ui| self.large(ui, snap, mood));
+    }
+
     pub fn large(&mut self, ui: &mut Ui, snap: Option<&Snapshot>, mood: Mood) {
         let whole = Frame::new().fill(PAPER).stroke(Stroke::new(1.0, LINE)).corner_radius(18).outer_margin(4).inner_margin(14);
         whole.show(ui, |ui| {
@@ -156,14 +185,16 @@ impl App {
             Mood::Idle => "What can I do for you?",
         };
         ui.horizontal(|ui| {
-            let (face, drag) = ui.allocate_exact_size(vec2(54.0, 62.0), Sense::click_and_drag());
-            self.paint(ui, face.center() + vec2(0.0, 9.0), 20.0, mood);
-            if drag.drag_started() {
-                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            if !self.full {
+                let (face, drag) = ui.allocate_exact_size(vec2(54.0, 62.0), Sense::click_and_drag());
+                self.paint(ui, face.center() + vec2(0.0, 9.0), 20.0, mood);
+                if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                }
             }
             ui.label(RichText::new(says).heading());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Hide").on_hover_text("Make me small. I keep working.").clicked() {
+                if !self.full && ui.button("Hide").on_hover_text("Make me small. I keep working.").clicked() {
                     self.set_open(ui.ctx(), false);
                 }
                 if busy > 0 && strong_button(ui, "Stop", RED, true) {
@@ -171,6 +202,31 @@ impl App {
                     self.link.send(Request::Stop { task: None });
                 }
             });
+        });
+    }
+
+    /// What "this folder" and "this file" mean.
+    fn this_folder(&mut self, ui: &mut Ui, s: &Snapshot) {
+        ui.horizontal(|ui| {
+            let folder = self.folder.clone().unwrap_or_else(|| s.home_folder.clone());
+            let name = folder.file_name().map_or(folder.display().to_string(), |n| n.to_string_lossy().to_string());
+            if ui.small_button(format!("Folder: {name}")).on_hover_text(format!("\"This folder\" is {}. Click to change it.", folder.display())).clicked()
+                && let Some(f) = pick("Choose a folder", &folder, true)
+            {
+                self.folder = Some(f);
+            }
+            match self.file.as_ref().map(|f| f.file_name().unwrap_or_default().to_string_lossy().to_string()) {
+                None => {
+                    if ui.small_button("Add a file").on_hover_text("Then you can say \"this file\". You can also drop a file on me.").clicked() {
+                        self.file = pick("Choose a file", &folder, false);
+                    }
+                }
+                Some(name) => {
+                    if ui.small_button(format!("File: {name}  x")).on_hover_text("Click to remove it").clicked() {
+                        self.file = None;
+                    }
+                }
+            }
         });
     }
 
@@ -183,35 +239,19 @@ impl App {
             card(ui, AMBER_PAPER, AMBER, |ui| drop(ui.label(text)));
             ui.ctx().request_repaint_after(Duration::from_secs(12));
         }
+        if !self.full {
+            self.this_folder(ui, s);
+        }
         ui.horizontal(|ui| {
-            let folder = self.folder.clone().unwrap_or_else(|| s.home_folder.clone());
-            let name = folder.file_name().map_or(folder.display().to_string(), |n| n.to_string_lossy().to_string());
-            if ui.small_button(format!("Folder: {name}")).on_hover_text(format!("\"This folder\" is {}. Click to change it.", folder.display())).clicked()
-                && let Some(f) = rfd::FileDialog::new().set_directory(&folder).pick_folder()
-            {
-                self.folder = Some(f);
-            }
-            match self.file.as_ref().map(|f| f.file_name().unwrap_or_default().to_string_lossy().to_string()) {
-                None => {
-                    if ui.small_button("Add a file").on_hover_text("Then you can say \"this file\". You can also drop a file on me.").clicked() {
-                        self.file = rfd::FileDialog::new().set_directory(&folder).pick_file();
-                    }
+            let talk = voice::READY.then(|| ui.add_sized([58.0, 34.0], Button::new(if self.voice.held.is_some() { "..." } else { "Talk" }).sense(Sense::drag())));
+            if let Some(talk) = talk {
+                if self.voice.heard.is_none() && self.input.is_empty() {
+                    // Otherwise it would cover the words.
+                    talk.clone().on_hover_text("Hold this button and talk. Your voice stays on this computer.");
                 }
-                Some(name) => {
-                    if ui.small_button(format!("File: {name}  x")).on_hover_text("Click to remove it").clicked() {
-                        self.file = None;
-                    }
+                if pressed(&talk) {
+                    self.start_listening(ui.ctx());
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            let talk = ui.add_sized([58.0, 34.0], Button::new(if self.voice.held.is_some() { "..." } else { "Talk" }).sense(Sense::drag()));
-            if self.voice.heard.is_none() && self.input.is_empty() {
-                // Otherwise it would cover the words.
-                talk.clone().on_hover_text("Hold this button and talk. Your voice stays on this computer.");
-            }
-            if pressed(&talk) {
-                self.start_listening(ui.ctx());
             }
             if self.voice.held.is_some() && ui.input(|i| let_go(&i.pointer)) {
                 self.stop_listening();
@@ -237,7 +277,9 @@ impl App {
             if !text.has_focus() {
                 ui.painter().rect_stroke(text.rect, 8.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
             }
-            if std::mem::take(&mut self.focus_input) {
+            // On the appliance there is nothing else to type into, so the keys always land here.
+            let free = self.full && ui.memory(|m| m.focused().is_none());
+            if std::mem::take(&mut self.focus_input) || free {
                 text.request_focus();
             }
             let enter = text.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
@@ -374,7 +416,7 @@ impl App {
                     for step in &t.steps {
                         let (mark, color) = match step.status {
                             Status::Done => ("✔", GREEN),
-                            Status::Running => ("●", BLUE),
+                            Status::Running => ("▶", BLUE),
                             Status::Waiting => ("?", AMBER),
                             Status::Failed => ("✖", RED),
                             Status::Stopped => ("■", SOFT),
@@ -473,7 +515,8 @@ impl App {
     // ---- Memory
 
     fn memory(&mut self, ui: &mut Ui, s: &Snapshot) {
-        ui.label("I keep this on this computer only, encrypted. To add something, say \"Remember that ...\".");
+        let until = if self.full { " It is gone when I turn off." } else { "" };
+        ui.label(format!("I keep this on this computer only, encrypted.{until} To add something, say \"Remember that ...\"."));
         if s.memory.is_empty() {
             ui.label(soft("Nothing yet."));
         }
@@ -489,8 +532,10 @@ impl App {
             });
         }
         title(ui, "Your data");
-        if ui.button("Save a readable copy of everything").clicked()
-            && let Some(folder) = rfd::FileDialog::new().set_title("Where should the copy go?").pick_folder()
+        // Without a disk there is no place to keep a copy.
+        if !self.full
+            && ui.button("Save a readable copy of everything").clicked()
+            && let Some(folder) = pick("Where should the copy go?", &s.home_folder, true)
         {
             self.link.send(Request::Export { folder: folder.clone() });
             self.link.say(format!("Saving mascot-data.json in {}", folder.display()));
@@ -573,6 +618,10 @@ impl App {
         }
 
         title(ui, "What leaves this computer");
+        if self.full {
+            ui.label("Nothing. This system has no network yet.");
+            return;
+        }
         for line in [
             "Coding jobs: your words and the files in that folder go to Anthropic (Claude Code) or OpenAI (Codex). I ask each time.",
             "Research: your topic goes to Wikipedia.",
@@ -624,7 +673,7 @@ fn let_go(p: &PointerState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Event, Modifiers, PointerButton, RawInput};
+    use egui::{Event, Modifiers, PointerButton, RawInput};
 
     #[test]
     fn the_microphone_stops_when_the_button_is_let_go_or_the_mouse_leaves() {
