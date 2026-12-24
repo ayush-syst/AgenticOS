@@ -1,5 +1,6 @@
 //! What programs ask for. See `abi`.
-use crate::kernel::{nanos, say};
+use crate::cpu::{self, in8, in16, in32, out8, out16, out32};
+use crate::kernel::{self, nanos, say};
 use crate::memory;
 use crate::programs::{Answer, Event, Handle, Memory, Message, Pause, Program, Side, Thing};
 use crate::system::System;
@@ -7,7 +8,8 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{END, Ended, GIFTS, MESSAGE, Wait, call, error, news, right, why};
+use os_core::abi::{END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, Wait, call, error, news, right, why};
+use os_core::maps::DEVICE;
 use os_core::pages::PAGE;
 
 /// Something with only numbers in it, as bytes.
@@ -98,6 +100,7 @@ pub fn run(s: &mut System) -> Option<Answer> {
         call::WAKE => me.place(a, right::READ).map_err(|_| error::ADDRESS).map(|place| s.wake(place, b)),
         call::START => start(s, &me, a, b, c, d),
         call::THREAD => if a < END && b < END && c < END && d < END { s.thread(&me, a, b, c, d) } else { Err(error::ADDRESS) },
+        call::INTERRUPT => interrupt(s, &me, a, b, c),
         call::STOP => program(&me, a).map(|p| {
             s.end(&p, Ended { why: why::STOPPED, ..Default::default() });
             0
@@ -229,8 +232,92 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             Thing::Memory(m) => Ok(m.size),
             _ => Err(error::HANDLE),
         },
+        call::RAN => match thing(me, a, right::READ)? {
+            Thing::Program(p) => Ok(p.ran.get()),
+            _ => Err(error::HANDLE),
+        },
+        call::PORTS => {
+            machine(me, a)?;
+            let (Ok(first), Ok(count)) = (u16::try_from(b), u16::try_from(c)) else { return Err(error::VALUE) };
+            if count == 0 || first.checked_add(count - 1).is_none() {
+                return Err(error::VALUE);
+            }
+            add(me, Thing::Ports(first, count))
+        }
+        call::IN => {
+            let port = port(me, a, b, c, right::READ)?;
+            // SAFETY: whoever has the machine has allowed these ports to this program.
+            Ok(unsafe {
+                match c {
+                    1 => in8(port).into(),
+                    2 => in16(port).into(),
+                    _ => in32(port).into(),
+                }
+            })
+        }
+        call::OUT => {
+            let port = port(me, a, b, c, right::WRITE)?;
+            // SAFETY: the same.
+            unsafe {
+                match c {
+                    1 => out8(port, d as u8),
+                    2 => out16(port, d as u16),
+                    _ => out32(port, d as u32),
+                }
+            }
+            Ok(0)
+        }
+        call::DEVICE => {
+            machine(me, a)?;
+            let page = PAGE as u64;
+            let end = b.checked_add(c).filter(|_| c != 0 && c <= 1 << 32).ok_or(error::VALUE)?;
+            // Normal memory has an owner already, and two chips are the kernel's own.
+            if !b.is_multiple_of(page) || end > 1 << 52 || (b..end).step_by(PAGE).any(|at| kernel::ours(at) || memory::is_memory(at)) {
+                return Err(error::VALUE);
+            }
+            add(me, Thing::Memory(Memory::fixed(b, c, DEVICE)))
+        }
+        call::SHARED => {
+            machine(me, a)?;
+            if b == 0 || b > 64 << 20 {
+                return Err(error::VALUE);
+            }
+            enough()?;
+            let (memory, place) = Memory::row(b, &me.limit)?;
+            me.write(c, bytes(&[place]))?;
+            add(me, Thing::Memory(memory))
+        }
         _ => Err(error::CALL),
     }
+}
+
+fn machine(me: &Program, number: u64) -> Answer<()> {
+    match thing(me, number, right::WRITE)? {
+        Thing::Machine => Ok(()),
+        _ => Err(error::HANDLE),
+    }
+}
+
+/// The real number of a port, if all `size` bytes of it are this program's.
+fn port(me: &Program, number: u64, at: u64, size: u64, need: u32) -> Answer<u16> {
+    let Thing::Ports(first, count) = thing(me, number, need)? else { return Err(error::HANDLE) };
+    if ![1, 2, 4].contains(&size) || at.checked_add(size).is_none_or(|end| end > count.into()) {
+        return Err(error::VALUE);
+    }
+    Ok(first + at as u16)
+}
+
+fn interrupt(s: &mut System, me: &Program, number: u64, line: u64, to: u64) -> Answer {
+    machine(me, number)?;
+    enough()?;
+    let (event, vector) = s.interrupt()?;
+    if line == MESSAGE_LINE {
+        // To this processor, and with this number.
+        me.write(to, bytes(&[0xFEE0_0000 | u64::from(cpu::me()) << 12, vector as u64]))?;
+    } else if !kernel::connect(line as usize, vector as u8) {
+        return Err(error::VALUE);
+    }
+    add(me, Thing::Event(event))
 }
 
 fn protect(p: &Program, from: u64, size: u64, rights: u64) -> Answer {

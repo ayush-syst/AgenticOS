@@ -20,6 +20,10 @@ pub unsafe fn out16(port: u16, value: u16) {
     unsafe { asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags)) }
 }
 
+pub unsafe fn out32(port: u16, value: u32) {
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags)) }
+}
+
 pub unsafe fn in8(port: u16) -> u8 {
     let value;
     unsafe { asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack, preserves_flags)) }
@@ -200,7 +204,11 @@ pub const CALL: u64 = 256;
 static WOKE: AtomicBool = AtomicBool::new(false);
 
 extern "sysv64" fn happened(m: &Moment) {
-    if m.number == TIMER.into() {
+    let device = (m.number as usize).wrapping_sub(DEVICES);
+    if let Some(bits) = HAPPENED.get(device / 64) {
+        bits.fetch_or(1 << (device % 64), Ordering::Relaxed);
+    }
+    if m.number == TIMER.into() || device < MOST_DEVICES {
         apic(0xB0, 0);
     }
     // The processor itself is broken, or somebody reports broken memory.
@@ -369,6 +377,28 @@ fn apic_count() -> u32 {
         match timer_at() {
             Some(_) => ((kernel::DEVICES + 0x390) as *const u32).read_volatile(),
             None => setting(0x839) as u32,
+        }
+    }
+}
+
+/// The processor's own number.
+pub fn me() -> u32 {
+    __cpuid(1).ebx >> 24
+}
+
+/// The interrupts of devices have the numbers from here on.
+pub const DEVICES: usize = 48;
+/// Which of them have happened, one bit each.
+static HAPPENED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+pub const MOST_DEVICES: usize = 64 * HAPPENED.len();
+
+/// The device interrupts since the last time.
+pub fn devices(mut each: impl FnMut(usize)) {
+    for (n, bits) in HAPPENED.iter().enumerate() {
+        let mut bits = bits.swap(0, Ordering::Relaxed);
+        while bits != 0 {
+            each(64 * n + bits.trailing_zeros() as usize);
+            bits &= bits - 1;
         }
     }
 }

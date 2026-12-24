@@ -1,6 +1,6 @@
 //! The kernel's own memory, and the tables of the programs.
 use crate::cpu::Alone;
-use crate::start::{ALL, Tables};
+use crate::start::{ALL, MOST, Tables};
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +48,21 @@ pub fn enough() -> bool {
 /// A page full of zeros for a program.
 pub fn page() -> Option<u64> {
     with(|t, _| if t.pages.free() > OURS / 2 { t.empty() } else { None })
+}
+
+/// Pages full of zeros, one after the other. Gives the first place.
+pub fn row(count: usize) -> Option<u64> {
+    with(|t, _| {
+        let at = if t.pages.free() > OURS / 2 + count { t.pages.take_row(count)? } else { return None };
+        // SAFETY: these pages are ours alone.
+        unsafe { ((ALL as usize + at * PAGE) as *mut u8).write_bytes(0, count * PAGE) };
+        Some((at * PAGE) as u64)
+    })
+}
+
+/// Normal memory, and not a device. The parts are as large as our tables make them.
+pub fn is_memory(place: u64) -> bool {
+    with(|t, root| place < MOST && look(t, root, ALL + place).is_some())
 }
 
 pub fn give(place: u64) {

@@ -2,13 +2,13 @@
 use crate::cpu::{self, Alone, Moment, in8, in16, in32, out8, out16};
 use crate::memory;
 use crate::system;
-use crate::start::{ALL, Found, KERNEL, MOST, Tables};
+use crate::start::{ALL, Found, KERNEL, MOST, Shown, Tables};
 use core::cell::OnceCell;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::sync::atomic::{AtomicBool, Ordering};
-use os_core::acpi::{self, BUTTON, CLOCK, Power};
+use os_core::acpi::{self, BUTTON, CLOCK, Lines, Power};
 use os_core::draw::Screen;
 use os_core::maps::{COLLECT, DEVICE, NO_RUN, WRITE, look, map};
 use os_core::pages::{PAGE, Pages};
@@ -19,11 +19,15 @@ use uefi::runtime::ResetType;
 const SCREEN: u64 = 0xFFFF_FE00_0000_0000;
 pub const DEVICES: u64 = 0xFFFF_FD00_0000_0000;
 
+/// The chip that collects the old interrupt lines.
+const LINES_AT: u64 = DEVICES + PAGE as u64;
+
 const BACK: [u8; 3] = [14, 24, 38];
 const LIGHT: [u8; 3] = [235, 242, 250];
 
 static FOUND: Alone<OnceCell<Found>> = Alone(OnceCell::new());
 static TIME: Alone<OnceCell<Time>> = Alone(OnceCell::new());
+static LINES: Alone<OnceCell<Lines>> = Alone(OnceCell::new());
 
 /// The serial line. Whoever starts us in a virtual machine can read along.
 pub struct Serial;
@@ -175,50 +179,41 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
     let mb = found.memory >> 20;
     say!("memory: {mb} MB, {} pages of it are free", pages.free());
     say!("files: {} KB", found.files.1.div_ceil(1024));
-    let power = found.lists.and_then(|at| {
-        acpi::find(at, b"FACP", |at, size| {
+    let mut list = |name| {
+        acpi::find(found.lists?, name, |at, size| {
             let whole = at < MOST && (at / PAGE as u64..=(at + size as u64) / PAGE as u64).all(|n| place(found.root, &mut pages, ALL + n * PAGE as u64).is_some());
             // SAFETY: this memory is there, and nobody writes to it.
             if whole { unsafe { from_raw_parts((ALL + at) as *const u8, size) } } else { &[] }
         })
-        .and_then(Power::read)
-    });
+    };
+    let (power, lines) = (list(b"FACP").and_then(Power::read), list(b"APIC").and_then(Lines::read));
+    if let Some(lines) = lines.filter(|l| l.at.is_multiple_of(PAGE as u64)) {
+        map(&mut Tables { pages: &mut pages, offset: ALL }, found.root, LINES_AT, lines.at, PAGE, WRITE | NO_RUN | DEVICE).expect("no memory for our own tables");
+        let _ = LINES.0.set(lines);
+    }
     let time = TIME.0.get_or_init(|| Time::start(power));
     if let Some(p) = &time.power {
         listen(p);
     }
     memory::begin(pages, found.root);
     // SAFETY: nobody else draws.
-    let mut screen = unsafe { screen() };
-    let clock = screen.as_mut().map(|s| picture(s, mb));
-    say!("screen: {}", if clock.is_some() { "ready" } else { "none" });
+    let screen = unsafe { screen() };
+    say!("screen: {}", if screen.is_some() { "ready" } else { "none" });
+    if let Some(mut s) = screen {
+        picture(&mut s, mb);
+    }
     // SAFETY: `start` has put all files there.
     let files = unsafe { from_raw_parts((ALL + found.files.0) as *const u8, found.files.1) };
     #[cfg(feature = "tries")]
     crate::tries::run();
-    system::begin(Desk { screen, clock, shown: u64::MAX }, files, found.files.0)
+    system::begin(files, found.files.0)
 }
 
-/// What the kernel itself still does beside the programs: the power button, and the clock.
-pub struct Desk {
-    screen: Option<Screen<'static>>,
-    /// Its place, and the size of its letters.
-    clock: Option<((usize, usize), usize)>,
-    shown: u64,
-}
-
-impl Desk {
-    pub fn look(&mut self) {
-        if TIME.0.get().and_then(|t| t.power.as_ref()).is_some_and(pressed) {
-            say!("the power button: I turn off");
-            leave(ResetType::SHUTDOWN);
-        }
-        let second = now() / 1000;
-        if let (Some(s), Some((at, size)), true) = (&mut self.screen, self.clock, second != self.shown) {
-            self.shown = second;
-            s.area([at.0, at.1, 30 * 8 * size, 8 * size], BACK);
-            write(s, at, size, format_args!("Awake for {second} s"));
-        }
+/// What the kernel itself still does beside the programs.
+pub fn look_at_the_button() {
+    if TIME.0.get().and_then(|t| t.power.as_ref()).is_some_and(pressed) {
+        say!("the power button: I turn off");
+        leave(ResetType::SHUTDOWN);
     }
 }
 
@@ -254,8 +249,8 @@ fn place(root: u64, pages: &mut Pages, address: u64) -> Option<u64> {
     look(&Tables { pages, offset: ALL }, root, address).map(|(at, _)| at)
 }
 
-/// Shows who we are. Gives the place for the clock and the size of its letters.
-fn picture(s: &mut Screen, mb: u64) -> ((usize, usize), usize) {
+/// Shows who we are, until a program draws.
+fn picture(s: &mut Screen, mb: u64) {
     let (width, height) = (s.width, s.height);
     let size = (width / 480).clamp(1, 6);
     s.fill(BACK);
@@ -263,9 +258,26 @@ fn picture(s: &mut Screen, mb: u64) -> ((usize, usize), usize) {
     let left = |letters: usize, size: usize| (width / 2).saturating_sub(letters * 4 * size);
     let y = height * 7 / 10;
     write(s, (left(8, 2 * size), y), 2 * size, format_args!("MascotOS"));
-    let line = |n: usize| y + (14 + 12 * n) * 2 * size;
-    write(s, (left(36, size), line(0)), size, format_args!("Our own kernel {}, {mb} MB memory", env!("CARGO_PKG_VERSION")));
-    ((left(14, size), line(1)), size)
+    write(s, (left(36, size), y + 28 * size), size, format_args!("Our own kernel {}, {mb} MB memory", env!("CARGO_PKG_VERSION")));
+}
+
+/// From now on, this old interrupt line arrives at the processor with this number. False: there is no
+/// such line, or it is a slow one, which we don't know yet.
+pub fn connect(line: usize, number: u8) -> bool {
+    let Some(to) = LINES.0.get().and_then(|l| *l.to.get(line)?) else { return false };
+    for (place, value) in [(0x11 + 2 * u32::from(to), cpu::me() << 24), (0x10 + 2 * u32::from(to), number.into())] {
+        // SAFETY: `run` has mapped this chip, and only we use it.
+        unsafe {
+            (LINES_AT as *mut u32).write_volatile(place);
+            ((LINES_AT + 0x10) as *mut u32).write_volatile(value);
+        }
+    }
+    true
+}
+
+/// The kernel needs this device itself.
+pub fn ours(place: u64) -> bool {
+    [cpu::timer_at(), LINES.0.get().map(|l| l.at)].contains(&Some(place))
 }
 
 /// The firmware gives us the power button.
@@ -285,6 +297,11 @@ fn listen(p: &Power) {
 fn pressed(p: &Power) -> bool {
     // SAFETY: the same.
     unsafe { in16(p.happened) & BUTTON != 0 }
+}
+
+/// The screen, for the program that draws there.
+pub fn shown() -> Option<Shown> {
+    FOUND.0.get()?.screen
 }
 
 /// Turns the computer off, or starts it again.

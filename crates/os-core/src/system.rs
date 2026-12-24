@@ -1,15 +1,17 @@
 //! Who runs now, and who is next. All programs take turns on one processor. The kernel itself never
 //! waits: it does what a program asked for, and then goes on with this program or with another.
 use crate::cpu::{self, Alone, CALL, Fpu, Moment, USER_CODE, USER_DATA};
-use crate::kernel::{Desk, broken, leave, nanos, say, wake_at};
-use crate::programs::{Answer, Handle, Limit, Memory, Message, Missing, Pause, Program, Side, Thing, Thread, woken};
+use crate::kernel::{self, broken, leave, nanos, say, wake_at};
+use crate::programs::{Answer, Event, Handle, Limit, Memory, Message, Missing, Pause, Program, Side, Thing, Thread, woken};
 use crate::{calls, memory};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::vec;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use os_core::abi::{Ended, NEVER, error, right, why};
+use os_core::maps::COLLECT;
 use os_core::pages::PAGE;
 use os_core::{archive, image};
 use uefi::runtime::ResetType;
@@ -30,16 +32,19 @@ pub struct System {
     /// Which tables it uses.
     root: u64,
     last: u32,
+    /// When the current thread went on.
+    since: u64,
     /// The timer has ended a turn.
     turn_over: bool,
     first: Option<Rc<Program>>,
-    desk: Desk,
+    /// Who hears of the interrupts of devices.
+    events: Vec<Weak<Event>>,
 }
 
 static SYSTEM: Alone<UnsafeCell<Option<System>>> = Alone(UnsafeCell::new(None));
 
 /// Starts the first program.
-pub fn begin(desk: Desk, files: &[u8], files_at: u64) -> ! {
+pub fn begin(files: &[u8], files_at: u64) -> ! {
     // SAFETY: only here and in `from_program`, and those never run at the same time.
     let s = unsafe { &mut *SYSTEM.0.get() }.insert(System {
         threads: BTreeMap::new(),
@@ -48,9 +53,10 @@ pub fn begin(desk: Desk, files: &[u8], files_at: u64) -> ! {
         loaded: 0,
         root: memory::root(),
         last: 0,
+        since: 0,
         turn_over: false,
         first: None,
-        desk,
+        events: Vec::new(),
     });
     if let Err(e) = archive::file(files, "init").ok_or("it is not there").and_then(|file| s.first(file, files, files_at)) {
         broken(format_args!("I can't start the first program: {e}"));
@@ -65,6 +71,8 @@ pub fn from_program(m: &Moment) -> ! {
     let Some(s) = (unsafe { &mut *SYSTEM.0.get() }) else { cpu::stop() };
     let Some(thread) = s.threads.get_mut(&s.current) else { cpu::stop() };
     thread.moment = *m;
+    let ran = &thread.program.ran;
+    ran.set(ran.get() + nanos().saturating_sub(s.since));
     match m.number {
         CALL => {
             if let Some(answer) = calls::run(s)
@@ -74,6 +82,7 @@ pub fn from_program(m: &Moment) -> ! {
             }
         }
         ..32 => s.fault(m),
+        n if n >= cpu::DEVICES as u64 => {} // `go_on` looks
         _ => s.turn_over = true,
     }
     s.go_on()
@@ -99,10 +108,18 @@ impl System {
         }
         let top = PROGRAM - PAGE as u64;
         put(&Memory::new(STACK, &p.limit), 0, top - STACK, STACK, right::READ | right::WRITE)?;
-        // Its first message has all that there is: the serial line, and our signed files.
+        // Its first message has all that there is: the serial line, our signed files, the devices, and
+        // perhaps the screen.
         let [here, there] = Side::pair(&p.limit).map_err(|_| FULL)?;
-        let files = Handle { thing: Thing::Memory(Memory::fixed(files_at, files.len() as u64)), rights: right::READ | right::COPY | right::GIVE };
-        here.send(Message { bytes: vec![], handles: vec![Handle::new(Thing::Log), files] }).map_err(|_| FULL)?;
+        let files = Handle { thing: Thing::Memory(Memory::fixed(files_at, files.len() as u64, 0)), rights: right::READ | right::COPY | right::GIVE };
+        let mut handles = vec![Handle::new(Thing::Log), files, Handle::new(Thing::Machine)];
+        let mut bytes = vec![];
+        if let Some(s) = kernel::shown() {
+            handles.push(Handle { thing: Thing::Memory(Memory::fixed(s.at, s.size as u64, COLLECT)), rights: right::ALL & !right::RUN });
+            // The zero says that this is no role for a program.
+            bytes = [0, s.width, s.height, s.line, s.red_first.into()].iter().flat_map(|n| (*n as u32).to_le_bytes()).collect();
+        }
+        here.send(Message { bytes, handles }).map_err(|_| FULL)?;
         let number = p.handles.borrow_mut().add(Handle::new(Thing::Channel(there)));
         self.thread(&p, PROGRAM + size.first as u64, top, number.into(), 0).map_err(|_| FULL)?;
         self.first = Some(p);
@@ -128,6 +145,20 @@ impl System {
         self.threads.insert(self.last, Thread { program: p.clone(), moment, fpu: Box::new(Fpu::new()), own, pause: None });
         self.ready.push_back(self.last);
         Ok(self.last.into())
+    }
+
+    /// An event that the kernel sets when a device interrupts. Also gives the interrupt's number.
+    pub fn interrupt(&mut self) -> Answer<(Rc<Event>, usize)> {
+        let at = self.events.iter().position(|e| e.strong_count() == 0).unwrap_or(self.events.len());
+        if at >= cpu::MOST_DEVICES {
+            return Err(error::MEMORY);
+        }
+        let event = Rc::new(Event::default());
+        if at == self.events.len() {
+            self.events.push(Weak::new());
+        }
+        self.events[at] = Rc::downgrade(&event);
+        Ok((event, cpu::DEVICES + at))
     }
 
     /// The current thread does not go on now.
@@ -211,7 +242,23 @@ impl System {
     /// Runs the next thread. Without one, the processor sleeps.
     fn go_on(&mut self) -> ! {
         loop {
+            // A driver goes on at once, before all others.
+            let before = woken();
+            cpu::devices(|n| {
+                if let Some(e) = self.events.get(n).and_then(Weak::upgrade) {
+                    e.set(true);
+                }
+            });
             for id in woken() {
+                if let Some(t) = self.threads.get_mut(&id)
+                    && matches!(t.pause, Some((Pause::Again, _)))
+                {
+                    t.pause = None;
+                    self.ready.push_front(id);
+                    self.turn_over = true;
+                }
+            }
+            for id in before {
                 if let Some(t) = self.threads.get_mut(&id)
                     && matches!(t.pause, Some((Pause::Again, _)))
                 {
@@ -232,7 +279,7 @@ impl System {
                         None => {}
                     }
                 }
-                self.desk.look();
+                kernel::look_at_the_button();
             }
             let runs = |s: &System, id: &u32| s.threads.get(id).is_some_and(|t| t.pause.is_none());
             if !self.turn_over && runs(self, &self.current) {
@@ -277,6 +324,7 @@ impl System {
             self.root = root;
             cpu::use_tables(root);
         }
+        self.since = nanos();
         cpu::go(&t.moment)
     }
 }
