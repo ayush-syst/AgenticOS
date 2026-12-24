@@ -35,22 +35,27 @@ pub fn search(permit: &Permit) -> Result<Vec<Source>, String> {
             .call()
             .map_err(|e| if os::online() { format!("I could not reach Wikipedia: {e}") } else { "This computer has no internet connection now.".into() })
     };
-    let mut reply = ask()?;
-    for _ in 0..3 {
-        if !matches!(reply.status().as_u16(), 429 | 503) {
-            break;
+    let mut tries = 0;
+    let v: Value = loop {
+        let mut reply = ask()?;
+        let why = match reply.status().as_u16() {
+            200 => {
+                let v: Value = reply.body_mut().read_json().map_err(|e| format!("Wikipedia sent something I can't read: {e}"))?;
+                // An error can look like a success. It must not become "nothing found".
+                let Some(why) = v["error"]["info"].as_str() else { break v };
+                format!("Wikipedia could not search: {why} Please try again in a minute.")
+            }
+            429 | 503 => "Wikipedia is busy and asked me to wait. Please try again in a minute.".into(),
+            code => return Err(format!("Wikipedia said no (code {code}).")),
+        };
+        tries += 1;
+        if tries == 4 {
+            return Err(why);
         }
-        // Wikipedia is busy and says how long to wait.
+        // It may say how long to wait.
         let wait = reply.headers().get("retry-after").and_then(|w| w.to_str().ok()?.parse().ok()).unwrap_or(4);
         std::thread::sleep(Duration::from_secs(wait.min(15)));
-        reply = ask()?;
-    }
-    match reply.status().as_u16() {
-        200 => {}
-        429 | 503 => return Err("Wikipedia is busy and asked me to wait. Please try again in a minute.".into()),
-        code => return Err(format!("Wikipedia said no (code {code}).")),
-    }
-    let v: Value = reply.body_mut().read_json().map_err(|e| format!("Wikipedia sent something I can't read: {e}"))?;
+    };
     let mut pages: Vec<&Value> = v["query"]["pages"].as_object().into_iter().flat_map(|p| p.values()).collect();
     pages.sort_by_key(|p| p["index"].as_i64());
     let text = |v: &Value| v.as_str().unwrap_or("").trim().to_string();

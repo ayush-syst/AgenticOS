@@ -288,7 +288,11 @@ fn serve(answer: impl Fn(&str, &str) -> (&'static str, String) + Send + Sync + '
                     }
                     let (kind, body) = answer(&head, &String::from_utf8_lossy(&raw[end + 4..]));
                     let len = body.len();
-                    let status = if kind == "busy" { "429 Too Many Requests\r\nRetry-After: 1" } else { "200 OK" };
+                    let status = match kind {
+                        "busy" => "429 Too Many Requests\r\nRetry-After: 1",
+                        "error" => "200 OK\r\nRetry-After: 1",
+                        _ => "200 OK",
+                    };
                     let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}");
                     return;
                 }
@@ -298,13 +302,17 @@ fn serve(answer: impl Fn(&str, &str) -> (&'static str, String) + Send + Sync + '
     url
 }
 
-/// Stands in for Wikipedia. The first answer is "too many requests", as the real one sometimes does.
+/// Stands in for Wikipedia. The first answer is "too many requests", and the second one is an error
+/// that looks like a success, as the real one sometimes does.
 fn wiki() -> String {
     let asked = Mutex::new(0);
     serve(move |_, _| {
-        *asked.lock().unwrap() += 1;
-        if *asked.lock().unwrap() == 1 {
-            return ("busy", "Too many requests".into());
+        let mut asked = asked.lock().unwrap();
+        *asked += 1;
+        match *asked {
+            1 => return ("busy", "Too many requests".into()),
+            2 => return ("error", r#"{"error": {"code": "search-too-busy", "info": "Search is currently too busy."}}"#.into()),
+            _ => {}
         }
         let page = |n: u32, title: &str| {
             let url = format!("https://en.wikipedia.org/wiki/{}", title.replace(' ', "_"));
