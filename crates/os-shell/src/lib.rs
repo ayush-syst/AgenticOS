@@ -15,5 +15,5 @@ pub mod init;
 pub mod net;
 #[cfg(target_os = "linux")]
 pub mod shell;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub mod update;

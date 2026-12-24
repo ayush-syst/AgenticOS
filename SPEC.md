@@ -176,6 +176,8 @@ Acceptance tests, with the real image:
 3. A version that we did not sign, that is damaged, or that is not newer is never offered.
 4. The power goes away while it writes the new version. The computer still starts.
 5. A new version that does not start: after three tries the old one comes back, and the bad one is not offered again. The same happens at once when somebody changes the installed version.
+6. A version that is larger than its place on this disk is refused, and not one byte is written. The board says so in plain words. A version that fits exactly is written, and nothing beside its place changes.
+7. A system disk from before, with places of 128 MB, still works: a version that fits runs there and is marked as good. After the documented change to a new system disk, the user's data is still there.
 
 Edge cases: a disk that our image builder did not make is never written. Neither is one that is read-only. Two disks with the same system: nothing is written, because the right one is not clear.
 

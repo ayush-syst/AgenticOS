@@ -861,6 +861,27 @@ impl Installed {
         Installed(file)
     }
 
+    /// As our image builder made it until 24 December 2026, with places of 128 MB.
+    fn small(name: &str, system: &Path) -> Installed {
+        let mut image = std::fs::File::open(std::env::var("MASCOT_IMAGE").unwrap()).unwrap();
+        let mut first = [0; 512];
+        image.read_exact(&mut first).unwrap();
+        let start = os_update::places(&first).unwrap()[0].start as u32;
+        let size: u32 = (128 << 20) / 512;
+        first[474..478].copy_from_slice(&size.to_le_bytes());
+        first[486..490].copy_from_slice(&(start + size).to_le_bytes());
+        first[490..494].copy_from_slice(&size.to_le_bytes());
+        let mut all = vec![0; start as usize * 512];
+        image.seek(SeekFrom::Start(0)).unwrap();
+        image.read_exact(&mut all).unwrap();
+        all[..512].copy_from_slice(&first);
+        all.extend(std::fs::read(system).unwrap());
+        all.resize((start + 2 * size) as usize * 512, 0);
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-system.img"));
+        std::fs::write(&file, all).unwrap();
+        Installed(file)
+    }
+
     fn start(&self, name: &str, disk: Option<&Path>, updates: &[&Path]) -> Vm {
         let (image, line) = (std::env::var("MASCOT_IMAGE").unwrap(), qemu());
         let line = line.replace(&format!("readonly=on,file={image}"), &format!("file={}", self.0.display()));
@@ -874,7 +895,7 @@ impl Installed {
         let mut out = [0; 512];
         let mut file = std::fs::File::open(&self.0).unwrap();
         file.read_exact(&mut out).unwrap();
-        let start = os_update::places(&out).unwrap()[place] * 512;
+        let start = os_update::places(&out).unwrap()[place].start * 512;
         file.seek(SeekFrom::Start(start + at)).unwrap();
         file.read_exact(&mut out).unwrap();
         out
@@ -885,7 +906,7 @@ impl Installed {
         let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&self.0).unwrap();
         file.read_exact(&mut first).unwrap();
         let other = !self.read(place, at)[0];
-        file.seek(SeekFrom::Start(os_update::places(&first).unwrap()[place] * 512 + at)).unwrap();
+        file.seek(SeekFrom::Start(os_update::places(&first).unwrap()[place].start * 512 + at)).unwrap();
         file.write_all(&[other]).unwrap();
     }
 }
@@ -955,6 +976,44 @@ fn a_newer_version_comes_in_after_a_yes() {
     let mut vm = system.start("newer", Some(&disk), &[]);
     vm.unlock();
     assert_eq!(version(&vm.off()), old);
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn a_version_that_is_too_large_for_an_old_disk_is_refused() {
+    let (system, disk, large) = (Installed::small("small", &update("newer.update")), new_disk("small"), update("large.update"));
+    assert!(std::fs::metadata(&large).unwrap().len() > 128 << 20, "it must not fit");
+    // The partition before the places is left out: there, QEMU's firmware keeps a file "NvVars".
+    let places = |file: &Path| {
+        let mut all = std::fs::read(file).unwrap();
+        all.split_off(os_update::places(all.first_chunk().unwrap()).unwrap()[0].start as usize * 512)
+    };
+    let before = places(&system.0);
+
+    // 7. This version is new and the disk is old. It runs, and it is marked as good.
+    let mut vm = system.start("small", Some(&disk), &[&large]);
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    vm.note_the_code();
+    vm.write("Remember that buy milk");
+    vm.state("Done");
+    vm.until("the mark that it works", |_| Tries::read(&system.read(0, 512)).good);
+    // 6. The large one is refused, in plain words and without a question.
+    vm.says("update: refused, it is too large for this disk");
+    vm.picture("too-large");
+    let serial = vm.off();
+    assert!(!serial.contains("update: there is") && !serial.contains("no place"), "{serial}");
+    let mut after = places(&system.0);
+    after[512..1024].copy_from_slice(&before[512..1024]);
+    assert!(after == before, "something was written beside the mark");
+    let lines = log_lines(&serial);
+
+    // The documented way out: a new system disk, and the same disk with the user's data.
+    let system = Installed::new("small");
+    let mut vm = system.start("small", Some(&disk), &[]);
+    vm.unlock();
+    assert!(log_lines(&vm.off()) >= lines);
 }
 
 #[test]

@@ -39,6 +39,8 @@ pub struct App {
     pub sleep: bool,
     /// A newer system is there: the time when it was made, in seconds since 1970.
     pub update: Option<u32>,
+    /// A newer system is there, but this disk has no room for it.
+    pub too_large: bool,
     /// The user wants it.
     pub install: bool,
     /// The end has begun, and nothing stops it.
@@ -97,6 +99,7 @@ impl App {
             battery: None,
             sleep: false,
             update: None,
+            too_large: false,
             install: false,
             ends: false,
             open: false,
