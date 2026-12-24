@@ -35,6 +35,9 @@ Deliver:
 - Rust core service/daemon.
 - Small floating mascot window, always available, minimal GUI.
 - Text input first; push-to-talk voice input if feasible without paid accounts.
+  - The ears are a small speech model on this computer, separate from the planning model. No cloud speech. The Windows speech engine is only the fallback.
+  - What was heard goes into the Ask box. The user can edit it, and nothing runs before the user presses Send. A payment that was spoken always asks, whatever the limits say.
+  - The microphone is on only while Talk is held, at most 60 seconds.
 - Task planner: goal → steps → tools → checks → result.
 - Visible task board: running, waiting for approval, done, failed, cost/time.
 - Tool layer with permissions:
@@ -124,7 +127,7 @@ Keep the brain portable across Windows prototype, appliance and final OS.
 - `wallet-service` (Rust, isolated): test payments first; later payment-provider adapters. Secrets stay here, never in prompts.
 - `mascot-ui`: minimal floating UI. Rust preferred; use the smallest reliable Windows UI approach for Phase 0 and document the tradeoff.
 - `worker-adapters`: Claude Code, Codex, ChatGPT/API models, local models later.
-- `voice`: push-to-talk, speech-to-text, text-to-speech. Local where feasible; cloud only with clear consent and cost display.
+- `voice`: push-to-talk, speech-to-text, text-to-speech. Local only (decided 24 December 2026).
 - `storage`: local encrypted database/files, export/delete, backups.
 - `os-shell`: later bootable shell reusing the same core.
 - `kernel`: later Rust OS work, separate from Phase 0.
@@ -191,7 +194,7 @@ Ayush is non-technical. Do not ask him technical questions.
 - Make sensible technical decisions yourself, document them in `DECISIONS.md`, and keep `PROGRESS.md` updated in very simple words.
 - Test everything. Fix errors. Continue other work when blocked.
 - Only stop to ask Ayush about money, accounts/passwords, legal/company details, final product name, publishing, or destructive actions.
-- Do not wipe, dual-boot or repartition Ayush's laptop. Phase 0 runs on Windows. OS experiments use QEMU/VM only.
+- **Permanent rule for all phases (24 December 2026):** never erase, replace, repartition, format or dual-boot Ayush's main laptop, and never change its Windows boot setup. Phase 0 runs as a Windows app. Phase 1, 2 and 3 OS work runs only in QEMU/VM, from a non-installing USB/live image, or on a spare/reference laptop. Only Ayush can change this, explicitly, after a verified backup.
 - Do not use real money. Wallet is test mode only.
 - Do not publish, post, upload, buy or create accounts without Ayush's explicit go-ahead.
 - Explain progress simply: what works, what does not, what Ayush should click next.

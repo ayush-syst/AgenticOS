@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+policy-engine = { path = "crates/policy-engine" }
+storage = { path = "crates/storage" }
+wallet-service = { path = "crates/wallet-service" }
+worker-adapters = { path = "crates/worker-adapters" }
+tool-runtime = { path = "crates/tool-runtime" }
+voice = { path = "crates/voice" }
+agent-core = { path = "crates/agent-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.11"
+base64 = "0.23"
+getrandom = "0.4"
+tempfile = "3"
+
+[workspace.lints.clippy]
+inconsistent_digit_grouping = "allow" # 500_00 is 500 rupees and 00 paise
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
