@@ -206,6 +206,11 @@ pub fn start(name: &str, file: &[u8], limit: usize, gift: Handle) -> Answer<Hand
     Ok(p)
 }
 
+/// Ends a program at once.
+pub fn stop(p: &Handle) -> Answer {
+    ask!(STOP, p.0)
+}
+
 /// Waits until the program is over.
 pub fn ended(p: &Handle) -> Answer<Ended> {
     wait(&mut [Wait { handle: p.0, want: news::ENDED, got: 0 }], abi::NEVER)?;

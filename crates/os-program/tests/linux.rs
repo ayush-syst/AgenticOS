@@ -162,6 +162,10 @@ fn links() {
     // To remove the link does not remove what is behind it.
     fs::remove_file(t.at("soft")).unwrap();
     assert!(t.at("real").is_dir());
+    // Only a new one: a link that leads to nothing is also something.
+    symlink("nowhere", t.at("trap")).unwrap();
+    assert_eq!(error(OpenOptions::new().write(true).create_new(true).open(t.at("trap"))), 17);
+    assert!(!t.at("nowhere").exists());
     // "No links" means none.
     symlink("second", t.at("door")).unwrap();
     assert_eq!(error(OpenOptions::new().read(true).custom_flags(0o400_000).open(t.at("door"))), 40);
@@ -311,7 +315,7 @@ mod walls {
         assert_eq!(error(fs::write("/tmp/look/new", "x")), 30);
         assert_eq!(error(fs::set_permissions("/tmp/look/book", fs::Permissions::from_mode(0o0))), 30);
         assert_eq!(error(File::open("/tmp/look/book").unwrap().set_permissions(fs::Permissions::from_mode(0o0))), 30);
-        for p in ["/tmp/secret", "/tmp/secret/s", "/tmp/own/door", "/tmp/own/door/s", "/tmp/own/../secret/s", "/tmp/both", "/home/Mascot", "/tmp/new"] {
+        for p in ["/tmp/secret", "/tmp/secret/s", "/tmp/own/door", "/tmp/own/door/s", "/tmp/own/../secret/s", "/tmp/both", "/home/Mascot", "/tmp/new", "/tmp/secret/none/x", "/tmp/secret/s/x", "/none/x"] {
             assert_eq!(error(fs::metadata(p)), 13, "{p}");
             assert_eq!(error(fs::write(p, "x")), 13, "{p}");
         }
@@ -370,6 +374,28 @@ mod walls {
         fs::remove_file("/data/huge").unwrap();
         fs::write("/data/after", &part).unwrap();
     }
+}
+
+/// The program with the files ends and starts again while we have a file open. All files are gone then.
+/// An old number must not lead to a new file.
+#[test]
+#[ignore = "only on our own kernel"]
+fn files_restart() {
+    let mut old = File::create("/data/old").unwrap();
+    fs::write("/data/ready", "").unwrap();
+    while old.write_all(b"old").is_ok() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut new = loop {
+        match File::create("/data/new") {
+            Ok(f) => break f,
+            Err(_) => thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    assert_eq!(error(old.write_all(b"old")), 9);
+    drop(old);
+    new.write_all(b"new").unwrap();
+    assert_eq!(fs::read_to_string("/data/new").unwrap(), "new");
 }
 
 /// How a program can end.

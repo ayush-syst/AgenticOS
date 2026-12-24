@@ -93,7 +93,7 @@ pub fn from_program(m: &Moment) -> ! {
 fn to_helper(t: &mut Thread) -> bool {
     let helper = t.program.helper.take();
     t.program.helper.set(helper.clone());
-    let Some((ours, first)) = helper.filter(|(ours, _)| t.helper != 0 && !ours.contains(&t.moment.at)) else { return false };
+    let Some((_, first)) = helper.filter(|(ours, _)| t.helper != 0 && !ours.contains(&t.moment.at)) else { return false };
     t.moment.registers[12] = t.moment.at; // rcx
     t.moment.registers[4] = t.moment.stack; // r11
     t.moment.at = first;

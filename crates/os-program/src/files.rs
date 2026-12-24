@@ -110,6 +110,9 @@ struct Files {
     tree: Tree,
     /// The time when the computer started.
     start: u64,
+    /// The numbers of open files begin here. After a restart it is another one, so nobody gets another
+    /// file with an old number.
+    base: u64,
     clients: Vec<Client>,
 }
 
@@ -121,7 +124,7 @@ pub fn run(control: &Handle, [most, start]: [u64; 2]) -> Answer<()> {
     for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755), ("/data", 0o700), ("/home", 0o755), ("/home/Mascot", 0o755)] {
         let _ = tree.make_folder(&all, folder.as_bytes(), rights, begin);
     }
-    serve(control, &mut Files { tree, start, clients: vec![] })
+    serve(control, &mut Files { tree, start, base: now() / 1000 * MOST_OPEN as u64, clients: vec![] })
 }
 
 fn both(count: u64, bytes: &[u8]) -> Result<(&[u8], &[u8]), u64> {
@@ -134,10 +137,11 @@ impl Files {
             unpack(bytes).ok_or(WRONG)
         }
         let time = self.start + now();
-        let Files { tree, clients, .. } = self;
+        let Files { tree, clients, base, .. } = self;
+        let base = *base;
         let c = clients.iter_mut().find(|c| c.channel == who.0).ok_or(CLOSED)?;
         let may = &c.may;
-        let opened = |n: u64| c.open.get(n as usize).and_then(Option::as_ref).ok_or(BAD_NUMBER);
+        let opened = |n: u64| c.open.get(n.wrapping_sub(base) as usize).and_then(Option::as_ref).ok_or(BAD_NUMBER);
         let writes = |n: u64| opened(n).and_then(|o| if o.write { Ok(o.node) } else { Err(WRONG) });
         let changes = |n: u64| opened(n).and_then(|o| if o.change { Ok(o.node) } else { Err(READ_ONLY) });
         let ([what], rest) = some(bytes)?;
@@ -151,7 +155,8 @@ impl Files {
                 }
                 let new = (flags & (how::NEW | how::ONLY_NEW) != 0).then_some((mode, has(how::ONLY_NEW)));
                 let write = has(how::WRITE) || has(how::EMPTY);
-                let (node, list) = tree.open(may, path, !has(how::NO_LINK), write, new, time)?;
+                // A link is something that is there already.
+                let (node, list) = tree.open(may, path, !has(how::NO_LINK) && !has(how::ONLY_NEW), write, new, time)?;
                 if has(how::EMPTY)
                     && let Err(e) = tree.cut(node, 0, time)
                 {
@@ -162,11 +167,11 @@ impl Files {
                 let change = tree.may_change(may, path, !has(how::NO_LINK)).is_ok();
                 let one = Some(Open { node, change, read: has(how::READ), write: has(how::WRITE), list });
                 if number == c.open.len() { c.open.push(one) } else { c.open[number] = one }
-                Ok(pack(&[number as u64, if folder { FOLDER_KIND } else { FILE }]))
+                Ok(pack(&[base + number as u64, if folder { FOLDER_KIND } else { FILE }]))
             }
             CLOSE => {
                 let ([n], _) = some(rest)?;
-                let old = c.open.get_mut(n as usize).and_then(Option::take).ok_or(BAD_NUMBER)?;
+                let old = c.open.get_mut(n.wrapping_sub(base) as usize).and_then(Option::take).ok_or(BAD_NUMBER)?;
                 tree.close(old.node);
                 Ok(vec![])
             }

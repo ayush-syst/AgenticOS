@@ -51,6 +51,15 @@ const ROOT: u64 = 1;
 const ONE: usize = 256;
 const MOST_FILE: u64 = 1 << 40;
 
+fn within(outer: &[u8], inner: &[u8]) -> bool {
+    inner.strip_prefix(outer).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+}
+
+/// If somebody may know that this is there: it is in their folders, or on the way to one.
+fn seen(who: &View, path: &[u8]) -> bool {
+    who.iter().any(|(own, _)| within(own, path) || within(path, own))
+}
+
 /// Where a path leads.
 struct Place {
     folder: u64,
@@ -92,8 +101,9 @@ impl Tree {
         }
     }
 
-    /// Goes along a path. `follow`: also if the last part is a link.
-    fn walk(&self, path: &[u8], follow: bool) -> Answer<Place> {
+    /// Goes along a path. `follow`: also if the last part is a link. Whoever leaves what they may see
+    /// gets the same error, whatever is there.
+    fn walk(&self, who: &View, path: &[u8], follow: bool) -> Answer<Place> {
         if path.is_empty() {
             return Err(NOT_FOUND);
         }
@@ -130,6 +140,9 @@ impl Tree {
             if name.len() > 255 {
                 return Err(TOO_LONG);
             }
+            if !seen(who, &place(&way, &name, None).path) {
+                return Err(CLOSED);
+            }
             must_be_folder |= last && !rest.is_empty();
             let folder = way.last().map_or(ROOT, |w| w.1);
             let Some(node) = self.inside(folder)?.get(&name).copied() else {
@@ -160,8 +173,7 @@ impl Tree {
     /// The same, for somebody who may not use everything. It may also look at the folders on the way
     /// to its own, but not at what else is there.
     fn find(&self, who: &View, path: &[u8], follow: bool, change: bool) -> Answer<Place> {
-        let p = self.walk(path, follow)?;
-        let within = |outer: &[u8], inner: &[u8]| inner.strip_prefix(outer).is_some_and(|rest| rest.is_empty() || rest[0] == b'/');
+        let p = self.walk(who, path, follow)?;
         // The most exact folder counts.
         match who.iter().filter(|(own, _)| within(own, &p.path)).max_by_key(|(own, _)| own.len()) {
             Some((_, true)) => Ok(p),
@@ -174,7 +186,7 @@ impl Tree {
 
     /// If somebody may see what is in this folder.
     fn may_list(&self, who: &View, path: &[u8]) -> bool {
-        who.iter().any(|(own, _)| path.strip_prefix(&own[..]).is_some_and(|rest| rest.is_empty() || rest[0] == b'/'))
+        who.iter().any(|(own, _)| within(own, path))
     }
 
     fn add(&mut self, at: &Place, kind: Kind, mode: u64, time: u64) -> Answer<u64> {
@@ -373,9 +385,10 @@ impl Tree {
         self.forget(&p, time)
     }
 
-    /// Nobody can move or remove a folder that was given to it, only what is inside.
+    /// Nobody can move or remove a folder that was given to it, also not with the folder around it:
+    /// in another place, it would have other rights.
     fn may_go(&self, who: &View, p: &Place) -> Answer<()> {
-        if p.name.is_empty() || who.iter().any(|(own, _)| *own == p.path) { Err(CLOSED) } else { Ok(()) }
+        if p.name.is_empty() || who.iter().any(|(own, _)| within(&p.path, own)) { Err(CLOSED) } else { Ok(()) }
     }
 
     /// Another name for the same file.
@@ -421,10 +434,11 @@ impl Tree {
                 (Kind::File { .. } | Kind::Link(_), true) => return Err(NOT_A_FOLDER),
                 _ => {}
             }
-            self.used -= new.name.len();
             self.forget(&new, time)?;
+        } else {
+            self.take(new.name.len())?;
         }
-        self.used = self.used + new.name.len() - old.name.len();
+        self.used -= old.name.len();
         self.node_mut(node)?.names += 1;
         self.name(&new, node, time)?;
         self.forget(&old, time)
@@ -519,6 +533,14 @@ mod tests {
             assert_eq!(t.open(&who, p.as_bytes(), true, true, Some((0, false)), 1), Err(CLOSED), "{p}");
         }
         assert_eq!(t.make_folder(&who, b"/own/door/x", 0, 1), Err(CLOSED));
+        // Nobody learns what is behind the wall.
+        for p in ["/none/x", "/other/none/x", "/other/secret/x", "/own/door/none/x", "/own/door/secret/x"] {
+            assert_eq!(t.look(&who, p.as_bytes(), true), Err(CLOSED), "{p}");
+        }
+        // What is only for reading stays so, also if somebody moves the folder around it.
+        let mixed = view("/=w /own/in=r");
+        assert_eq!(t.rename(&mixed, b"/own", b"/moved", false, 1), Err(CLOSED));
+        assert_eq!(t.make_folder(&mixed, b"/own/in/x", 0, 1), Err(READ_ONLY));
         // The root can be seen, but not what is in it.
         let (root, list) = t.open(&who, b"/", true, false, None, 1).unwrap();
         assert!(!list);
@@ -589,6 +611,11 @@ mod tests {
         assert_eq!(t.write(n, Some(0), &[1; 30 * PAGE], 1), Err(NO_SPACE));
         assert_eq!(t.write(n, Some(u64::MAX), b"a", 1), Err(TOO_LARGE));
         assert_eq!(t.read(n, 0, 2).unwrap(), b"\0\0");
+        let free = t.space().1;
+        t.take(free as usize - 5).unwrap();
+        assert_eq!(t.rename(&all(), b"/f", b"/much longer", false, 1), Err(NO_SPACE));
+        assert_eq!((t.space().1, t.look(&all(), b"/f", true).is_ok()), (5, true));
+        t.used -= free as usize - 5;
         // A file without a name goes away with the last one who uses it.
         t.remove(&all(), b"/f", false, 1).unwrap();
         assert_eq!(t.write(n, Some(0), b"x", 1), Ok(1));
