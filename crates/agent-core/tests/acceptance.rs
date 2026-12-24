@@ -5,7 +5,7 @@
 mod rig;
 use agent_core::protocol::*;
 use rig::*;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 // ---- 1. "Run Claude and make this small project in this folder."
 
@@ -203,15 +203,19 @@ fn t5_stop_ends_running_work_quickly() {
     let beat = rig.work.join("slow/heartbeat.txt");
     wait_for("the worker's child process to start", || beat.exists());
 
-    let t0 = Instant::now();
+    let said = SystemTime::now();
     rig.ask_said("Stop.");
     assert_eq!(rig.finish(id).status, Status::Stopped);
-    assert!(t0.elapsed() < Duration::from_secs(2), "took {:?}", t0.elapsed());
 
     std::thread::sleep(Duration::from_millis(400));
     let len = std::fs::metadata(&beat).unwrap().len();
     std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(std::fs::metadata(&beat).unwrap().len(), len, "the worker's children must be dead too");
+    let beat = std::fs::metadata(&beat).unwrap();
+    assert_eq!(beat.len(), len, "the worker's children must be dead too");
+    // It wrote 20 times a second, so its last write tells when it ended. The answer can come later,
+    // because the log must be on the disk first (DECISIONS.md, 29).
+    let went_on = beat.modified().unwrap().duration_since(said).unwrap_or_default();
+    assert!(went_on < Duration::from_secs(2), "it went on for {went_on:?}");
 }
 
 #[test]

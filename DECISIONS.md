@@ -384,6 +384,24 @@ Three other ideas were wrong, and the measurements showed it: all ports used up 
 
 **The repair:** at this error, and only at this one, `client.rs` asks for another port, at most ten times. The connection was never made and nothing was sent, so nothing can happen twice. The window uses the same code, so a click can't fail because of this either.
 
+## 29. The test of "Stop" measured the disk
+
+**What failed:** `t5_stop_ends_running_work_quickly`, once in 192 runs, while we measured the ports of entry 28. It allowed 2 seconds from "Stop" to the answer "Stopped".
+
+**The cause:** the work ends at once. But the service answers only after its log is saved, and the disk of a busy test machine sometimes needs seconds for that.
+
+**The proof:** 950 times "Stop" on ten machines of GitHub.
+
+| | Quiet machine | Machine with two other test runs |
+|---|---|---|
+| Answer after 2 seconds or more | 0 of 652 | 10 of 298, the slowest after 3.9 seconds |
+| The slowest answer without the waits for the disk | 0.06 seconds | 2.0 seconds |
+| Last sign of life of the work after "Stop" | at once | at most 0.09 seconds |
+
+Two other ideas were wrong: the machine did not stand still, and a file of its own would not have helped, because even alone 2 of 1,573 answers were late.
+
+**The repair:** the limit stays 2 seconds, but the test now looks at the work itself. The worker writes to a file 20 times a second, and the time of its last write counts. The service still saves the log before it answers, because a complete log is worth more than a quick answer.
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.
