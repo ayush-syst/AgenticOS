@@ -192,8 +192,6 @@ Acceptance tests:
 
 Edge cases: no microphone gives a clear text. A long talk is cut where the user breathes. The microphone is off after 60 seconds, also when nobody lets go.
 
-It can't speak yet, because there is no voice for it.
-
 #### Milestone 8 — It reads websites
 
 A controlled web view: the words and the links of a page, on the task board. It is not a browser. No code of a page runs, nothing is typed or sent, and cookies are not kept.
@@ -208,7 +206,21 @@ Acceptance tests:
 
 Edge cases: a very large or broken page gives what can be read. "Stop" works while a website is slow.
 
-Later milestones of Phase 1: Wi-Fi, a voice that speaks, coding workers in a strong box, and the reference laptop.
+#### Milestone 9 — It speaks
+
+A free voice (Kitten TTS 2 Nano) is in the image, and our own code runs it. No sound and no text leaves the computer.
+
+Acceptance tests:
+
+1. With the real image: somebody asks with **Talk** and sends the words. The computer says the answer, and a listener at the speaker understands it. An answer to a typed request stays silent, as on Windows.
+2. Our own ears understand our own voice: on 12 sentences of the kind that the agent says, at most 1 word in 10 is different.
+3. Numbers, times, dates, percent, money, units, names of websites and short forms such as "USB" become words that people say.
+4. The words of an answer never go to the serial line.
+5. Pressing **Talk** stops the voice at once.
+
+Edge cases: no speaker or a damaged voice gives no crash, and the answer is on the screen anyway. A word that is in no word list is still said. A long text starts to speak before all of it is ready. Signs that nobody can say are left out.
+
+Later milestones of Phase 1: Wi-Fi, coding workers in a strong box, and the reference laptop. Ayush decided on 24 December 2026 that these wait.
 
 ### Phase 2 — Our Rust OS
 

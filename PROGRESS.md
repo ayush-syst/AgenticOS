@@ -3,7 +3,7 @@
 Last updated: 24 December 2026.
 
 - **Phase 0, the Windows app:** finished.
-- **Phase 1, the system that starts by itself:** it works in a virtual machine, remembers your things on an encrypted disk and can use the internet. More steps follow.
+- **Phase 1, the system that starts by itself:** everything that we planned for the virtual machine works. Three parts are open, and you decided on 24 December 2026 that they wait: a real laptop, Wi-Fi (it needs the real laptop), and coding workers inside the system.
 
 ## Your laptop is safe: permanent rule
 
@@ -37,12 +37,12 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | Works in the virtual machine | Not done yet |
 |---|---|
 | Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
-| Typed commands, mouse and keyboard | A voice that speaks. It only hears |
+| Typed commands, mouse and keyboard | A planning model, so only clear commands work |
 | Test payments, limits and the wallet freeze | Walls between the window and the service |
 | Files: write, read, list, delete with a yes | A full web browser, and coding workers |
 | Memory notes, rules and the log | An address on the internet that has updates |
-| It remembers all of this after it turns off, on an encrypted disk | A planning model, so only clear commands work |
-| A power cut does not lose what was done before | A real laptop. Only the virtual machine is tested |
+| It remembers all of this after it turns off, on an encrypted disk | A real laptop. Only the virtual machine is tested |
+| A power cut does not lose what was done before | |
 | The power button turns it off cleanly | |
 | After a crash, the window and the service start again | |
 | Research with Wikipedia, over your laptop's internet | |
@@ -50,6 +50,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | Sleep. It asks for the password when it wakes | |
 | Battery: a warning at 10%, and a clean end at 3% | |
 | It hears: hold **Talk** and say it. The sound stays on this computer | |
+| It speaks: when you ask with **Talk**, it says the answer. Press **Talk** again, and it is quiet | |
 | Updates from a disk, only if we signed them. The old version comes back if the new one fails | |
 
 ## Who is in charge
@@ -124,6 +125,8 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - **The recovery code** passed its test: it opens the disk, the notes are still there, and the old password and the old code stop working.
 
 - **Battery and sleep** passed their tests with a make-believe battery, because a virtual machine has none. It slept, woke with a key, asked for the password, and the notes and the internet were still there.
+
+- **The voice** passed its test: a person asked by talking, the computer said the answer, and our own ears understood it. In a second test with 12 sentences, the ears got 126 of 128 words right. A comparison with the official program shows that our code makes the same sound.
 
 ## What was wrong with the voice
 

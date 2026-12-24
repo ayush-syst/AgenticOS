@@ -1008,21 +1008,32 @@ fn a_bad_new_version_does_no_harm() {
 
 #[test]
 #[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
-fn it_hears_what_somebody_says() {
+fn it_hears_what_somebody_says_and_answers_aloud() {
     // QEMU plays a file in place of the microphone, and then silence.
     let talk = std::fs::read(std::env::var("MASCOT_TALK").expect("start this with scripts\\appliance.ps1 test")).unwrap();
     let start = talk.windows(4).position(|w| w == b"data").unwrap() + 8;
     let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("talk.raw");
     std::fs::write(&sound, &talk[start..]).unwrap();
+    // What the speaker says goes into this file. The script gives it to our ears afterwards.
+    let speaker = PathBuf::from(std::env::var("MASCOT_SPEAKER").unwrap());
+    let _ = std::fs::remove_file(&speaker);
     let seconds = Duration::from_secs_f32((talk.len() - start) as f32 / 96_000.0);
     // SAFETY: the other tests do not look at these two.
     unsafe {
         std::env::set_var("SDL_AUDIODRIVER", "disk");
         std::env::set_var("SDL_DISKAUDIOFILEIN", &sound);
+        std::env::set_var("SDL_DISKAUDIOFILE", &speaker);
     }
-    let card = "sdl,id=sound,in.frequency=48000,in.channels=1,in.format=s16";
+    let card = "sdl,id=sound,in.frequency=48000,in.channels=1,in.format=s16,out.frequency=48000,out.channels=2,out.format=s16";
     let mut vm = Vm::start_with("hears", None, &["-audiodev", card, "-device", "virtio-sound-pci,audiodev=sound"]);
     vm.board();
+    // The answer to a typed request stays silent. QEMU makes the file when something plays, and
+    // nobody else can read it before QEMU ends.
+    let played = || std::fs::metadata(&speaker).map_or(0, |m| m.len());
+    vm.write("How much battery and storage do I have");
+    vm.state("Done");
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(played(), 0, "it speaks although nobody asked aloud");
     let button = (700, 753);
     // Where something blue begins at the bottom: the bar that shows the sound, or the Send button.
     let blue = |vm: &mut Vm| {
@@ -1042,9 +1053,15 @@ fn it_hears_what_somebody_says() {
     println!("the words came after {:?}", start.elapsed());
     vm.picture("2-heard");
     let serial = vm.serial();
-    assert!(!serial.contains("task 1") && !serial.contains("storage"), "{serial}");
+    assert!(!serial.contains("task 2") && !serial.contains("storage"), "{serial}");
     vm.write("");
     vm.state("Done");
+    let start = Instant::now();
     vm.picture("3-done");
+    vm.until("the voice", |_| played() > 0);
+    println!("the voice came after {:?}", start.elapsed());
+    std::thread::sleep(Duration::from_secs(25)); // no answer is longer
+    let serial = vm.serial();
+    assert!(!serial.contains("storage") && !serial.contains("Storage"), "{serial}");
     vm.off();
 }

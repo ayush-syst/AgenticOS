@@ -371,8 +371,8 @@ fn load(driver: &PathBuf) -> io::Result<()> {
 fn give_devices() {
     let inputs = fs::read_dir("/dev/input").into_iter().flatten().flatten().map(|f| f.path());
     let sound = fs::read_dir("/dev/snd").into_iter().flatten().flatten().map(|f| f.path());
-    // Only microphones ("pcmC0D0c"), because nothing plays sound yet.
-    let sound = sound.filter(|p| p.to_string_lossy().ends_with('c'));
+    // Microphones ("pcmC0D0c") and speakers ("pcmC0D0p").
+    let sound = sound.filter(|p| p.to_string_lossy().contains("/pcm"));
     for d in inputs.filter(|p| p.to_string_lossy().contains("/event")).chain(sound).chain(["/dev/fb0".into()]) {
         let _ = chown(d, Some(USER), Some(USER));
     }

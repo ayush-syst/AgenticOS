@@ -10,7 +10,11 @@ mod old;
 mod model;
 #[cfg(any(target_os = "linux", test))]
 mod own;
+#[cfg(any(target_os = "linux", test))]
+mod read;
 mod sound;
+#[cfg(any(target_os = "linux", test))]
+mod speech;
 mod words;
 
 #[cfg_attr(windows, path = "os_windows.rs")]

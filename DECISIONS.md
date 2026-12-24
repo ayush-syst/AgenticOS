@@ -275,12 +275,28 @@ A real laptop needs more: other drivers, and the volume of its microphone. That 
 | Can a website reach the laptop or the home network? | No. The appliance checks each address after it looked up the name, also when a website sends it on. A page there opens only after the user saw its address and said yes | In the virtual machine, 10.0.2.2 is the laptop itself |
 | What does not work? | Pages that need a login, a robot check or their own code. Searching the whole web | "Research" and a topic still looks in Wikipedia. A full browser is a later milestone, as SPEC.md says |
 
+## 25. The appliance speaks with a free voice, and our own code runs it
+
+**Ayush said yes to the download on 24 December 2026.** `scripts/get-voice.ps1` gets the files and checks every byte.
+
+| Question | Decision | Why |
+|---|---|---|
+| Which voice? | Kitten TTS 2 Nano, with the voice "Danny". It adds 29 MB to the image | It is free (Apache 2.0) and small. Of five voices, our ears understood this one best: 2 of 128 words were wrong. The voice of Windows does not exist here |
+| What runs it? | The same engine as the ears (`crates/voice/src/model.rs`). It learned about 30 more kinds of steps and a second file format | Nothing by others is needed. A comparison with the official ONNX Runtime shows the same sound |
+| Who turns a text into sounds? | Our own code (`read.rs`): numbers and short forms become words, a list of 125,000 words says how they sound, and a very small model spells the rest | The maker's program needs more than 20 other programs for this |
+| When does it speak? | Only answers to requests that came with **Talk**, and at most 300 letters, as in the Windows app | Nobody wants a computer that talks all the time |
+| Is it fast enough? | In the virtual machine it starts to speak 3 to 5 seconds after the answer is on the screen. It makes sound faster than it says it | Later parts are made while it speaks |
+| Does the Windows app change? | No. It keeps the voice of Windows | It works, and nobody asked for another one |
+
+The faster core also helps the ears: they need about a third less time than before.
+
+What it can't do yet: other languages, and the volume. Turn the volume in Windows, or on the speaker.
+
 ## Needs Ayush
 
-All that Phase 1 can do in the virtual machine without new downloads is done. The rest needs Ayush. Nothing here is downloaded yet. Sizes and checksums are from 24 December 2026.
+Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.
 
 | What | Why it needs Ayush | File, source, size, SHA-256 |
 |---|---|---|
-| A voice that speaks | New download, 29 MB, free (Apache 2.0) | From `huggingface.co/KittenML/kitten-tts-2-nano`: `kitten_tts_2_nano_en.onnx`, 17.4 MB, `3a63a18b3f5cb1dbd99d7f53cb60fdb995e23a21e98d21f9f32d378668dab98e`; `voices_en.npz`, 5.2 MB, `8dd673489b0130f23dd32d8c8b7cd49cf454cad029eaa6f0cd8c0f386c374e3e`; `g2p/g2p_bart_en_us/model.safetensors`, 3.0 MB, `dc4a02e62d4fcb4bb4097ecf00db89b8e1a12a549a52ab6adfbba220b80a55c5`; `g2p/cmu_misaki_us.json`, 3.4 MB; and its small settings files. The source gives no checksum for these last ones |
 | A real laptop, with Wi-Fi | A spare laptop, never the main one (entry 1). Then new drivers, 378 MB | `alpine-standard-3.25.1-x86_64.iso` from `dl-cdn.alpinelinux.org`, `13057c3b790989a1a37a7543818545152a78d6eb7e90c8cbe7b48e98fc19fbc9` |
 | Coding workers in a strong box | New download, 317 MB, and a sign-in that only Ayush can do. The box comes with it, because it must fit what the worker needs | Claude Code 2.1.358 for `linux-x64-musl` from `downloads.claude.ai`, `ef4c574a90b1cfe128cd39f4a607567fad10312e130db64057e9a60ed3c4c3ac` |
