@@ -3,6 +3,7 @@
 /dist
 *.log
 /base
+/brain
 /disk
 /keys
 /voice

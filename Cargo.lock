@@ -139,6 +139,7 @@ dependencies = [
  "serde_json",
  "storage",
  "tempfile",
+ "thinker",
  "tool-runtime",
  "wallet-service",
  "worker-adapters",
@@ -2657,6 +2658,7 @@ dependencies = [
  "os-update",
  "serde_json",
  "storage",
+ "thinker",
  "tool-runtime",
  "zeroize",
 ]
@@ -3341,6 +3343,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -3611,6 +3615,15 @@ dependencies = [
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "thinker"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "unicode-general-category",
 ]
 
 [[package]]

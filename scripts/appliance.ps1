@@ -58,6 +58,32 @@ function Get-Base {
   Run rustup target add x86_64-unknown-linux-musl x86_64-unknown-uefi
 }
 
+# The planning model, LFM3 1.7B by Liquid AI: a copy of the file that Ollama has on this computer.
+# Nothing is downloaded. Without it, the appliance does all clear commands.
+$brain = "$PWD\brain\lfm3-1.7b.gguf"
+function Get-Brain {
+  if (Test-Path $brain) { return $true }
+  $store = if ($env:OLLAMA_MODELS) { $env:OLLAMA_MODELS } else { "$HOME\.ollama\models" }
+  $hash = '3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4'
+  if (-not (Test-Path "$store\blobs\sha256-$hash")) { return $false }
+  New-Item -ItemType Directory -Force brain | Out-Null
+  try {
+    Get-Item "$store\blobs\sha256-4d28ca14*" | Copy-Item -Destination brain\LICENSE-lfm.txt
+    if (-not (Test-Path brain\LICENSE-lfm.txt)) { throw 'its licence is missing, and it must go along with every copy.' }
+    Copy-Item "$store\blobs\sha256-$hash" "$brain.new"
+    if ((Get-FileHash "$brain.new" -Algorithm SHA256).Hash -ne $hash) { throw 'the file is damaged.' }
+    Move-Item "$brain.new" $brain
+    return $true
+  } catch {
+    # All but the planning works without it.
+    Write-Host "I can't use the planning model of Ollama: $_"
+    if (Test-Path "$brain.new") { Remove-Item "$brain.new" }
+    return $false
+  }
+}
+# With the model, the virtual machine needs more memory and more processors.
+$thinking = '-m', '2560', '-smp', '6', '-drive', "if=virtio,format=raw,readonly=on,file=$brain"
+
 $linux = 'x86_64-unknown-linux-musl'
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() # the version
 $out = 'target\appliance'
@@ -132,19 +158,27 @@ if ($do -eq 'start') {
   # QEMU would let two virtual machines write to one disk, and that destroys it.
   try { [IO.File]::Open("$PWD\disk\mascot.img", 'Open', 'ReadWrite', 'None').Close() }
   catch { throw 'MascotOS is running already, or another program uses disk\mascot.img.' }
-  Run $qemu @(Get-Machine mascot-os) @cable @sound -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
+  $more = @()
+  $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+  if (-not (Get-Brain)) { 'There is no planning model on this computer (lfm3:1.7b in Ollama). It starts without one, and does only clear commands.' }
+  elseif ($free -lt 3) { 'Windows has only {0:n1} GB of free memory. The planning model needs 3 GB, so it starts without it. To use it, close some programs and start again.' -f $free }
+  else { $more = $thinking }
+  Run $qemu @(Get-Machine mascot-os) @cable @sound @more -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
   return
 }
 
+if (-not (Get-Brain)) { throw 'The tests need the planning model: lfm3:1.7b in Ollama on this computer.' }
+$env:MASCOT_MODEL = $brain
+
 # Test 8: the tests of the shared core inside the appliance, and crashes of the window and the service.
-$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell', 'voice' | ForEach-Object { '-p', $_ }
+$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell', 'voice', 'thinker' | ForEach-Object { '-p', $_ }
 $built = Run cargo test --locked --release @core --target $linux --no-run --message-format=json | ForEach-Object { try { $_ | ConvertFrom-Json } catch {} } | Where-Object executable
 $inside = "$out\inside"
 if (Test-Path $inside) { Remove-Item $inside -Recurse -Force }
 New-Item -ItemType Directory $inside | Out-Null
 Copy-Item "target\$linux\release\os-shell" "$inside\mascot"
 $first = ($built | Where-Object { $_.target.name -eq 'tests-inside' }).executable
-$built | Where-Object { $_.profile.test -and $_.target.kind -notcontains 'example' -and $_.target.name -notin 'boot', 'real' } |
+$built | Where-Object { $_.profile.test -and $_.target.kind -notcontains 'example' -and $_.target.name -notin 'boot', 'real', 'known' } |
   ForEach-Object { Copy-Item $_.executable ('{0}\test-{1}-{2}' -f $inside, $_.target.name, $_.target.kind[0]) }
 New-Image tests-inside.img $now $first (Get-ChildItem $inside).FullName
 Run cargo test --locked -p os-shell --test boot --no-run
@@ -157,7 +191,11 @@ New-Image large.update ($now + 86402) "target\$linux\release\os-shell" @("$out\e
 $log = "$out\inside.log"
 # A sound card that nobody can hear, to see who may use it.
 $card = '-audiodev', 'none,id=sound', '-device', 'virtio-sound-pci,audiodev=sound'
-$options = @(Get-Machine tests-inside) + $cable + $card + @('-display', 'none', '-serial', "file:$log")
+# A disk that begins like a planning model and ends too early.
+$bytes = New-Object byte[] 1MB
+[Text.Encoding]::ASCII.GetBytes('GGUF').CopyTo($bytes, 0)
+[IO.File]::WriteAllBytes("$PWD\$out\damaged.gguf", $bytes)
+$options = @(Get-Machine tests-inside) + $cable + $card + @('-drive', "if=virtio,format=raw,readonly=on,file=$PWD\$out\damaged.gguf", '-display', 'none', '-serial', "file:$log")
 $machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru -WindowStyle Hidden
 try {
   # The real image, used like a person does, without a disk or a network, and with them.
@@ -175,12 +213,17 @@ try {
   $env:MASCOT_TALK = "$PWD\$out\talk.wav"
   $env:MASCOT_SPEAKER = "$PWD\$out\speaker.raw"
   # Each virtual machine takes 1 GB, so only a few run at the same time.
-  Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture --test-threads=4
+  Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture --test-threads=4 --skip it_plans
   Run cargo test --locked --release -p voice the_appliance_says '--' --ignored --nocapture
   [void]$machine.WaitForExit(300000)
 } finally {
   if (-not $machine.HasExited) { $machine.Kill() }
 }
+# The planning model needs much memory and many processors, so each of these runs alone.
+$env:MASCOT_THINKING = $thinking -join "`n"
+Run cargo test --locked -p os-shell --test boot it_plans '--' --ignored --nocapture
+Run cargo test --locked --release -p thinker --test known '--' --ignored --test-threads=1
+Run cargo test --locked --release -p agent-core --lib most_free_requests '--' --ignored --nocapture
 # The image in a real window, as "start" shows it.
 $log2 = "$out\window.log"
 if (Test-Path $log2) { Remove-Item $log2 }

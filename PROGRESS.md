@@ -37,8 +37,9 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | Works in the virtual machine | Not done yet |
 |---|---|
 | Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
-| Typed commands, mouse and keyboard | A planning model, so only clear commands work |
-| Test payments, limits and the wallet freeze | A full web browser, and coding workers |
+| Typed commands, mouse and keyboard | A full web browser, and coding workers |
+| Free requests, with a small planning model inside it | |
+| Test payments, limits and the wallet freeze | |
 | Files: write, read, list, delete with a yes | An address on the internet that has updates |
 | Memory notes, rules and the log | A real laptop. Only the virtual machine is tested |
 | It remembers all of this after it turns off, on an encrypted disk | |
@@ -96,7 +97,7 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 
 ## What does not work yet
 
-- **Free talk is simple.** The planning model is small. In my test it got 14 of 15 requests right. It can write something silly, so read the result.
+- **Free talk is simple.** The planning model is small. In my test it got 37 of 40 requests right. It can write something silly, so read the result.
 - **Real sending and posting.** There is no email or blog account. The mascot makes a draft, and you press Send.
 - **Real money.** Test money only, as you asked.
 - **Codex.** It is not installed here, so I tested it only with a stand-in.
@@ -128,6 +129,11 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - **Battery and sleep** passed their tests with a make-believe battery, because a virtual machine has none. It slept, woke with a key, asked for the password, and the notes and the internet were still there.
 
 - **The voice** passed its test: a person asked by talking, the computer said the answer, and our own ears understood it. In a second test with 12 sentences, the ears got 126 of 128 words right. A comparison with the official program shows that our code makes the same sound.
+
+- **The planning model** passed its tests in the real image, without any network card. You can now write freely, for example "put a shopping list with milk and bread into shop.txt and then show me all my files". It asks before it deletes, as always. Without the model, or with a damaged one, the screen says so, and clear commands still work.
+  - **How fast it is:** most requests take 2 to 5 seconds. The first one after the start takes about 15 seconds, because the model must load. Long texts take longer: it writes about 15 words in a second. On battery, Windows can make all of this slower.
+  - **How good it is:** in a test with 40 free requests, it planned 37 well. 20 of them it had never seen before, and of these 19 were right. It is a small model. It knows little and can write something wrong, so its answers say that an AI wrote them. It is weak at finding things on websites.
+  - **What it needs:** about 3 GB of free memory in Windows. With less, the system starts without it and tells you.
 
 - **The wall** passed its test inside the system. A program with the rights of the service tried to open every microphone, speaker, keyboard and the screen, and to look into the window. The kernel refused all of it. The window could open them, so the test is a real one.
 

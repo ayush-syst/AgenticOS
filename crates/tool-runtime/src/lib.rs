@@ -12,5 +12,6 @@ pub mod wiki;
 #[cfg_attr(windows, path = "os_windows.rs")]
 #[cfg_attr(target_os = "linux", path = "os_linux.rs")]
 mod os;
+pub use os::online;
 
 const WRONG_PERMIT: &str = "This permit is for something else.";

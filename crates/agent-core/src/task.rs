@@ -2,11 +2,13 @@
 use crate::agent::{Agent, lock};
 use crate::protocol::{Answer, Question, QuestionKind, Status, Step};
 use policy_engine::{Action, Approval, Permit, Verdict};
+use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+use worker_adapters::Said;
 
 /// Why a task ended early.
 #[derive(Debug, PartialEq)]
@@ -173,9 +175,20 @@ impl Task {
         self.agent.memory(|m| m.iter().filter(|i| i.private).map(|i| i.text.clone()).collect())
     }
 
+    /// Lets the planning model write a text. See `consult`.
+    pub fn think(&self, why: &str, rules: &str, mine: &str, other: &str) -> Res<String> {
+        let said = self.consult(why, rules, mine, other, &[], &[])?;
+        if said.text.is_empty() {
+            return fail("The planning model gave an empty answer.");
+        }
+        let short = if said.cut { "\n\n(The text was too long for the model on this computer. It read only the first part.)" } else { "" };
+        Ok(said.text + short)
+    }
+
     /// Asks the planning model. `mine` is the user's own data and is checked before it leaves.
     /// `other` is text of web pages. Secrets and private notes in it are blanked out before it leaves.
-    pub fn think(&self, why: &str, rules: &str, mine: &str, other: &str, as_json: bool) -> Res<String> {
+    /// With `tools`, the model answers with calls of these. `more` is what came after the question.
+    pub fn consult(&self, why: &str, rules: &str, mine: &str, other: &str, tools: &[Value], more: &[Value]) -> Res<Said> {
         self.alive()?;
         let Some(model) = self.agent.model() else { return fail(format!("{NO_MODEL}.")) };
         let mut other = other.to_string();
@@ -189,7 +202,10 @@ impl Task {
             other = policy_engine::privacy::hide(&other, &self.private_notes());
         }
         self.log("model", &format!("{} was asked. Why: {why}", model.name))?;
-        Ok(model.ask(rules, &format!("{mine}\n\n{other}"), as_json, &self.stop)?)
+        let question = if other.is_empty() { mine.into() } else { format!("{mine}\n\n{other}") };
+        let mut talk = vec![json!({"role": "system", "content": rules}), json!({"role": "user", "content": question})];
+        talk.extend_from_slice(more);
+        Ok(model.ask(&talk, tools, more.is_empty(), &self.stop)?)
     }
 
     /// Runs something slow that cannot be interrupted, without making "stop" wait for it.

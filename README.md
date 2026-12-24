@@ -27,6 +27,7 @@ A small desktop agent you talk to. It plans, does real work, asks before anythin
 | `crates/worker-adapters` | Claude Code, Codex and the planning model |
 | `crates/voice` | Push to talk, the offline speech model, and the speaking voice |
 | `crates/mascot-ui` | The window, and the installer for Windows |
+| `crates/thinker` | Runs the planning model inside the appliance |
 | `crates/os-shell` | The appliance: the first process, the screen, the keyboard and the mouse |
 | `crates/os-boot` | The appliance's loader, started by the computer's firmware |
 | `crates/os-image` | Builds the appliance's disk image, as a normal file |
@@ -46,7 +47,7 @@ scripts\demo.ps1                 # the 7 acceptance tests in the real window, wi
 
 ### The appliance
 
-One script gets the base files (270 MB, checked by checksum), builds the image and starts it in QEMU. It installs nothing in Windows and never touches a real disk. The user's data is on an encrypted disk for the virtual machine, which is the normal file `disk\mascot.img` (it holds up to 1 GB). The first start asks for a new password.
+One script gets the base files (270 MB, checked by checksum), builds the image and starts it in QEMU. It installs nothing in Windows and never touches a real disk. The user's data is on an encrypted disk for the virtual machine, which is the normal file `disk\mascot.img` (it holds up to 1 GB). The first start asks for a new password. The planning model is a copy of `lfm3:1.7b` from [Ollama](https://ollama.com) on the same computer. Without it, or with less than 3 GB of free memory, only clear commands work.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1        # build it and start it in a window

@@ -398,6 +398,10 @@ impl Model {
                 }
             } else if all.contains("haiku") {
                 r#"{"steps":[{"do":"write_file","path":"haiku.txt","content":"old silent pond"}]}"#
+            } else if all.contains("careful assistant") {
+                "Tokyo."
+            } else if all.contains("capital of Japan") {
+                r#"{"steps":[{"do":"answer","question":"capital?"}]}"#
             } else if all.contains("BOTHFILES") {
                 r#"{"steps":[{"do":"summarise_file","path":"a.txt"},{"do":"summarise_file","path":"b.txt"}]}"#
             } else if all.contains("ROGUE") {
@@ -405,7 +409,15 @@ impl Model {
             } else {
                 "MOCK SUMMARY of the sources."
             };
-            let reply = serde_json::json!({"choices": [{"message": {"content": says}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}});
+            // Steps become calls of functions, all at once. After them, it has nothing more to do.
+            let says: serde_json::Value = serde_json::from_str(says).unwrap_or(says.into());
+            let steps = says["steps"].as_array().cloned().unwrap_or(if says.is_object() { vec![says.clone()] } else { vec![] });
+            let call = |s: &serde_json::Value| serde_json::json!({"type": "function", "function": {"name": s["do"], "arguments": s.to_string()}});
+            let message = match body["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" && !all.contains("NEXT_STEP") {
+                true => serde_json::json!({"content": "done"}),
+                false => serde_json::json!({"content": says.as_str(), "tool_calls": steps.iter().map(call).collect::<Vec<_>>()}),
+            };
+            let reply = serde_json::json!({"choices": [{"message": message}]});
             ("application/json", reply.to_string())
         });
         Model { url, calls }
