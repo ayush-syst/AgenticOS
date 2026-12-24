@@ -222,6 +222,23 @@ Acceptance tests:
 
 Edge cases: no speaker or a damaged voice gives no crash, and the answer is on the screen anyway. A word that is in no word list is still said. A long text starts to speak before all of it is ready. Signs that nobody can say are left out.
 
+#### Milestone 10 — A wall between the screen and the service
+
+The service does the work: it reads websites and files, and later it will run other people's helpers. If somebody ever tricks it, it must not be able to listen, to speak, to watch the keyboard, or to see the password. So the kernel keeps the two apart.
+
+Acceptance tests, inside the appliance with its own kernel and the two real programs:
+
+1. The window and the service run as two different users. Neither has another group or a right of root.
+2. The service's user can't open a microphone, a speaker, a keyboard, a mouse or the screen. It can't make itself the owner of one. It can't look into the window's memory, open files or folder. Our own code for listening fails there, too.
+3. The window's user can open them. Without this, test 2 would prove nothing.
+4. The window's user can't open the agent's data, the user's files, or the key for them.
+5. While nobody holds **Talk** and nothing is said, the kernel says that the microphone and the speaker are closed.
+6. The window speaks only the answer to a request that the user made with **Talk**, and only once, whatever the service says.
+7. A crash of one does not end the other, and each starts again. After "Turn off" the service does not start again.
+8. Everything of the milestones before still works, with the real image.
+
+Edge cases: the service can't start, and the board says why. "Delete all data" ends the service, and it starts again with nothing. The service can put a link to a device where the window looks for its address: the window does not follow it.
+
 Later milestones of Phase 1: Wi-Fi, coding workers in a strong box, and the reference laptop. Ayush decided on 24 December 2026 that these wait.
 
 ### Phase 2 — Our Rust OS

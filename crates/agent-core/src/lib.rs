@@ -6,6 +6,7 @@ mod planner;
 pub mod protocol;
 pub mod router;
 pub mod server;
+pub mod session;
 pub mod skills;
 mod task;
 
@@ -42,7 +43,7 @@ pub fn erase(home: &std::path::Path) -> Result<(), String> {
 
 /// True after the user quit, so the window closes too and does not start the service again.
 pub fn ended_on_purpose(home: &std::path::Path) -> bool {
-    storage::Vault::at(home).load::<(u16, String)>("session").is_ok_and(|s| s.is_some_and(|s| s.0 == 0))
+    session::load(home).is_ok_and(|s| s.is_some_and(|s| s.0 == 0))
 }
 
 /// Call before starting the service, so an old session is not taken for the new one.

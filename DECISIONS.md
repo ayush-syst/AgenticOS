@@ -172,7 +172,7 @@ What we compared on 24 December 2026:
 
 What the appliance does not protect yet:
 
-- The window and the service run as the same normal user, not as root. They are not walled off from each other.
+- ~~The window and the service run as the same normal user.~~ Since entry 27 there is a wall between them.
 - The image is not signed. Somebody who can change the image file could make it steal the password.
 
 ## 18. The appliance remembers on an encrypted disk
@@ -185,7 +185,7 @@ What the appliance does not protect yet:
 |---|---|---|
 | Who encrypts? | The kernel, the whole disk (dm-crypt, AES-XTS with 512 bits of key) | The user's own files are safe too, not only the agent's data. File names and sizes cannot be seen |
 | How does the password become a key? | Argon2id, 64 MB and 3 rounds for each guess. It opens a small box with two random keys (XChaCha20-Poly1305) | Guessing is slow and expensive. The keys stay the same when the password changes |
-| Who sees the password? | The password screen runs as the normal user and passes it on. Only the first process opens the disk | The agent never sees the password or the key of the disk. It only gets the key for its own files |
+| Who sees the password? | The password screen runs as the window's user and passes it on. Only the first process opens the disk | The agent never sees the password or the key of the disk. It only gets the key for its own files |
 | Which file system? | ext4, the usual one of Linux | It has a journal, so a power cut does no harm. Each write goes to the disk at once |
 | Who prepares a new disk? | Our own code, about 200 lines (`crates/os-shell/src/ext4.rs`) | The usual tool is a Linux program, and the image holds only ours. Linux' own checking tool tests the result on GitHub |
 
@@ -278,7 +278,7 @@ Now one function, `Place::holds`, compares the version with the place on the rea
 | Which speech model? | The same as in the Windows app: Moonshine v2 Small Streaming (entry 12). Its files are in the image, 142 MB | It is good, free (MIT licence), and already here |
 | What runs it? | Our own Rust code (`crates/voice/src/model.rs` and `own.rs`, about 900 lines). It reads the model files and does their 45 kinds of steps | The maker's library is made for other systems and brings 24 MB of code by others. Ours needs nothing. A test compares both on the same recording |
 | Is it fast enough? | Yes. In the virtual machine with two processor cores, the words come about 2 seconds after letting go | |
-| Who reads the microphone? | The window, straight from the kernel, and only while the user holds **Talk** | No sound server is needed. **Weak point:** the service runs as the same user, so it could open the microphone, too. That ends with the walls between the two |
+| Who reads the microphone? | The window, straight from the kernel, and only while the user holds **Talk** | No sound server is needed. The service can't open it, see entry 27 |
 | Where does the sound come from in the virtual machine? | From the microphone of Windows, through QEMU | Windows opens it only while the appliance listens |
 
 A real laptop needs more: other drivers, and the volume of its microphone. That comes with the reference laptop.
@@ -335,6 +335,36 @@ The failed run was also the only one of 18 on a machine at Amazon. That was chan
 **The repair:** the test of `keep_running` has its own file, `crates/os-shell/tests/restart.rs`, so it has its own process. The `e2fsck` test says "missing" only when Linux says that the file is not there. Every other error is shown as it is.
 
 **The appliance itself** was not hit. There, only `net.rs` waits for a child beside `keep_running`, and it takes the answer from the child's output, not from its end.
+
+## 27. A wall between the screen and the service
+
+**The danger.** The service reads websites and files from other people. A clever text or a fault could trick it one day. Before, it ran as the same user as the window. So it could have opened the microphone, read the keyboard with the password, or taken over the window.
+
+**The wall is the kernel's own rule about users.** It is old, simple and well tested. There are two users now, and the first process starts both programs:
+
+| | The window (user 1001) | The service (user 1000) |
+|---|---|---|
+| Screen, keyboard, mouse | Yes | No |
+| Microphone and speaker | Yes | No |
+| Password screen | Yes | No |
+| The agent's data, the user's files, their key | No | Yes |
+| Memory and open files of the other one | No | No |
+| Rights of root | None | None |
+
+| Question | Decision | Why |
+|---|---|---|
+| Who opens the microphone? | Only the window, only while the user holds **Talk**, and at most for one minute | As before. Now nobody else can |
+| Who decides to speak? | Only the window. It keeps its own list of the requests that came with **Talk** | The service can't make the computer speak by itself. It only writes the text of the answer |
+| How do they talk to each other? | As before, over 127.0.0.1 with a secret word. The service leaves its address and the word in `/run/meeting`, a folder in memory. The window can read there, and nobody else | The window can't read the agent's data any more, where the word was before |
+| Who starts the service? | The first process. Before, it was the window | A normal user can't start a program as another user, and that is good |
+| Does the user's disk change? | No. The service keeps the number that has always owned the data | An older system can still open the disk |
+| Does Windows change? | No. There, both programs belong to the user's account, and Windows asks for the microphone in its own way | |
+
+What it does not protect:
+
+- The service writes the text of an answer, so a tricked service can write a wrong answer. If the user asked with **Talk**, the window says it.
+- A fault in the kernel could break the wall.
+- The service can use the network. It needs that for research.
 
 ## Needs Ayush
 

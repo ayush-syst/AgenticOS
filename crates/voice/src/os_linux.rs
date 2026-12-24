@@ -194,6 +194,18 @@ mod tests {
         assert!(open('p', &[(SPEAKER, 2)], "speaker").is_err_and(|e| e == "I find no speaker."));
     }
 
+    /// Inside the appliance the tests run as the user of the agent's service. There is a sound card,
+    /// and only the window may use it.
+    #[test]
+    fn the_service_of_the_appliance_can_not_listen_or_speak() {
+        if std::env::var("MASCOTD").is_ok_and(|m| m == "/mascot") {
+            let heard = listen(&AtomicBool::new(false), &Mutex::default(), || ());
+            assert_eq!(heard.err().as_deref(), Some("I can't open the microphone: Permission denied (os error 13)"));
+            let speaker = open('p', &[(SPEAKER, 2), (SPEAKER, 1)], "speaker").err();
+            assert_eq!(speaker.as_deref(), Some("I can't open the speaker: Permission denied (os error 13)"));
+        }
+    }
+
     #[test]
     fn without_a_voice_it_says_so() {
         if !fs::exists(VOICE).unwrap() {

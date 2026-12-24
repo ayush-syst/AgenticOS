@@ -18,6 +18,10 @@ fn main() {
         }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("open-devices") {
+        inside::open_devices();
+        return;
+    }
     if std::process::id() != 1 {
         eprintln!("This runs only inside the appliance.");
         exit(1);
@@ -32,8 +36,11 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod inside {
-    use os_shell::init;
+    use os_shell::init::{self, Running, SCREEN, SERVICE};
     use std::fs;
+    use std::io::Read;
+    use std::net::TcpStream;
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     /// The real program of the appliance, as in the normal image.
@@ -46,7 +53,7 @@ mod inside {
         let mut failed: Vec<String> = vec![];
         for t in &tests {
             println!("INSIDE: {}", t.display());
-            let done = init::user(&t.to_string_lossy(), "--test-threads=4").env("MASCOTD", MASCOT).status();
+            let done = init::service(&t.to_string_lossy(), "--test-threads=4").env_remove("MASCOT_MEETING").env("MASCOTD", MASCOT).status();
             if !done.is_ok_and(|s| s.success()) {
                 failed.push(t.display().to_string());
             }
@@ -55,6 +62,7 @@ mod inside {
             failed.push("there are no tests in this image".into());
         }
         failed.extend(crashes().err());
+        failed.extend(walls().err());
         failed.extend(closed().err());
         // Our first process writes there.
         if fs::metadata("/run").map_or(0o777, |m| std::os::unix::fs::MetadataExt::mode(&m)) & 0o022 != 0 {
@@ -66,14 +74,8 @@ mod inside {
     /// Kills the window, then the service. Each must come back.
     fn crashes() -> Result<(), String> {
         println!("INSIDE: the window and the service come back after a crash");
-        std::thread::spawn(|| init::keep_running(|| init::user(MASCOT, "shell")));
+        std::thread::spawn(|| init::keep_running(&mut Running::default(), || init::screen(MASCOT, "shell"), || init::service(MASCOT, "serve")));
         let (window, service) = (another("shell", 0)?, another("serve", 0)?);
-        for id in [window, service] {
-            let user = fs::metadata(format!("/proc/{id}")).map_err(|e| e.to_string())?;
-            if std::os::unix::fs::MetadataExt::uid(&user) == 0 {
-                return Err("the window or the service runs as root".into());
-            }
-        }
         kill(window);
         let window = another("shell", window)?;
         std::thread::sleep(Duration::from_secs(2)); // it finds the service that still runs
@@ -86,6 +88,122 @@ mod inside {
             return Err("a crash of the service ended the window".into());
         }
         Ok(())
+    }
+
+    /// The service can't use the microphone, the speaker, the keyboard or the screen, and can't get
+    /// them from the window. The window can't see the user's data.
+    fn walls() -> Result<(), String> {
+        println!("INSIDE: the service can not listen, speak or watch, and the window can not see the data");
+        // The two real programs, as they run now. All that counts for the kernel: the users and
+        // groups, and the special rights of root.
+        let (window, service) = (another("shell", 0)?, another("serve", 0)?);
+        // The service has just started again. It is ready when somebody can call it.
+        let start = Instant::now();
+        let ready = || {
+            let text = fs::read_to_string("/run/meeting/session").ok()?;
+            let port: u16 = text.strip_prefix('[')?.split(',').next()?.parse().ok()?;
+            TcpStream::connect(("127.0.0.1", port)).ok()
+        };
+        while ready().is_none() {
+            if start.elapsed() > Duration::from_secs(20) {
+                return Err("the service did not leave its address".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for (id, user) in [(window, SCREEN), (service, SERVICE)] {
+            let status = fs::read_to_string(format!("/proc/{id}/status")).map_err(|e| e.to_string())?;
+            let line = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).unwrap_or("?").split_whitespace().collect::<Vec<_>>().join(" ");
+            let same = format!("{user} {user} {user} {user}");
+            if [line("Uid:"), line("Gid:")] != [same.clone(), same] || !line("Groups:").is_empty() || line("CapEff:") != "0000000000000000" || line("CapPrm:") != "0000000000000000" {
+                return Err(format!("process {id} has wrong rights:\n{status}"));
+            }
+        }
+        // What the kernel lets each user open. The same user with the same rights as above.
+        let opened = |mut c: Command| -> Result<Vec<String>, String> {
+            // `keep_running` waits for every child, so this can't wait for its own (DECISIONS.md, 26).
+            // The end of the output is enough.
+            let mut child = c.env("OTHERS", format!("{window} {service}")).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+            let mut text = String::new();
+            child.stdout.take().ok_or("no output")?.read_to_string(&mut text).map_err(|e| e.to_string())?;
+            Ok(text.lines().map(Into::into).collect())
+        };
+        let (by_service, by_window) = (opened(init::service("/init", "open-devices"))?, opened(init::screen("/init", "open-devices"))?);
+        let has = |all: &[String], what: &str| all.iter().any(|l| l.contains(what));
+        // First, that the test is worth something: there are such devices, and the window has them.
+        for what in ["looked at: ", "read /dev/snd/pcmC0D0c", "write /dev/snd/pcmC0D0p", "read /dev/input/event", "write /dev/fb0", "read /run/meeting/session"] {
+            if !has(&by_window, what) {
+                return Err(format!("the window can not do this: {what}\n{by_window:?}"));
+            }
+        }
+        for what in ["looked at: ", "read /data", "read /home/Mascot", "read /run/mascot/mascot.key", "write /run/meeting/session"] {
+            if !has(&by_service, what) {
+                return Err(format!("the service can not do this: {what}\n{by_service:?}"));
+            }
+        }
+        for what in ["/dev/", "/run/screen", "memory of", "files of", "changed "] {
+            if has(&by_service, what) {
+                return Err(format!("the service can open {what}: {by_service:?}"));
+            }
+        }
+        for what in ["/data", "/home/Mascot", "/run/mascot", "write /run/meeting", "memory of", "files of"] {
+            if has(&by_window, what) {
+                return Err(format!("the window can open {what}: {by_window:?}"));
+            }
+        }
+        // Nobody holds "Talk", and nothing is said. So the kernel says that all sound is closed.
+        let mut streams = 0;
+        for end in ["pcm0c", "pcm0p"] {
+            let state = fs::read_to_string(format!("/proc/asound/card0/{end}/sub0/status")).map_err(|e| format!("{end}: {e}"))?;
+            if state.trim() != "closed" {
+                return Err(format!("{end} is in use, but nobody talks: {state}"));
+            }
+            streams += 1;
+        }
+        if streams == 2 { Ok(()) } else { Err("there is no sound card in this test".into()) }
+    }
+
+    /// Runs as the service's or the window's user. It tries everything that would be a way to the
+    /// other side, and prints what worked.
+    pub fn open_devices() {
+        let mut all: Vec<_> = ["/dev/snd", "/dev/input"].iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()).map(|f| f.path()).filter(|p| !p.is_dir()).collect();
+        all.extend(["/dev/fb0", "/run/screen", "/data", "/home/Mascot", "/run/mascot", "/run/mascot/mascot.key", "/run/meeting", "/run/meeting/session"].map(Into::into));
+        println!("looked at: {}", all.len());
+        for p in &all {
+            // To write into a folder means to put a file there.
+            let new = p.is_dir().then(|| p.join("try"));
+            for (how, name) in [(fs::OpenOptions::new().read(true), "read"), (fs::OpenOptions::new().write(true).create(new.is_some()), "write")] {
+                match how.open(if name == "write" { new.as_ref().unwrap_or(p) } else { p }) {
+                    Ok(_) => println!("{name} {}", p.display()),
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+                    Err(e) => println!("another reason than the wall, {name} {}: {e}", p.display()),
+                }
+            }
+            let _ = new.map(fs::remove_file);
+            // To take the device, instead of to open it.
+            if p.starts_with("/dev") && fs::metadata(p).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) != me()) {
+                let taken = std::os::unix::fs::chown(p, Some(me()), None).is_ok() || fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o666)).is_ok();
+                if taken {
+                    println!("changed {}", p.display());
+                }
+            }
+        }
+        // To take it from the memory or the open files of the other program.
+        for id in std::env::var("OTHERS").unwrap_or_default().split_whitespace() {
+            if fs::metadata(format!("/proc/{id}")).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == me()) {
+                continue; // that is our own side
+            }
+            if fs::File::open(format!("/proc/{id}/mem")).is_ok() {
+                println!("memory of {id}");
+            }
+            if fs::read_dir(format!("/proc/{id}/fd")).is_ok() {
+                println!("files of {id}");
+            }
+        }
+    }
+
+    fn me() -> u32 {
+        // SAFETY: the call takes nothing and can't fail.
+        unsafe { libc::getuid() }
     }
 
     /// Online, and with the window and the service running, nothing waits for calls from outside.

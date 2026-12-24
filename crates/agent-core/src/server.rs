@@ -22,7 +22,7 @@ pub fn serve() -> Result<(), String> {
     let token: Arc<str> = raw.iter().map(|b| format!("{b:02x}")).collect::<String>().into();
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    vault.save("session", &(port, &*token))?;
+    crate::session::save(&vault, port, &token)?;
 
     for s in listener.incoming().flatten() {
         let (agent, token, vault) = (agent.clone(), token.clone(), vault.clone());
@@ -46,13 +46,15 @@ fn talk(agent: &Arc<Agent>, token: &str, vault: &storage::Vault, stream: TcpStre
         let ends = matches!(request, Ok(Request::Shutdown | Request::DeleteAllData));
         let reply = request.map_or_else(|e| Reply::Error(format!("I did not understand: {e}")), |q| agent.handle(q));
         if quits {
-            let _ = vault.save("session", &(0, "")); // see `ended_on_purpose`
+            let _ = crate::session::save(vault, 0, ""); // see `ended_on_purpose`
         }
         let mut raw = serde_json::to_vec(&reply).ok()?;
         raw.push(b'\n');
         r.get_mut().write_all(&raw).ok()?;
         if ends {
-            std::process::exit(0); // the system ends the workers and Chrome with us
+            // The system ends the workers and Chrome with us. 0 tells the appliance's first process
+            // that the user turned it off. After "Delete all data" the service starts again.
+            std::process::exit(if quits { 0 } else { 1 });
         }
     }
 }

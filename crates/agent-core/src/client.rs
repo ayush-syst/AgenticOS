@@ -4,7 +4,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
-use storage::Vault;
 
 /// A line to the running service. Only this user can read the token it needs.
 pub struct Client {
@@ -17,7 +16,7 @@ impl Client {
     }
 
     pub fn connect_with(home: &Path, token: Option<&str>) -> Result<Client, String> {
-        let (port, saved): (u16, String) = Vault::at(home).load("session")?.ok_or("The service is not running.")?;
+        let (port, saved) = crate::session::load(home)?.ok_or("The service is not running.")?;
         let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
         // Longer than the service holds back a snapshot.
         stream.set_read_timeout(Some(Duration::from_secs(20))).map_err(|e| e.to_string())?;

@@ -1,11 +1,11 @@
-//! `/init` of the appliance. The kernel starts it. It starts itself again as the window
-//! ("shell"), and the window starts it as the agent's service ("serve"). With a data disk, the
-//! password screen comes first.
+//! `/init` of the appliance. The kernel starts it. It starts itself again as the window ("shell")
+//! and as the agent's service ("serve"), each as its own user. With a data disk, the password
+//! screen comes first.
 
 #[cfg(target_os = "linux")]
 fn main() {
     let result = match std::env::args().nth(1).as_deref() {
-        Some("serve") => agent_core::server::serve(),
+        Some("serve") => agent_core::server::serve().inspect_err(|e| agent_core::session::complain(e)),
         Some("shell") => os_shell::shell::run(),
         Some("choose-password") => os_shell::shell::password(true, false),
         Some("ask-password") => os_shell::shell::password(false, false),
