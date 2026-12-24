@@ -30,9 +30,9 @@ pub fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 fn fake_claude() -> PathBuf {
-    // target/debug/deps/acceptance-xxx.exe -> target/debug/examples/fake-claude.exe
-    let deps = std::env::current_exe().unwrap();
-    deps.parent().unwrap().parent().unwrap().join("examples/fake-claude.exe")
+    let exe = std::env::current_exe().unwrap();
+    let built = exe.ancestors().map(|d| d.join("examples/fake-claude.exe")).find(|p| p.is_file());
+    built.expect("cargo test builds examples/fake-claude.rs")
 }
 
 impl Rig {
@@ -76,6 +76,7 @@ impl Rig {
             ("MASCOT_HOME".to_string(), home.path().display().to_string()),
             ("MASCOT_FOLDER".into(), work.display().to_string()),
             ("MASCOT_HEADLESS".into(), "1".into()),
+            ("MASCOT_NO_LOCAL_MODEL".into(), "1".into()),
             ("FAKE_CLAUDE_LOG".into(), home.path().join("fake-calls.txt").display().to_string()),
         ]);
         let mut rig = Rig { home, work, env, service: None, model: None };
@@ -212,8 +213,8 @@ impl Rig {
     }
 
     pub fn data_files(&self) -> Vec<PathBuf> {
-        let skip = |p: &PathBuf| p.is_file() && !p.ends_with("fake-calls.txt");
-        std::fs::read_dir(self.home.path()).unwrap().flatten().map(|e| e.path()).filter(skip).collect()
+        let ours = |p: &PathBuf| p.is_file() && !p.ends_with("fake-calls.txt") && !p.ends_with("service.lock");
+        std::fs::read_dir(self.home.path()).unwrap().flatten().map(|e| e.path()).filter(ours).collect()
     }
 }
 

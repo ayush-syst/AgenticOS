@@ -47,7 +47,8 @@ impl Worker {
 pub enum Action {
     ReadFile { path: PathBuf },
     ListFolder { path: PathBuf },
-    WriteFile { path: PathBuf },
+    /// `replace` is filled in by the policy: true only after the user agreed to lose the old file.
+    WriteFile { path: PathBuf, replace: bool },
     DeleteFile { path: PathBuf },
     /// An AI worker changes files in `folder`, and the project's own tests then run.
     RunWorker { worker: Worker, folder: PathBuf, job: String },
@@ -160,31 +161,14 @@ impl Policy {
             Action::ListFolder { path } => {
                 self.in_folder(path, "Look inside a folder that is not approved yet?", |path| Action::ListFolder { path })
             }
-            Action::WriteFile { path } => {
-                let verdict =
-                    self.in_folder(path, "Save a file outside your approved folders?", |path| Action::WriteFile { path });
-                match verdict {
-                    Verdict::Allow(Permit(a @ Action::WriteFile { .. })) => {
-                        let Action::WriteFile { path } = &a else { unreachable!() };
-                        if path.exists() {
-                            ask("Replace this file?", format!("{}\nThe old content will be lost.", path.display()), None, a)
-                        } else {
-                            Verdict::Allow(Permit(a))
-                        }
-                    }
-                    Verdict::Ask(mut q) => {
-                        if let Action::WriteFile { path } = &q.action
-                            && path.exists()
-                        {
-                            q.title = "Replace this file?".into();
-                            q.detail += "\nThe old content will be lost.";
-                            (q.always, q.remember) = (None, None);
-                        }
-                        Verdict::Ask(q)
-                    }
-                    other => other,
+            Action::WriteFile { path, .. } => match self.place(&path) {
+                Ok((path, _)) if path.is_dir() => Verdict::Deny(format!("{} is a folder, not a file.", path.display())),
+                Ok((path, _)) if path.exists() => {
+                    let detail = format!("{}\nThe old content will be lost.", path.display());
+                    ask("Replace this file?", detail, None, Action::WriteFile { path, replace: true })
                 }
-            }
+                _ => self.in_folder(path, "Save a file outside your approved folders?", |path| Action::WriteFile { path, replace: false }),
+            },
             Action::DeleteFile { path } => match self.place(&path) {
                 Err(why) => Verdict::Deny(why),
                 Ok((path, _)) if self.folders.iter().any(|f| f.starts_with(&path)) => {
@@ -228,6 +212,10 @@ impl Policy {
             }
             Action::ReadWeb { url, from_user } => match web_place(&url) {
                 Err(why) => Verdict::Deny(why),
+                // An address can carry data out, for example "evil.com/?mail=...".
+                Ok(false) if !from_user && !privacy::find(&url.replace("%40", "@").replace("%20", " "), &[]).is_empty() => {
+                    Verdict::Deny(format!("{url} has private data inside the address, and you did not ask for it."))
+                }
                 Ok(false) => Verdict::Allow(Permit(Action::ReadWeb { url, from_user })),
                 Ok(true) if from_user => ask(
                     "Open a page on this computer or your home network?",
@@ -379,7 +367,7 @@ fn ask(title: &str, detail: String, remember: Option<Remember>, action: Action) 
 }
 
 /// Ok(true) means this computer or the local network.
-fn web_place(url: &str) -> Result<bool, String> {
+pub fn web_place(url: &str) -> Result<bool, String> {
     let rest = ["https://", "http://"]
         .iter()
         .find_map(|s| url.get(..s.len()).filter(|p| p.eq_ignore_ascii_case(s)).map(|_| &url[s.len()..]))
@@ -457,7 +445,7 @@ mod tests {
     #[test]
     fn files() {
         let (_t, root, mut p) = rig();
-        let write = |f: &str| Action::WriteFile { path: root.join(f) };
+        let write = |f: &str| Action::WriteFile { path: root.join(f), replace: false };
         assert!(allowed(p.check(write("work/new.txt"))));
         assert!(allowed(p.check(write("work/sub/new.txt"))));
         assert!(denied(p.check(write("system/x"))));
@@ -465,7 +453,9 @@ mod tests {
         assert!(denied(p.check(write("work/new.txt:hidden"))), "no hidden streams");
 
         std::fs::write(root.join("work/old.txt"), "").unwrap();
-        assert!(asks(p.check(write("work/old.txt"))).always.is_none(), "replacing always asks");
+        let q = asks(p.check(write("work/old.txt")));
+        assert!(q.always.is_none(), "replacing always asks");
+        assert!(matches!(q.approve(Approval::from_user()).action(), Action::WriteFile { replace: true, .. }));
         std::fs::write(root.join("other/old.txt"), "").unwrap();
         assert!(asks(p.check(write("other/old.txt"))).always.is_none());
 
@@ -491,7 +481,7 @@ mod tests {
             .unwrap();
         assert!(made.status.success(), "{made:?}");
         assert!(denied(p.check(Action::ReadFile { path: root.join("work/door/deep") })));
-        assert!(denied(p.check(Action::WriteFile { path: root.join("work/door/new.txt") })));
+        assert!(denied(p.check(Action::WriteFile { path: root.join("work/door/new.txt"), replace: false })));
     }
 
     #[test]
@@ -533,6 +523,7 @@ mod tests {
             asks(web(local, true));
             assert!(denied(web(local, false)), "{local}");
         }
+        assert!(denied(web("https://example.com/?m=a%40b.co", false)), "data hidden in an address");
         for bad in ["file:///C:/x", "javascript:alert(1)", "example.com", "https://good.com@evil.com/", "https://"] {
             assert!(denied(web(bad, true)), "{bad}");
         }

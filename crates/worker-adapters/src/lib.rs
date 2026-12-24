@@ -1,14 +1,7 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Outside helpers: coding workers (Claude Code, Codex) and the planning model.
+//! They return text and files. They cannot call our tools.
+pub mod coding;
+mod model;
+pub mod process;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use model::ModelConfig;
