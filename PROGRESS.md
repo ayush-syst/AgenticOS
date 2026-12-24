@@ -98,6 +98,12 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - Install, update and uninstall work without administrator rights.
 - A code review and a security review are done, and the problems they found are fixed.
 
+**The system that starts by itself (Phase 1):**
+
+- The real image passed a test that uses it like a person: it types, clicks Yes and No, and presses the power button. The same test also passed in a visible window. That is where I found and fixed a fault: with a visible window, QEMU hung at the start.
+- The tests of the shared core also pass inside it. Left out are the ones that need Windows, Chrome or a coding worker.
+- A code review found 3 real problems. They are fixed. The most important one: the program that builds the image now refuses to write to anything but a normal file, so it can never write to a disk. A security review found nothing more.
+
 ## What was wrong with the voice
 
 The fault was in the program, not in the way you speak. The speech engine of Windows cannot cope with Indian English. It also failed on clean sound files of Indian computer voices, and the new ears understand those. The Mascot now has its own ears: a small speech model called Moonshine, inside the installer. If it ever fails to start, the Windows engine takes over and the window tells you.

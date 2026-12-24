@@ -5,6 +5,7 @@ use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButto
 pub const POWER: u16 = 116;
 
 /// Kinds of message.
+const NOTE: u16 = 0;
 const KEY: u16 = 1;
 const MOVED_BY: u16 = 2;
 const MOVED_TO: u16 = 3;
@@ -43,6 +44,8 @@ pub struct Input {
     ctrl: [bool; 2],
     right_alt: bool,
     caps: bool,
+    /// The mouse buttons that are down now.
+    down: Vec<PointerButton>,
     /// What Ctrl+C took.
     pub clipboard: String,
 }
@@ -51,7 +54,7 @@ impl Input {
     /// `screen` is in egui's points.
     pub fn new(screen: Vec2) -> Input {
         let pointer = (screen / 2.0).to_pos2();
-        Input { screen, pointer, seen: false, shift: [false; 2], ctrl: [false; 2], right_alt: false, caps: false, clipboard: String::new() }
+        Input { screen, pointer, seen: false, shift: [false; 2], ctrl: [false; 2], right_alt: false, caps: false, down: vec![], clipboard: String::new() }
     }
 
     pub fn modifiers(&self) -> Modifiers {
@@ -64,6 +67,7 @@ impl Input {
     pub fn take(&mut self, kind: u16, code: u16, value: i32, size: Vec2, out: &mut Vec<Event>) {
         match (kind, code) {
             (KEY, _) => self.key(code, value, out),
+            (NOTE, 3) => self.let_go(out), // the kernel lost messages, because we were too slow
             (MOVED_BY, 0) => self.move_to(self.pointer + vec2(value as f32, 0.0), out),
             (MOVED_BY, 1) => self.move_to(self.pointer + vec2(0.0, value as f32), out),
             (MOVED_BY, 8) => out.push(Event::MouseWheel {
@@ -79,6 +83,22 @@ impl Input {
         }
     }
 
+    /// Forgets every button and key that is down, because we may never hear that it was let go.
+    pub fn let_go(&mut self, out: &mut Vec<Event>) {
+        let modifiers = Modifiers::NONE;
+        if !self.down.is_empty() {
+            // Far away from every button on the screen, so this is never a click on "Yes".
+            let pos = pos2(-10_000.0, -10_000.0);
+            out.push(Event::PointerMoved(pos));
+            out.extend(self.down.drain(..).map(|button| Event::PointerButton { pos, button, pressed: false, modifiers }));
+            out.push(Event::PointerMoved(self.pointer));
+        }
+        if self.modifiers() != modifiers {
+            out.push(Event::ModifiersChanged(modifiers));
+        }
+        (self.shift, self.ctrl, self.right_alt) = ([false; 2], [false; 2], false);
+    }
+
     fn move_to(&mut self, p: Pos2, out: &mut Vec<Event>) {
         self.pointer = p.clamp(Pos2::ZERO, (self.screen - vec2(1.0, 1.0)).to_pos2());
         self.seen = true;
@@ -89,7 +109,6 @@ impl Input {
     fn key(&mut self, code: u16, value: i32, out: &mut Vec<Event>) {
         let pressed = value != 0;
         let before = self.modifiers();
-        let button = |button| Event::PointerButton { pos: self.pointer, button, pressed, modifiers: self.modifiers() };
         match code {
             42 => self.shift[0] = pressed,
             54 => self.shift[1] = pressed,
@@ -97,9 +116,14 @@ impl Input {
             97 => self.ctrl[1] = pressed,
             100 => self.right_alt = pressed,
             58 => self.caps ^= value == 1,
-            0x110 => out.push(button(PointerButton::Primary)),
-            0x111 => out.push(button(PointerButton::Secondary)),
-            0x112 => out.push(button(PointerButton::Middle)),
+            0x110..=0x112 => {
+                let button = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle][code as usize - 0x110];
+                self.down.retain(|b| *b != button);
+                if pressed {
+                    self.down.push(button);
+                }
+                out.push(Event::PointerButton { pos: self.pointer, button, pressed, modifiers: before });
+            }
             _ => {
                 let Some((_, key, small, large)) = KEYS.iter().find(|k| k.0 == code) else { return };
                 let modifiers = self.modifiers();
@@ -148,6 +172,36 @@ mod tests {
         assert_eq!(typed(&[(58, 1), (58, 0), (35, 1), (2, 1), (42, 1), (35, 1)]), "H1h", "Caps Lock changes letters only");
         assert_eq!(typed(&[(100, 1), (5, 1), (100, 0), (5, 1)]), "₹4");
         assert_eq!(typed(&[(29, 1), (30, 1), (29, 0), (28, 1), (999, 1)]), "", "commands and unknown keys write nothing");
+    }
+
+    #[test]
+    fn lost_messages_let_go_of_everything_and_click_on_nothing() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
+        let frame = |events: Vec<Event>| {
+            let (mut clicked, mut down) = (false, false);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                clicked = ui.add_sized([200.0, 100.0], egui::Button::new("Yes")).clicked();
+                down = ui.input(|i| i.pointer.any_down() || i.modifiers.any());
+            });
+            out.textures_delta.clear();
+            (clicked, down)
+        };
+        // The other messages of a click, then either "let go" or "messages were lost".
+        for (last, want) in [((KEY, 0x110, 0), true), ((NOTE, 3, 0), false)] {
+            let (mut i, mut out) = (Input::new(vec2(200.0, 100.0)), vec![]);
+            i.take(MOVED_BY, 0, 1, Vec2::ZERO, &mut out);
+            frame(std::mem::take(&mut out));
+            i.take(KEY, 0x110, 1, Vec2::ZERO, &mut out);
+            assert_eq!(frame(std::mem::take(&mut out)), (false, true));
+            i.take(last.0, last.1, last.2, Vec2::ZERO, &mut out);
+            assert_eq!(frame(std::mem::take(&mut out)), (want, false));
+        }
+        assert_eq!(typed(&[(42, 1), (35, 1)]), "H");
+        let (mut i, mut out) = (Input::new(vec2(200.0, 100.0)), vec![]);
+        i.take(KEY, 29, 1, Vec2::ZERO, &mut out);
+        i.take(NOTE, 3, 0, Vec2::ZERO, &mut out);
+        assert_eq!((i.modifiers(), out.last()), (Modifiers::NONE, Some(&Event::ModifiersChanged(Modifiers::NONE))));
     }
 
     #[test]

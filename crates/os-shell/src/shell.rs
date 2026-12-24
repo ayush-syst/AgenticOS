@@ -75,8 +75,11 @@ pub fn run() -> Result<(), String> {
             if devices.wait(&woken, left.min(SECOND), &mut input, &mut events) {
                 app.quit(&ctx);
             }
-            if waiting.swap(false, Ordering::SeqCst) {
+            if waiting.load(Ordering::SeqCst) {
+                // First the byte, then the flag. The other way round, a call in between adds a
+                // second byte for this read, and the next read waits for ever.
                 let _ = woken.read(&mut [0; 8]);
+                waiting.store(false, Ordering::SeqCst);
                 break;
             }
             if !events.is_empty() || Instant::now() >= due {
@@ -217,14 +220,18 @@ impl Devices {
             }
             const MESSAGE: usize = size_of::<libc::input_event>();
             let mut raw = [0; MESSAGE * 64];
-            let Ok(n) = d.file.read(&mut raw) else { return false }; // it was unplugged
+            let n = d.file.read(&mut raw).unwrap_or(0);
+            if n == 0 {
+                input.let_go(events); // it was unplugged
+                return false;
+            }
             for m in raw[..n].as_chunks::<MESSAGE>().0 {
                 let (kind, code) = (u16::from_ne_bytes([m[16], m[17]]), u16::from_ne_bytes([m[18], m[19]]));
                 let value = i32::from_ne_bytes([m[20], m[21], m[22], m[23]]);
                 power |= (kind, code, value) == (1, POWER, 1);
                 input.take(kind, code, value, d.size, events);
             }
-            n > 0
+            true
         });
         power
     }

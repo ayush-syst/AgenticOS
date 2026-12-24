@@ -21,8 +21,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [out, loader, kernel, drivers, init, more @ ..] = &args[..] else {
         return Err("Use: os-image OUT.img LOADER.efi KERNEL DRIVERS-FOLDER INIT [MORE-FILES ...]".into());
     };
-    if fs::metadata(out).is_ok_and(|m| !m.is_file()) {
-        return Err(format!("{out} is not a normal file.").into()); // never a disk
+    if !may_write(Path::new(out)) {
+        return Err(format!("{out} is not a normal file.").into());
     }
     let mut a = Archive::default();
     a.folder("dev");
@@ -42,6 +42,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(out, &image)?;
     println!("{out}: {} MB", image.len() / 1_000_000);
     Ok(())
+}
+
+/// Never a disk: only a normal file, or a name that does not exist yet. Windows can't describe a
+/// disk like \\.\PhysicalDrive0 and gives an error, so every other error means no.
+fn may_write(out: &Path) -> bool {
+    match fs::metadata(out) {
+        Ok(m) => m.is_file(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The drivers we want and what they need, in the order in which the kernel can take them.
@@ -154,6 +163,17 @@ mod tests {
         };
         assert_eq!(read("EFI/BOOT/BOOTX64.EFI"), b"loader");
         assert!(read("mascot/kernel") == big);
+    }
+
+    #[test]
+    fn it_never_writes_to_a_disk_or_a_device() {
+        // This only asks. Nothing is opened for writing.
+        let devices: &[&str] = if cfg!(windows) { &["\\\\.\\PhysicalDrive0", "\\\\.\\C:", "NUL", "C:\\"] } else { &["/dev/null", "/dev", "/"] };
+        for d in devices {
+            assert!(!may_write(Path::new(d)), "{d}");
+        }
+        assert!(may_write(&env::current_exe().unwrap()));
+        assert!(may_write(&env::temp_dir().join("os-image-no-such-file.img")));
     }
 
     #[test]

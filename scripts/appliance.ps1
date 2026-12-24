@@ -73,14 +73,15 @@ function Build-Image {
 }
 
 # The virtual machine: no network, no sound, and the image is read-only. It uses the processor's
-# help for virtual machines when Windows already offers it, and works without.
+# help for virtual machines when Windows already offers it, and works without. With that help, this
+# QEMU hangs as soon as a window shows its usual screen (VGA), so it gets another one (virtio).
 function Get-Machine($name) {
   $share = Resolve-Path base\qemu\share
   @(
     '-machine', 'q35', '-accel', 'whpx', '-accel', 'tcg', '-smp', '2', '-m', '1024', '-nic', 'none', '-no-reboot',
     '-drive', "if=pflash,format=raw,readonly=on,file=$share\edk2-x86_64-code.fd",
     '-drive', "if=virtio,format=raw,readonly=on,file=$PWD\$out\$name.img",
-    '-device', 'virtio-tablet-pci'
+    '-vga', 'virtio', '-device', 'virtio-tablet-pci'
   )
 }
 $qemu = "$PWD\base\qemu\qemu-system-x86_64.exe"
@@ -121,6 +122,22 @@ try {
 } finally {
   if (-not $machine.HasExited) { $machine.Kill() }
 }
+# The image in a real window, as "start" shows it.
+$log2 = "$out\window.log"
+if (Test-Path $log2) { Remove-Item $log2 }
+$options = @(Get-Machine mascot-os) + @('-name', 'MascotOS', '-serial', "file:$log2")
+$machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru
+try {
+  $end = (Get-Date).AddSeconds(60)
+  do {
+    Start-Sleep 1
+    $shown = (Test-Path $log2) -and (Select-String -Quiet 'the board is on the screen' $log2)
+  } until ($shown -or $machine.HasExited -or (Get-Date) -gt $end)
+} finally {
+  if (-not $machine.HasExited) { $machine.Kill() }
+}
+if (-not $shown) { throw "The image does not start in a window. See $log2." }
+'In a window: the board is on the screen'
 Get-Content $log | Select-String '^INSIDE|^test result|FAILED|panicked'
 if (-not (Select-String -Quiet '^INSIDE: all passed' $log)) { throw "Tests inside the appliance failed. See $log." }
 'All tests of the appliance passed.'
