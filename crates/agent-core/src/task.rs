@@ -227,3 +227,22 @@ fn describe(a: &Action) -> String {
     let details = serde_json::to_string(a).unwrap_or_default();
     format!("{}: {}", a.kind(), details.chars().take(2000).collect::<String>())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skill_cannot_go_past_its_declared_rights() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = storage::Vault::open(&home.path().join("data")).unwrap();
+        let agent = Agent::start(vault, home.path().join("work")).unwrap();
+        let t = Task::new(agent, 1, Arc::new(AtomicBool::new(false)), None, None);
+        // Allowed by the policy without a question, but not declared by the skill.
+        assert!(matches!(t.permit(Action::SystemInfo), Err(Halt::Failed(_))));
+        t.may.set(&["read system info"]);
+        assert!(t.permit(Action::SystemInfo).is_ok());
+        t.stop.store(true, Ordering::SeqCst);
+        assert_eq!(t.permit(Action::SystemInfo).unwrap_err(), Halt::Stopped);
+    }
+}

@@ -51,8 +51,7 @@ struct Live {
 }
 
 impl Agent {
-    pub fn start(vault: Vault) -> Result<Arc<Agent>, String> {
-        let folder = crate::work_folder();
+    pub fn start(vault: Vault, folder: PathBuf) -> Result<Arc<Agent>, String> {
         std::fs::create_dir_all(&folder).map_err(|e| format!("I can't create {}: {e}", folder.display()))?;
         let folder = resolve(&folder)?;
 

@@ -15,7 +15,7 @@ pub fn serve() -> Result<(), String> {
     if lock.try_lock().is_err() {
         return Err("The service is already running.".into());
     }
-    let agent = Agent::start(vault.clone())?;
+    let agent = Agent::start(vault.clone(), crate::work_folder())?;
 
     let mut raw = [0; 32];
     getrandom::fill(&mut raw).map_err(|e| e.to_string())?;
