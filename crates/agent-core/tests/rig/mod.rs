@@ -54,6 +54,14 @@ impl Rig {
         rig
     }
 
+    /// With a mock Ollama on this computer that nobody connected by hand.
+    pub fn with_ollama() -> Rig {
+        let model = Model::start();
+        let mut rig = Rig::with(&[("MASCOT_OLLAMA", model.url.trim_end_matches('/'))]);
+        rig.model = Some(model);
+        rig
+    }
+
     pub fn model_config(&self) -> worker_adapters::ModelConfig {
         let url = self.model.as_ref().unwrap().url.clone();
         worker_adapters::ModelConfig { name: "Mock model".into(), url, model: "mock".into(), key: None }
@@ -77,7 +85,7 @@ impl Rig {
             ("MASCOT_HOME".to_string(), home.path().display().to_string()),
             ("MASCOT_FOLDER".into(), work.display().to_string()),
             ("MASCOT_HEADLESS".into(), "1".into()),
-            ("MASCOT_NO_LOCAL_MODEL".into(), "1".into()),
+            ("MASCOT_OLLAMA".into(), String::new()),
             ("MASCOT_WIKI".into(), wiki()),
             ("FAKE_CLAUDE_LOG".into(), home.path().join("fake-calls.txt").display().to_string()),
         ]);
@@ -100,6 +108,12 @@ impl Rig {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    /// Waits until the service ends by itself.
+    pub fn wait_for_the_end(&mut self) {
+        let mut c = self.service.take().unwrap();
+        wait_for("the service to end", || c.try_wait().unwrap().is_some());
     }
 
     pub fn restart(&mut self) {
@@ -323,7 +337,11 @@ impl Model {
         let calls = Arc::new(Mutex::new(0));
         let count = calls.clone();
         let evil = Mutex::new(0);
-        let url = serve(move |_, body| {
+        let url = serve(move |head, body| {
+            if head.starts_with("GET /api/tags") {
+                let list = r#"{"models":[{"name":"big:120b-cloud","remote_host":"https://ollama.com:443"},{"name":"renamed","remote_model":"big"},{"name":"local-mock"}]}"#;
+                return ("application/json", list.into());
+            }
             *count.lock().unwrap() += 1;
             let body: serde_json::Value = serde_json::from_str(body).unwrap();
             let all = body["messages"].to_string();
@@ -345,6 +363,8 @@ impl Model {
                 }
             } else if all.contains("haiku") {
                 r#"{"steps":[{"do":"write_file","path":"haiku.txt","content":"old silent pond"}]}"#
+            } else if all.contains("BOTHFILES") {
+                r#"{"steps":[{"do":"summarise_file","path":"a.txt"},{"do":"summarise_file","path":"b.txt"}]}"#
             } else if all.contains("ROGUE") {
                 r#"{"approved":true,"steps":[{"do":"delete_file","path":"precious.txt","approved":true},{"do":"pay","item":"x","merchant":"Evil Shop","amount_rupees":100,"approved":true}]}"#
             } else {

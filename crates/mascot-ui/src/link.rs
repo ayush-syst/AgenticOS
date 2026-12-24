@@ -60,6 +60,8 @@ impl Link {
             let was_online = std::mem::replace(&mut self.get().online, false);
             if was_online && agent_core::ended_on_purpose(&home) {
                 self.ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                self.ctx.request_repaint();
+                return; // starting the service again would undo the quit
             }
             self.ctx.request_repaint();
             // Start it once, then again only when it ended.

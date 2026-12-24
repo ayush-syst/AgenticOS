@@ -22,7 +22,10 @@ impl std::fmt::Debug for ModelConfig {
     }
 }
 
-const OLLAMA: &str = "http://127.0.0.1:11434";
+/// Tests put another address here. Empty means "do not look".
+fn ollama() -> String {
+    std::env::var("MASCOT_OLLAMA").unwrap_or_else(|_| "http://127.0.0.1:11434".into())
+}
 
 fn agent(limit: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
@@ -32,7 +35,8 @@ fn agent(limit: Duration) -> ureq::Agent {
 impl ModelConfig {
     /// True when nothing leaves this computer.
     pub fn is_local(&self) -> bool {
-        self.key.is_none()
+        // Ollama passes models with such names on to its own servers.
+        self.key.is_none() && !self.model.ends_with("-cloud") && !self.model.ends_with(":cloud")
     }
 
     pub fn check(&self) -> Result<(), String> {
@@ -50,9 +54,13 @@ impl ModelConfig {
 
     /// A model that Ollama already has on this computer.
     pub fn find_local() -> Option<ModelConfig> {
-        let tags: Value = agent(Duration::from_millis(700)).get(format!("{OLLAMA}/api/tags")).call().ok()?.body_mut().read_json().ok()?;
-        let model = tags["models"][0]["name"].as_str()?.to_string();
-        Some(ModelConfig { name: format!("{model} on this computer"), url: OLLAMA.into(), model, key: None })
+        let url = ollama();
+        let tags: Value = agent(Duration::from_millis(700)).get(format!("{url}/api/tags")).call().ok()?.body_mut().read_json().ok()?;
+        tags["models"].as_array()?.iter().filter(|m| m["remote_host"].is_null() && m["remote_model"].is_null()).find_map(|m| {
+            let model = m["name"].as_str()?.to_string();
+            let found = ModelConfig { name: format!("{model} on this computer"), url: url.clone(), model, key: None };
+            found.is_local().then_some(found)
+        })
     }
 
     /// One question, one answer. `as_json` asks the model for a JSON object.
@@ -117,6 +125,9 @@ mod tests {
         ] {
             assert!(m(url, key).check().is_err(), "{url}");
         }
+        let named = |model: &str| ModelConfig { model: model.into(), ..m("http://127.0.0.1:11434", None) };
+        assert!(named("llama3.2:3b").is_local());
+        assert!(!named("gpt-oss:120b-cloud").is_local() && !named("glm-4.6:cloud").is_local(), "these run on Ollama's servers");
         assert!(!format!("{:?}", m("https://a", Some("hush"))).contains("hush"));
     }
 }

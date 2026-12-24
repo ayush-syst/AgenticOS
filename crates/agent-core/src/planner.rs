@@ -72,7 +72,7 @@ pub fn plan(task: &Task, request: &str) -> Res<Vec<Intent>> {
     insist(task, "Plan the steps for your request", PLAN, &format!("{request}{about}"), "", read_plan)
 }
 
-/// `mine` is the user's goal and what is typed so far. `page` is public text.
+/// `mine` is the user's goal. `page` is what was done so far and what the page shows.
 pub fn next_web_step(task: &Task, mine: &str, page: &str) -> Res<WebStep> {
     let read = |t: &str| serde_json::from_value(json(t)?).map_err(|e| e.to_string());
     insist(task, "Pick the next step on this web page", NEXT, mine, page, read)

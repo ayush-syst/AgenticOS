@@ -41,8 +41,8 @@ pub struct Task {
     pub file: Option<PathBuf>,
     /// What the running skill declared. Anything else is refused.
     pub may: Cell<&'static [&'static str]>,
-    /// Purposes for which the user already let the cloud model see this task.
-    shared: RefCell<Vec<String>>,
+    /// What the user already let the online model see: why, and the exact text.
+    shared: RefCell<Vec<(String, String)>>,
 }
 
 impl Task {
@@ -92,8 +92,7 @@ impl Task {
             let policy = lock(&self.agent.policy);
             match action {
                 Action::ShareData { provider, purpose, text } => {
-                    let private = self.agent.memory(|m| m.iter().filter(|i| i.private).map(|i| i.text.clone()).collect::<Vec<_>>());
-                    policy.check_share(provider, purpose, text, &private)
+                    policy.check_share(provider, purpose, text, &self.private_notes())
                 }
                 a => policy.check(a),
             }
@@ -162,14 +161,24 @@ impl Task {
         }
     }
 
+    fn private_notes(&self) -> Vec<String> {
+        self.agent.memory(|m| m.iter().filter(|i| i.private).map(|i| i.text.clone()).collect())
+    }
+
     /// Asks the planning model. `mine` is the user's own data and is checked before it leaves.
-    /// `other` is public text, such as a web page.
+    /// `other` is text of web pages. Secrets and private notes in it are blanked out before it leaves.
     pub fn think(&self, why: &str, rules: &str, mine: &str, other: &str, as_json: bool) -> Res<String> {
         self.alive()?;
         let Some(model) = self.agent.model() else { return fail(format!("{NO_MODEL}.")) };
-        if !model.is_local() && !self.shared.borrow().iter().any(|w| w == why) {
-            self.permit(Action::ShareData { provider: model.name.clone(), purpose: why.into(), text: mine.into() })?;
-            self.shared.borrow_mut().push(why.into());
+        let mut other = other.to_string();
+        if !model.is_local() {
+            let this = (why.to_string(), mine.to_string());
+            if !self.shared.borrow().contains(&this) {
+                let purpose = if other.is_empty() { why.into() } else { format!("{why}. The text of the web pages goes along.") };
+                self.permit(Action::ShareData { provider: model.name.clone(), purpose, text: mine.into() })?;
+                self.shared.borrow_mut().push(this);
+            }
+            other = policy_engine::privacy::hide(&other, &self.private_notes());
         }
         self.log("model", &format!("{} was asked. Why: {why}", model.name))?;
         Ok(model.ask(rules, &format!("{mine}\n\n{other}"), as_json, &self.stop)?)

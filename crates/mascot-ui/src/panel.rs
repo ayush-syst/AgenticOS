@@ -226,7 +226,7 @@ impl App {
             let ready = !self.input.trim().is_empty();
             if (strong_button(ui, "Send", BLUE, ready) || enter) && ready {
                 let text = std::mem::take(&mut self.input);
-                self.submit(text);
+                self.submit(text, false);
                 self.focus_input = true;
             }
         });
@@ -240,7 +240,7 @@ impl App {
             ui.label("Hello! Try one of these:");
             for example in ["What can you do?", "How much battery and storage do I have?", "Pay for this test item", "Order a pizza for me"] {
                 if ui.button(example).clicked() {
-                    self.submit(example.into());
+                    self.submit(example.into(), false);
                 }
             }
         }
@@ -532,6 +532,9 @@ impl App {
                 self.link.send(Request::ConnectModel { model: None });
             }
         } else {
+            if ui.small_button("Look for a model on this computer").clicked() {
+                self.link.send(Request::FindModel);
+            }
             CollapsingHeader::new("Connect a planning model").show(ui, |ui| {
                 ui.label(soft("If Ollama has a model on this computer, I find it myself. For an online model, fill this in. The key is stored encrypted and never shown again."));
                 let m = &mut self.model;
@@ -558,7 +561,7 @@ impl App {
             "Coding jobs: your words and the files in that folder go to Anthropic (Claude Code) or OpenAI (Codex). I ask each time.",
             "Research: your topic goes to Wikipedia.",
             "Chrome: what you search and open, like in any browser.",
-            "An online planning model, only if you connect one: your request.",
+            "An online planning model, only if you connect one: your request, and the text of the pages and files it works on.",
             "Nothing else. No usage data is collected.",
         ] {
             ui.label(format!("•  {line}"));

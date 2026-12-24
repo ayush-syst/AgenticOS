@@ -29,7 +29,8 @@ pub struct Agent {
     pub chrome: Mutex<Option<Chrome>>,
     log: Mutex<AuditLog>,
     memory: Mutex<Vec<MemoryItem>>,
-    model: Mutex<Option<ModelConfig>>,
+    /// `None`: the user never chose. `Some(None)`: the user wants none.
+    model: Mutex<Option<Option<ModelConfig>>>,
     board: Mutex<Board>,
     changed: Condvar,
     warning: Mutex<Option<String>>,
@@ -123,7 +124,12 @@ impl Agent {
                 if all.iter().any(|l| *l < 0) {
                     return Err("A limit can't be below zero.".into());
                 }
-                lock(&self.policy).limits = limits;
+                {
+                    // The shops have their own list and their own button.
+                    let mut p = lock(&self.policy);
+                    let merchants = std::mem::take(&mut p.limits.merchants);
+                    p.limits = policy_engine::Limits { merchants, ..limits };
+                }
                 self.save_policy("You changed the wallet limits.")?;
             }
             Request::ConnectModel { model } => {
@@ -131,12 +137,16 @@ impl Agent {
                     m.check()?;
                 }
                 let text = model.as_ref().map_or("You disconnected the planning model.".into(), |m| format!("You connected {m:?}."));
-                match &model {
-                    Some(m) => self.vault.save("model", m)?,
-                    None => self.vault.delete("model"),
-                }
-                *lock(&self.model) = model;
+                self.vault.delete("model"); // the backup too, so an old key does not stay
+                self.vault.save("model", &model)?;
+                *lock(&self.model) = Some(model);
                 self.log(0, "settings", &text)?;
+            }
+            Request::FindModel => {
+                self.vault.delete("model");
+                *lock(&self.model) = None;
+                let m = self.model().ok_or("I found no model on this computer. Ollama must be running and must have a model.")?;
+                self.log(0, "settings", &format!("You connected {m:?}."))?;
             }
             Request::Revoke { what } => {
                 let mut p = lock(&self.policy);
@@ -160,8 +170,14 @@ impl Agent {
             Request::Export { folder } => self.export(&folder)?,
             Request::DeleteAllData => {
                 self.stop(None);
-                *lock(&self.chrome) = None;
-                crate::erase(self.vault.dir());
+                // Tasks may still be ending. From here on they can't open Chrome or write anything:
+                // both locks stay closed until this program ends, right after the answer.
+                let mut chrome = lock(&self.chrome);
+                *chrome = None;
+                std::mem::forget(chrome);
+                std::mem::forget(lock(&self.log));
+                self.vault.seal();
+                crate::erase(self.vault.dir())?;
             }
             Request::Shutdown => self.stop(None),
         }
@@ -221,7 +237,10 @@ impl Agent {
             b.tasks.retain(|t| dropped >= extra || !t.view.status.is_over() || { dropped += 1; false });
             id
         };
-        self.log(id, "asked", text)?;
+        if let Err(e) = self.log(id, "asked", text) {
+            self.end(id, Status::Failed, e.clone());
+            return Err(e);
+        }
         self.save_board();
         self.touch();
         let task = Task::new(self.clone(), id, stop, folder, file);
@@ -341,7 +360,7 @@ impl Agent {
             wallet: WalletView { balance, spent_today, frozen, limits: policy.limits },
             home_folder: self.folder.clone(),
             memory: lock(&self.memory).clone(),
-            model: lock(&self.model).as_ref().map(|m| m.name.clone()),
+            model: lock(&self.model).as_ref().and_then(|m| Some(m.as_ref()?.name.clone())),
             workers: self.workers.clone(),
             warning: lock(&self.warning).clone(),
         }
@@ -419,12 +438,11 @@ impl Agent {
 
     /// The connected model, or one that Ollama has on this computer.
     pub fn model(&self) -> Option<ModelConfig> {
-        let saved = lock(&self.model).clone();
-        saved.or_else(|| {
-            let found = std::env::var_os("MASCOT_NO_LOCAL_MODEL").is_none().then(ModelConfig::find_local)??;
-            *lock(&self.model) = Some(found.clone());
-            Some(found)
-        })
+        if let Some(chosen) = &*lock(&self.model) {
+            return chosen.clone();
+        }
+        let found = ModelConfig::find_local()?;
+        lock(&self.model).get_or_insert(Some(found)).clone()
     }
 
     pub fn chrome_folder(&self) -> PathBuf {

@@ -45,10 +45,14 @@ pub fn find(text: &str, notes: &[String]) -> Vec<Found> {
         }
     }
     let low = text.to_lowercase();
-    for n in notes.iter().map(|n| n.trim().to_lowercase()).filter(|n| n.len() > 3) {
-        if let Some(at) = low.find(&n) {
-            add("private note", false, at..at + n.len());
+    for n in notes.iter().map(|n| n.trim()).filter(|n| n.len() > 3) {
+        let same = Regex::new(&format!("(?i){}", regex_lite::escape(n)));
+        let mut spans: Vec<_> = same.iter().flat_map(|re| re.find_iter(text)).map(|m| m.range()).collect();
+        // Letters like Ä match only here, and then the place is not known. All of the text counts.
+        if spans.is_empty() && low.contains(&n.to_lowercase()) {
+            spans.push(0..text.len());
         }
+        spans.into_iter().for_each(|s| add("private note", false, s));
     }
     out
 }
@@ -63,17 +67,22 @@ pub fn list(found: &[Found]) -> String {
 
 /// Blanks out secrets. Used for everything that is stored.
 pub fn hide_secrets(text: &str) -> String {
-    let mut out = text.to_string();
-    let mut spans: Vec<_> = find(text, &[]).into_iter().filter(|f| f.secret).collect();
-    spans.sort_by_key(|f| std::cmp::Reverse(f.span.start));
-    let mut upto = usize::MAX;
-    for f in spans {
-        if f.span.end <= upto {
-            out.replace_range(f.span.clone(), "[hidden]");
-            upto = f.span.start;
+    hide(text, &[])
+}
+
+/// Blanks out secrets and the user's private notes. Used for page text that goes to an online model.
+pub fn hide(text: &str, notes: &[String]) -> String {
+    let mut spans: Vec<_> = find(text, notes).into_iter().filter(|f| f.secret || f.kind == "private note").map(|f| f.span).collect();
+    spans.sort_by_key(|s| s.start);
+    let (mut out, mut upto) = (String::new(), 0);
+    for s in spans {
+        if s.start >= upto {
+            out += &text[upto..s.start];
+            out += "[hidden]";
         }
+        upto = upto.max(s.end);
     }
-    out
+    out + &text[upto..]
 }
 
 /// The checksum every payment card number passes.
@@ -104,5 +113,8 @@ mod tests {
         assert_eq!(hide_secrets("pay with 4111 1111 1111 1111 now"), "pay with [hidden] now");
         assert_eq!(hide_secrets("ça ₹ password: x, ok"), "ça ₹ [hidden] ok");
         assert_eq!(hide_secrets("mail a@b.co"), "mail a@b.co");
+        let notes = ["7 Test Street".to_string(), "Straße 9".into()];
+        assert_eq!(hide("To 7 test street and 7 Test Street. password: x", &notes), "To [hidden] and [hidden]. [hidden]");
+        assert_eq!(hide("İİ STRASSE 9 / İ 7 TEST STREET", &notes), "İİ STRASSE 9 / İ [hidden]");
     }
 }

@@ -5,7 +5,7 @@
 //!
 //! ```compile_fail
 //! // Making a permit by hand does not compile.
-//! let forged = policy_engine::Permit(policy_engine::Action::SystemInfo);
+//! let forged = policy_engine::Permit(policy_engine::Action::SystemInfo, true);
 //! ```
 mod paths;
 pub mod privacy;
@@ -89,11 +89,16 @@ impl Action {
 
 /// Proof that one exact action was allowed. Tools read what to do from here.
 #[derive(Debug)]
-pub struct Permit(Action);
+pub struct Permit(Action, bool);
 
 impl Permit {
     pub fn action(&self) -> &Action {
         &self.0
+    }
+
+    /// True after a question to the user, false when the rules were enough.
+    pub fn was_asked(&self) -> bool {
+        self.1
     }
 }
 
@@ -128,7 +133,7 @@ pub struct Ask {
 
 impl Ask {
     pub fn approve(self, _yes: Approval) -> Permit {
-        Permit(self.action)
+        Permit(self.action, true)
     }
 }
 
@@ -174,6 +179,9 @@ impl Policy {
                 Ok((path, _)) if self.folders.iter().any(|f| f.starts_with(&path)) => {
                     Verdict::Deny(format!("{} is one of your approved folders. I will not delete a whole approved folder.", path.display()))
                 }
+                Ok((path, _)) if self.off_limits.iter().any(|o| o.starts_with(&path)) => {
+                    Verdict::Deny(format!("{} holds things that belong to Windows, to another program or to me. I will not delete it.", path.display()))
+                }
                 Ok((path, _)) => {
                     let what = if path.is_dir() { "Delete this whole folder?" } else { "Delete this file?" };
                     ask(what, format!("{}\nIt goes to the Recycle Bin.", path.display()), None, Action::DeleteFile { path })
@@ -205,7 +213,7 @@ impl Policy {
             Action::OpenApp { app } => {
                 let app = app.trim().to_lowercase();
                 if self.apps.contains(&app) {
-                    return Verdict::Allow(Permit(Action::OpenApp { app }));
+                    return allow(Action::OpenApp { app });
                 }
                 let always = Some(Remember::App(app.clone()));
                 ask(&format!("Open {app}?"), "I have not opened this app before.".into(), always, Action::OpenApp { app })
@@ -216,7 +224,7 @@ impl Policy {
                 Ok(false) if !from_user && !privacy::find(&url.replace("%40", "@").replace("%20", " "), &[]).is_empty() => {
                     Verdict::Deny(format!("{url} has private data inside the address, and you did not ask for it."))
                 }
-                Ok(false) => Verdict::Allow(Permit(Action::ReadWeb { url, from_user })),
+                Ok(false) => allow(Action::ReadWeb { url, from_user }),
                 Ok(true) if from_user => ask(
                     "Open a page on this computer or your home network?",
                     format!("{url}\nThis is not a normal website."),
@@ -231,7 +239,7 @@ impl Policy {
                     return Verdict::Deny(format!("This contains a {}. I never send that to a website.", s.kind));
                 }
                 if found.is_empty() {
-                    return Verdict::Allow(Permit(Action::Search { site, query }));
+                    return allow(Action::Search { site, query });
                 }
                 let detail = format!("I found: {}.\nIt leaves this computer and goes to {site}:\n\n{query}", privacy::list(&found));
                 ask(&format!("Send private data to {site}?"), detail, None, Action::Search { site, query })
@@ -243,7 +251,7 @@ impl Policy {
                 }
                 let a = Action::TypeInPage { site: site.clone(), field: field.clone(), text: text.clone() };
                 if found.is_empty() {
-                    return Verdict::Allow(Permit(a));
+                    return allow(a);
                 }
                 let kinds = privacy::list(&found);
                 ask(&format!("Type your {kinds} into {site}?"), format!("Field: {field}\nText: {text}"), None, a)
@@ -270,7 +278,7 @@ impl Policy {
             Action::Pay(p) => {
                 let known = self.limits.merchants.contains(&p.merchant.to_lowercase());
                 if known && p.amount <= self.limits.ask_above {
-                    return Verdict::Allow(Permit(Action::Pay(p)));
+                    return allow(Action::Pay(p));
                 }
                 let mut detail = format!("Shop: {}\nItem: {}\nWhy: {}\nTEST money only.", p.merchant, p.item, p.why);
                 if !known {
@@ -279,7 +287,7 @@ impl Policy {
                 let always = (!known).then(|| Remember::Merchant(p.merchant.to_lowercase()));
                 ask(&format!("Pay {} to {}?", rupees(p.amount), p.merchant), detail, always, Action::Pay(p))
             }
-            Action::SystemInfo => Verdict::Allow(Permit(Action::SystemInfo)),
+            Action::SystemInfo => allow(Action::SystemInfo),
         }
     }
 
@@ -292,13 +300,12 @@ impl Policy {
         let known = self.providers.contains(&provider);
         let a = Action::ShareData { provider: provider.clone(), purpose: purpose.clone(), text: text.clone() };
         if found.is_empty() && known {
-            return Verdict::Allow(Permit(a));
+            return allow(a);
         }
-        let shown: String = text.chars().take(600).collect();
         if found.is_empty() {
             return ask(
                 &format!("Let {provider} see this?"),
-                format!("Why: {purpose}\nIt leaves this computer and goes to {provider}:\n\n{shown}"),
+                format!("Why: {purpose}\nIt leaves this computer and goes to {provider}:\n\n{text}"),
                 Some(Remember::Provider(provider)),
                 a,
             );
@@ -306,7 +313,7 @@ impl Policy {
         let kinds = privacy::list(&found);
         ask(
             &format!("Send private data to {provider}?"),
-            format!("I found: {kinds}.\nWhy: {purpose}\nIt leaves this computer and goes to {provider}:\n\n{shown}"),
+            format!("I found: {kinds}.\nWhy: {purpose}\nIt leaves this computer and goes to {provider}:\n\n{text}"),
             None,
             a,
         )
@@ -326,7 +333,7 @@ impl Policy {
     fn in_folder(&self, path: PathBuf, title: &str, make: impl Fn(PathBuf) -> Action) -> Verdict {
         match self.place(&path) {
             Err(why) => Verdict::Deny(why),
-            Ok((path, true)) => Verdict::Allow(Permit(make(path))),
+            Ok((path, true)) => allow(make(path)),
             Ok((path, false)) => {
                 let folder = if path.is_dir() { path.clone() } else { path.parent().unwrap_or(&path).to_path_buf() };
                 let always = self.can_approve(&folder).then_some(Remember::Folder(folder));
@@ -354,6 +361,10 @@ impl Policy {
     fn can_approve(&self, folder: &Path) -> bool {
         folder.parent().is_some_and(|p| p.parent().is_some()) && !self.off_limits.iter().any(|o| o.starts_with(folder))
     }
+}
+
+fn allow(action: Action) -> Verdict {
+    Verdict::Allow(Permit(action, false))
 }
 
 fn ask(title: &str, detail: String, remember: Option<Remember>, action: Action) -> Verdict {
@@ -494,6 +505,8 @@ mod tests {
         assert!(denied(p.check(Action::DeleteFile { path: root.join("work") })));
         assert!(denied(p.check(Action::DeleteFile { path: root.clone() })));
         assert!(denied(p.check(Action::DeleteFile { path: root.join("system/deep") })));
+        let p = Policy { folders: Default::default(), ..p };
+        assert!(denied(p.check(Action::DeleteFile { path: root.clone() })), "it holds an off-limits folder");
     }
 
     #[test]
@@ -540,6 +553,8 @@ mod tests {
         assert!(asks(share(&p, "write to a@b.co")).always.is_none(), "private data asks every time");
         assert!(asks(share(&p, "deliver to 7 test street")).detail.contains("private note"));
         assert!(denied(share(&p, "my card is 4111 1111 1111 1111")));
+        let long = "word ".repeat(900) + "call +91 98765 43210";
+        assert!(asks(share(&p, &long)).detail.contains(&long), "the user must see all that is sent");
 
         let search = |q: &str| p.check(Action::Search { site: "Wikipedia".into(), query: q.into() });
         assert!(allowed(search("solar eclipse")));

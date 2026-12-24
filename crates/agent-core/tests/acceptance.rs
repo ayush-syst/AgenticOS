@@ -560,3 +560,121 @@ fn claude_code_gets_no_shell_no_web_and_none_of_our_secrets() {
         assert!(!call.contains(never), "{never} in {call}");
     }
 }
+
+// ---- Found in the code review
+
+#[test]
+fn delete_everything_leaves_nothing_even_while_tasks_run() {
+    let mut rig = Rig::new();
+    let slow = rig.ask_in("Run Claude and make a SLOW project in this folder.", "slow");
+    rig.answer(&rig.question(slow), Answer::Allow);
+    let waits = rig.ask("Pay ₹20 to Test Shop for a pen.");
+    rig.question(waits);
+    // A full browser folder takes a moment to delete. The tasks end in that moment.
+    let chrome = rig.home.path().join("chrome");
+    std::fs::create_dir_all(&chrome).unwrap();
+    for i in 0..3000 {
+        std::fs::write(chrome.join(format!("{i}.txt")), "x").unwrap();
+    }
+    assert!(matches!(rig.call(Request::DeleteAllData), Reply::Ok));
+    rig.wait_for_the_end();
+    let left: Vec<_> = rig.data_files();
+    assert!(left.is_empty() && !chrome.exists(), "{left:?}");
+}
+
+#[test]
+fn saving_limits_does_not_bring_back_a_shop() {
+    let rig = Rig::new();
+    let old = rig.snapshot().wallet.limits; // what the window copied when the user began to edit
+    rig.call(Request::Revoke { what: Allowed::Merchant("test shop".into()) });
+    rig.call(Request::SetLimits { limits: policy_engine::Limits { ask_above: 100_00, ..old } });
+    let now = rig.snapshot().wallet.limits;
+    assert_eq!(now.ask_above, 100_00);
+    assert!(!now.merchants.contains("test shop"));
+}
+
+#[test]
+fn a_disconnected_model_stays_disconnected() {
+    let mut rig = Rig::with_ollama();
+    let haiku = "Could you jot down a haiku for me in a file called haiku.txt?";
+    assert_eq!(rig.finish(rig.ask(haiku)).status, Status::Done);
+    // The first model in the list runs on Ollama's own servers, so it must not count as local.
+    assert!(rig.snapshot().model.unwrap().contains("local-mock"));
+
+    rig.call(Request::ConnectModel { model: None });
+    let calls = rig.model_calls();
+    assert_eq!(rig.finish(rig.ask(haiku)).status, Status::Failed);
+    rig.restart();
+    assert_eq!(rig.finish(rig.ask(haiku)).status, Status::Failed);
+    assert_eq!(rig.model_calls(), calls);
+
+    assert!(matches!(rig.call(Request::FindModel), Reply::Ok));
+    assert!(rig.snapshot().model.is_some());
+}
+
+#[test]
+fn a_task_ends_when_the_log_cannot_be_written() {
+    let rig = Rig::new();
+    let log = rig.home.path().join("audit.log");
+    let _ = std::fs::remove_file(&log);
+    std::fs::create_dir(&log).unwrap(); // now nothing can be added
+    let r = rig.call(Request::Ask { text: "How much battery do I have?".into(), folder: None, file: None });
+    assert!(matches!(r, Reply::Error(_)), "{r:?}");
+    assert!(rig.snapshot().tasks.iter().all(|t| t.status == Status::Failed));
+}
+
+#[test]
+fn two_new_projects_never_share_a_folder() {
+    let rig = Rig::new();
+    let text = "Run Claude and make a small calculator project";
+    let (a, b) = (rig.ask(text), rig.ask(text));
+    let (qa, qb) = (rig.question(a), rig.question(b));
+    rig.answer(&qa, Answer::Allow);
+    rig.answer(&qb, Answer::Allow);
+    let mut ends = [rig.finish(a).status, rig.finish(b).status];
+    ends.sort_by_key(|s| *s == Status::Failed);
+    assert_eq!(ends, [Status::Done, Status::Failed]);
+}
+
+fn connect_cloud(rig: &Rig) {
+    let m = worker_adapters::ModelConfig { name: "Mock Cloud".into(), key: Some("test-key-not-real".into()), ..rig.model_config() };
+    rig.call(Request::ConnectModel { model: Some(m) });
+}
+
+#[test]
+fn a_page_from_the_home_network_is_never_shown_to_a_cloud_model() {
+    let rig = Rig::with_model();
+    connect_cloud(&rig);
+    let site = Site::start();
+    let id = rig.ask(&format!("Open Chrome, go to {} and sign up for the bread club", site.url));
+    let (_, t) = say_yes(&rig, id, |_| {});
+    assert_eq!(t.status, Status::Failed);
+    assert!(t.result.unwrap().contains("home network"));
+    assert_eq!(rig.model_calls(), 0);
+}
+
+#[test]
+fn a_cloud_model_gets_each_file_only_after_its_own_yes() {
+    let rig = Rig::with_model();
+    connect_cloud(&rig);
+    std::fs::write(rig.work.join("a.txt"), "first text").unwrap();
+    std::fs::write(rig.work.join("b.txt"), "second text").unwrap();
+    let id = rig.ask("Kindly sum up BOTHFILES");
+    rig.answer(&rig.question(id), Answer::Allow); // the request itself
+    let q = rig.question(id);
+    assert!(q.detail.contains("first text"), "{q:?}");
+    rig.answer(&q, Answer::Allow);
+    let q = rig.question(id);
+    assert!(q.detail.contains("second text"), "{q:?}");
+    rig.answer(&q, Answer::Deny);
+    assert_eq!(rig.finish(id).status, Status::Stopped);
+    assert_eq!(rig.model_calls(), 2);
+}
+
+#[test]
+fn looking_for_the_service_makes_no_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("nothing here");
+    assert!(agent_core::client::Client::connect(&home).is_err() && !agent_core::ended_on_purpose(&home));
+    assert!(!home.exists());
+}

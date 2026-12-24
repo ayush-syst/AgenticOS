@@ -88,7 +88,11 @@ impl Wallet {
             Ok(()) => Outcome::Paid,
             Err(why) => Outcome::Blocked(why),
         };
-        let by = if outcome.is_paid() { "you" } else { "nobody" };
+        let by = match (outcome.is_paid(), permit.was_asked()) {
+            (true, true) => "you",
+            (true, false) => "your rule, without a question",
+            (false, _) => "nobody",
+        };
         self.write(&mut s, p, outcome, by)
     }
 
@@ -204,6 +208,18 @@ mod tests {
         assert_eq!((w.summary(), warning), ((START - 800_00, 800_00, true), None));
         assert_eq!(w.receipts().len(), 5, "every attempt has a receipt");
         assert!(w.record(&buy(1, 1), Outcome::Paid).is_err());
+    }
+
+    #[test]
+    fn a_receipt_says_who_really_approved() {
+        let t = tempfile::tempdir().unwrap();
+        let (w, _) = Wallet::open(&Vault::open(t.path()).unwrap());
+        let mut p = Policy::default();
+        assert_eq!(w.pay(permit(buy(20_00, 1)), &p.limits).unwrap().approved_by, "you");
+        p.limits.ask_above = 100_00;
+        p.limits.merchants.insert("test shop".into());
+        let Verdict::Allow(quiet) = p.check(Action::Pay(buy(20_00, 2))) else { panic!() };
+        assert_eq!(w.pay(quiet, &p.limits).unwrap().approved_by, "your rule, without a question");
     }
 
     #[test]

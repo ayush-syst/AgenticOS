@@ -28,6 +28,8 @@ pub enum Request {
     SetLimits { limits: Limits },
     /// Which model does the everyday planning. `None` disconnects it.
     ConnectModel { model: Option<ModelConfig> },
+    /// Looks for a model in Ollama on this computer again.
+    FindModel,
     /// Take back something the user allowed earlier.
     Revoke { what: Allowed },
     Remember { item: MemoryItem },

@@ -88,8 +88,13 @@ impl Place {
 
     /// Removes the program. The user's own files always stay, the agent's data only goes if asked.
     fn uninstall(&self, delete_data: bool) -> Result<(), String> {
+        let mut erased = Ok(());
         if delete_data {
-            agent_core::erase(&self.data);
+            erased = agent_core::erase(&self.data);
+            for lock in ["service.lock", "window.lock"] {
+                let _ = fs::remove_file(self.data.join(lock));
+            }
+            let _ = fs::remove_dir(&self.data); // only when empty
         }
         let _ = fs::remove_file(self.link());
         if let Ok(start) = CURRENT_USER.create(START) {
@@ -99,10 +104,10 @@ impl Place {
         let _ = fs::remove_file(self.dir.join("mascot.new"));
         if patiently_for(Duration::from_secs(1), || fs::remove_file(self.exe())).is_ok() {
             let _ = fs::remove_dir(&self.dir); // only when empty
-            return Ok(());
+            return erased;
         }
         // This very program is still running, so a small helper deletes it when we are gone.
-        let line = r#"/d /c "for /l %i in (1,1,30) do @if exist "%MASCOT_EXE%" (del /q "%MASCOT_EXE%" 2>nul & ping -n 2 127.0.0.1 >nul)" & rmdir "%MASCOT_DIR%""#;
+        let line = r#"/d /s /c "(for /l %i in (1,1,30) do @if exist "%MASCOT_EXE%" (del /q "%MASCOT_EXE%" 2>nul & ping -n 2 127.0.0.1 >nul)) & rmdir "%MASCOT_DIR%"""#;
         Command::new("cmd.exe")
             .raw_arg(line)
             .env("MASCOT_EXE", self.exe())
@@ -110,8 +115,8 @@ impl Place {
             .current_dir(std::env::temp_dir())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map(drop)
-            .map_err(|e| format!("I could not remove {}: {e}", self.exe().display()))
+            .map_err(|e| format!("I could not remove {}: {e}", self.exe().display()))?;
+        erased
     }
 }
 
@@ -211,8 +216,23 @@ mod tests {
         assert!(place.data.join("memory.bin").exists(), "data stays unless the user says so");
 
         fs::write(place.data.join("not mine.txt"), "hi").unwrap();
+        fs::write(place.data.join("window.lock"), "").unwrap();
         place.uninstall(true).unwrap();
-        assert!(!place.data.join("memory.bin").exists());
+        assert!(!place.data.join("memory.bin").exists() && !place.data.join("window.lock").exists());
         assert!(place.data.join("not mine.txt").exists());
+    }
+
+    #[test]
+    fn a_program_that_still_runs_is_removed_after_it_ends() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |p: &str| t.path().join(p);
+        let place = Place { dir: at("a (b) & c/Mascot"), menu: at("menu"), data: at("data"), name: "MascotSelfTest2" };
+        fs::create_dir_all(&place.dir).unwrap();
+        fs::copy(Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe"), place.exe()).unwrap();
+        let mut running = Command::new(place.exe()).args(["-n", "4", "127.0.0.1"]).creation_flags(CREATE_NO_WINDOW).stdout(std::process::Stdio::null()).spawn().unwrap();
+        place.uninstall(false).unwrap();
+        assert!(place.exe().exists(), "it still runs");
+        running.wait().unwrap();
+        patiently(|| if place.dir.exists() { Err(std::io::ErrorKind::Other.into()) } else { Ok(()) }).expect("the folder must go");
     }
 }

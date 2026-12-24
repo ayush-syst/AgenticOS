@@ -76,10 +76,15 @@ impl Page {
         rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
     }
 
-    /// For the planning model.
-    pub fn describe(&self) -> String {
+    /// For the planning model. An online one gets `known`, what the user already shared, and then
+    /// field values that are not in there stay hidden.
+    pub fn describe(&self, known: Option<&str>) -> String {
         let quote = |v: &[String]| v.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(", ");
-        let field = |(l, v): &(String, String)| if v.is_empty() { format!("\"{l}\" is empty") } else { format!("\"{l}\" holds \"{v}\"") };
+        let field = |(l, v): &(String, String)| match known {
+            _ if v.is_empty() => format!("\"{l}\" is empty"),
+            Some(k) if !k.contains(v) => format!("\"{l}\" is filled in"),
+            _ => format!("\"{l}\" holds \"{v}\""),
+        };
         format!(
             "Title: {}\nAddress: {}\nFields: {}\nButtons: {}\nLinks: {}\nText: {}",
             self.title,
@@ -344,4 +349,26 @@ impl Chrome {
 /// For the search address.
 fn encode(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_online_model_sees_only_field_values_the_user_already_shared() {
+        let page = Page {
+            title: "T".into(),
+            url: "https://example.com".into(),
+            text: String::new(),
+            fields: vec![("Name".into(), "Asha".into()), ("Address".into(), "7 Test Street".into())],
+            buttons: vec![],
+            links: vec![],
+            robot_check: false,
+        };
+        assert!(page.describe(None).contains("7 Test Street"));
+        let shown = page.describe(Some("Goal: sign up as Asha"));
+        assert!(shown.contains("\"Name\" holds \"Asha\"") && shown.contains("\"Address\" is filled in"), "{shown}");
+        assert!(!shown.contains("7 Test"));
+    }
 }

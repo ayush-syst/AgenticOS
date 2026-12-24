@@ -51,7 +51,7 @@ fn talk(agent: &Arc<Agent>, token: &str, vault: &storage::Vault, stream: TcpStre
         let mut raw = serde_json::to_vec(&reply).ok()?;
         raw.push(b'\n');
         r.get_mut().write_all(&raw).ok()?;
-        if ends && !matches!(reply, Reply::Error(_)) {
+        if ends {
             std::process::exit(0); // Windows ends the workers and Chrome with us
         }
     }

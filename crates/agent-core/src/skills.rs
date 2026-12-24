@@ -193,7 +193,7 @@ pub fn run(t: &Task, i: Intent) -> Res<String> {
             t.permit(Action::SendMessage { to: to.clone(), text: text.clone() })?;
             let file = draft(t, &format!("Message to {to}"), &text)?;
             if to.contains('@') {
-                t.link("Open in your mail app", format!("mailto:{}?body={}", to, percent(&text)));
+                t.link("Open in your mail app", format!("mailto:{}?body={}", percent(&to).replace("%40", "@"), percent(&text)));
             }
             Ok(format!("The message is ready but not sent. I have no email account of my own yet, so please press Send yourself. Copy: {}", file.display()))
         }
@@ -246,7 +246,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 fn percent(text: &str) -> String {
-    text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// A safe name for a file or folder.
@@ -316,7 +316,13 @@ fn make_project(t: &Task, worker: Option<Worker>, job: &str) -> Res<String> {
     // Without a chosen folder, the project gets a new one of its own.
     let folder = if t.folder_given { t.folder.clone() } else { free_name(&t.folder, &project_name(&job), "") };
     let permit = t.permit(Action::RunWorker { worker, folder: folder.clone(), job })?;
-    std::fs::create_dir_all(&folder).map_err(|e| format!("I can't create {}: {e}", folder.display()))?;
+    let made = if t.folder_given {
+        std::fs::create_dir_all(&folder)
+    } else {
+        // Not "all": another task may have taken the name while the question was open.
+        std::fs::create_dir_all(&t.folder).and_then(|_| std::fs::create_dir(&folder))
+    };
+    made.map_err(|e| format!("I can't create {}: {e} Please ask me again.", folder.display()))?;
 
     let before = coding::look(&folder);
     let helper = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -546,9 +552,14 @@ fn work_towards(t: &Task, c: &mut Chrome, goal: &str) -> Res<String> {
     let mut done: Vec<String> = vec![];
     for _ in 0..12 {
         let page = c.page(&t.stop)?;
+        let online = t.agent.model().is_some_and(|m| !m.is_local());
+        if online && policy_engine::web_place(&page.url) == Ok(true) {
+            return fail("This page is on this computer or your home network. I don't show such pages to an online model.");
+        }
         t.step("Decide the next step");
-        let mine = format!("Goal: {goal}\nDone so far: {}", done.join("; "));
-        match planner::next_web_step(t, &mine, &page.describe())? {
+        let so_far = done.join("; ");
+        let known = online.then(|| format!("{goal} {so_far}"));
+        match planner::next_web_step(t, &format!("Goal: {goal}"), &format!("Done so far: {so_far}\n{}", page.describe(known.as_deref())))? {
             WebStep::Finish { answer } => return Ok(format!("{answer}\n(Page: \"{}\", {})", page.title, page.site())),
             WebStep::Blocked { reason } => return fail(format!("I got stuck on \"{}\": {reason}", page.title)),
             step => {

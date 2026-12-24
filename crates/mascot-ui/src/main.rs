@@ -135,7 +135,9 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(new));
     }
 
-    fn submit(&mut self, text: String) {
+    /// The answer to a `spoken` request is spoken too.
+    fn submit(&mut self, text: String, spoken: bool) {
+        self.voice.speak_next = spoken;
         self.voice.quiet.store(true, Ordering::SeqCst);
         self.link.send(Request::Ask { text, folder: self.folder.clone(), file: self.file.clone() });
         self.file = None;
@@ -177,9 +179,8 @@ impl App {
             Ok(text) if text.is_empty() => self.link.say("I did not hear any words. Hold the button while you talk."),
             // A clear command runs at once. Anything else waits in the box, so the user can fix it.
             Ok(text) if route(&text) != Route::Unknown => {
-                self.voice.speak_next = true;
                 self.link.get().last_task = None;
-                self.submit(text);
+                self.submit(text, true);
             }
             Ok(text) => {
                 self.input = text;
