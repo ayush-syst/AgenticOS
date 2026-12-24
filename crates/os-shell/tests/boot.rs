@@ -242,7 +242,7 @@ impl Vm {
 
     /// After a new password: waits for the page with the code, reads it and goes on to the board.
     fn note_the_code(&mut self) -> String {
-        self.says("disk: open");
+        self.says("disk: code");
         let mut place = None;
         self.until("the page with the code", |vm| {
             // The mascot on the left has the same blue.
@@ -551,6 +551,10 @@ fn a_forgotten_password_is_not_the_end() {
     vm.says("the password screen is on");
     vm.write(&code);
     vm.says("disk: choose");
+    std::thread::sleep(Duration::from_millis(500));
+    vm.write("five green cars");
+    vm.write("five green cars");
+    vm.says("disk: code");
     vm.off();
     assert!(std::fs::read(&disk).unwrap()[..512] == before);
 

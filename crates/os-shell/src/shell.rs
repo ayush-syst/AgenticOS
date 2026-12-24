@@ -59,8 +59,6 @@ struct Password {
     first: UnixStream,
     answers: Receiver<String>,
     told: bool,
-    /// The disk is open. Only the recovery code is still on the screen.
-    last: bool,
 }
 
 impl Page for Password {
@@ -74,20 +72,15 @@ impl Page for Password {
                 "wrong" => self.lock.wrong(ui.ctx()),
                 "choose" => self.lock.choose(ui.ctx()),
                 other => match other.strip_prefix("code ") {
-                    Some(code) => {
-                        self.lock.code(code);
-                        self.last = true;
-                    }
+                    Some(code) => self.lock.code(code),
                     None => self.lock.trouble(other),
                 },
             }
         }
-        if let Some(line) = self.lock.frame(ui) {
-            if let Err(e) = self.first.write_all(format!("{line}\n").as_bytes()) {
-                self.lock.trouble(&e.to_string());
-            } else if self.last {
-                self.power(ui.ctx());
-            }
+        if let Some(line) = self.lock.frame(ui)
+            && let Err(e) = self.first.write_all(format!("{line}\n").as_bytes())
+        {
+            self.lock.trouble(&e.to_string());
         }
     }
 
@@ -117,7 +110,7 @@ pub fn password(new: bool) -> Result<(), String> {
                 ctx2.request_repaint();
             }
         });
-        Password { lock: Lock::new(ctx, new), first, answers, told: false, last: false }
+        Password { lock: Lock::new(ctx, new), first, answers, told: false }
     })
 }
 

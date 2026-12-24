@@ -60,7 +60,7 @@ impl Lock {
         self.again(ctx, "");
     }
 
-    /// The disk is open, and this opens it when the password is forgotten.
+    /// From now on this opens the disk when the password is forgotten.
     pub fn code(&mut self, code: &str) {
         (self.step, self.busy) = (Step::Code(code.into()), false);
     }
@@ -108,7 +108,10 @@ impl Lock {
                         ui.add_space(6.0);
                         ui.label(RichText::new("I show it only now. If you lose the password and this code, nobody can open your data again. I can't either.").color(RED));
                         // Only a click. An Enter from before must not skip this page.
-                        done = strong_button(ui, "I wrote it down", BLUE, true);
+                        done = strong_button(ui, "I wrote it down", BLUE, !self.busy);
+                        if self.busy {
+                            ui.label(soft("One moment ..."));
+                        }
                     }
                     Step::Stuck => {}
                 }
@@ -157,11 +160,13 @@ impl Lock {
 
     fn check(&mut self, ctx: &Context) -> Option<String> {
         let new = match self.step {
-            Step::Code(_) => return Some(String::new()),
-            Step::Stuck => return None,
-            _ if self.busy || self.words[0].is_empty() => return None,
-            Step::Choose => true,
-            Step::Open => false,
+            _ if self.busy || self.step == Step::Stuck => return None,
+            Step::Code(_) => {
+                self.busy = true;
+                return Some(String::new());
+            }
+            _ if self.words[0].is_empty() => return None,
+            _ => self.step == Step::Choose,
         };
         if new && self.words[0].chars().count() < SHORTEST {
             self.again(ctx, &format!("Please use at least {SHORTEST} letters."));

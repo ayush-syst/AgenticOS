@@ -66,8 +66,9 @@ fn open(disk: &Disk) -> bool {
 
 /// The screen sends "open" or "change" with a password or a recovery code. The answer is "open",
 /// "wrong", "choose" or what the trouble is. After "choose", and at once on a new disk, the next
-/// line is a new password, and the answer is "code" with the new recovery code. When the disk is
-/// open, the screen sends one more line, to say that the user saw it. `None`: the screen crashed.
+/// line is a new password, and the answer is "code" with the new recovery code. Both count only
+/// after the next line, which says that the user wrote the code down. When the disk is open, the
+/// screen sends one more line, to say that it saw it. `None`: the screen crashed.
 fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
     let (mut ours, theirs) = UnixStream::pair()?;
     // The command keeps its end open, so it must be gone before the reading starts.
@@ -75,6 +76,7 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
     let mut lines = BufReader::new(ours.try_clone()?);
     // Known keys wait for a new password.
     let mut keys = if disk.kind == Kind::New { Some(Keys::new().map_err(io::Error::other)?) } else { None };
+    let mut fresh: Option<(Zeroizing<String>, Zeroizing<String>)> = None;
     let (mut opened, mut seen) = (false, false);
     loop {
         let mut line = Zeroizing::new(String::with_capacity(1024));
@@ -88,10 +90,15 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
         let mut answer = || -> Result<Zeroizing<String>, String> {
             let line = line.trim_end_matches('\n');
             if let Some(keys) = &keys {
-                let code = recovery_code()?;
-                use_disk(&disk.open(keys, Some((line, &code)))?)?;
+                let Some((password, code)) = &fresh else {
+                    let code = recovery_code()?;
+                    let answer = Zeroizing::new(format!("code {}", *code));
+                    fresh = Some((Zeroizing::new(line.into()), code));
+                    return Ok(answer);
+                };
+                use_disk(&disk.open(keys, Some((password, code)))?)?;
                 opened = true;
-                return Ok(format!("code {}", *code).into());
+                return Ok(Zeroizing::new("open".into()));
             }
             let (what, typed) = line.split_once(' ').unwrap_or_default();
             let Some((found, by_code)) = disk.keys(typed)? else { return Ok(Zeroizing::new("wrong".into())) };
@@ -104,7 +111,7 @@ fn ask(disk: &Disk, page: &str) -> io::Result<Option<bool>> {
             Ok(Zeroizing::new("open".into()))
         };
         let answer = answer().unwrap_or_else(|e| e.replace('\n', " ").into());
-        println!("disk: {}", if opened { "open" } else { &answer }); // never the code
+        println!("disk: {}", if answer.starts_with("code ") { "code" } else { &answer }); // never the code itself
         let _ = ours.write_all(format!("{}\n", *answer).as_bytes());
     }
     let good = screen.wait()?.success();
