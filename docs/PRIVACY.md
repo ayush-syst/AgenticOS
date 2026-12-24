@@ -1,6 +1,13 @@
 # What stays and what leaves
 
-**Stays on this computer:** your memory notes, rules, wallet, receipts, log and your voice. The saved files are encrypted for your Windows account.
+**Stays on this computer:** your memory notes, rules, wallet, receipts, log and your voice. The planning model from Ollama also runs here, so free talk with it stays here too. The saved files are encrypted for your Windows account.
+
+**Your voice:**
+
+- The microphone is on only while you hold **Talk**, and at most 60 seconds. Letting go or leaving the window turns it off.
+- A small speech model on this computer turns the sound into text. No sound and no text goes to a speech service. The speech library cannot use the internet. Microsoft's part of it (ONNX Runtime) can write usage events for Windows, without sound or words. The Mascot switches that off.
+- The sound stays in memory for a moment and is then thrown away. It is never saved.
+- The text goes only into the Ask box. After you press Send it is treated like typed text, so the table below counts.
 
 **Leaves this computer only when you ask for it:**
 

@@ -39,6 +39,8 @@ pub struct Task {
     /// The user picked `folder` for this task.
     pub folder_given: bool,
     pub file: Option<PathBuf>,
+    /// The request came from the microphone.
+    pub spoken: bool,
     /// What the running skill declared. Anything else is refused.
     pub may: Cell<&'static [&'static str]>,
     /// What the user already let the online model see: why, and the exact text.
@@ -49,7 +51,7 @@ impl Task {
     pub fn new(agent: Arc<Agent>, id: u64, stop: Arc<AtomicBool>, folder: Option<PathBuf>, file: Option<PathBuf>) -> Task {
         let folder_given = folder.is_some();
         let folder = folder.unwrap_or_else(|| agent.folder.clone());
-        Task { agent, id, stop, folder, folder_given, file, may: Cell::new(&[]), shared: RefCell::default() }
+        Task { agent, id, stop, folder, folder_given, file, spoken: false, may: Cell::new(&[]), shared: RefCell::default() }
     }
 
     fn alive(&self) -> Res<()> {
@@ -93,6 +95,12 @@ impl Task {
             match action {
                 Action::ShareData { provider, purpose, text } => {
                     policy.check_share(provider, purpose, text, &self.private_notes())
+                }
+                // Speech can be misheard, so the "small payments need no question" rule is off.
+                a if self.spoken => {
+                    let mut strict = policy.clone();
+                    strict.limits.ask_above = 0;
+                    strict.check(a)
                 }
                 a => policy.check(a),
             }

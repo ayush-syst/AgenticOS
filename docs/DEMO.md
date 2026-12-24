@@ -4,7 +4,7 @@ This takes about 10 minutes. All money is test money.
 
 1. Open `dist\MascotSetup.exe`. Say Yes to install. The blue mascot appears at the bottom right.
 2. Click the mascot. Its panel opens.
-3. Type each line below, or hold **Talk** and say it.
+3. Type each line below, or hold **Talk**, say it, check the words in the box, and press **Send**.
 
 | Say or type this | What should happen |
 |---|---|

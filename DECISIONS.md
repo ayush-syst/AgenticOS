@@ -58,6 +58,7 @@ One adapter speaks the common "chat completions" format. The same code works wit
 
 - A model on this computer needs no approval, because nothing leaves.
 - A cloud model needs a key. The first use asks. Private data asks every time. Card numbers, passwords and keys are never sent.
+- The model on this laptop is `lfm3:1.7b`, approved by Ayush (1.1 GB, by Liquid AI). Tested alone with 15 everyday requests: 14 right, most in 2 to 4 seconds, some up to 15, and the first after a break about 10 seconds longer. The wrong one ("Build me a small snake game") thought too long and gave no answer. With its "thinking" switched off it answered in under 1 second, but added steps that nobody asked for, so thinking stays on. The prompt got four examples, which made it faster and better.
 - Ollama can also list models that run on Ollama's own servers. Those count as cloud models, and the agent never picks one by itself.
 - A cloud model also sees the text of the web page it works on. Secrets, Ayush's private notes and other values in text boxes are blanked out. Pages of the home network are never shown to it.
 - A web page can carry hidden orders for the model. So an address that the model wrote itself needs a yes when it leads to another website.
@@ -80,6 +81,8 @@ The agent has no email or posting account yet, and creating one needs Ayush. Aft
 
 The agent opens Chrome with a separate profile, so it never touches Ayush's own tabs, logins or history. It never types passwords and never solves CAPTCHAs. It stops and says so.
 
+**Names that mean a website.** "Open Gmail" opens Gmail in the user's normal Chrome, where they are signed in. The agent only opens it and cannot see or press anything there. "Open Claude" opens the Claude app. If it is not installed, the agent says so and asks whether to open claude.ai in Chrome. Apps from the Microsoft Store are now found too. That was why "open claude" failed.
+
 ## 10. Storage is encrypted files
 
 Windows encrypts them for Ayush's Windows account (DPAPI). There is no database, because the data is small. The log is a chain: each line carries the fingerprint of the line before it, so a changed or removed line shows up.
@@ -88,13 +91,40 @@ Windows encrypts them for Ayush's Windows account (DPAPI). There is no database,
 
 It is one small program with no web engine inside, and it can later draw straight to a screen without Windows. The cost is a plainer look and weaker support for complex scripts.
 
-## 12. Voice is offline
+## 12. Voice is offline, with its own small model
 
-Push-to-talk and the speaking voice use the speech engines already in Windows. No sound leaves the computer. The cost is that it hears less well than cloud speech.
+**What was wrong.** Ayush spoke 10-word lines and Windows speech recognition got no word right. The same engine also failed on clean sound files with Indian English voices ("Open Gmail" gave nothing). It does better with American voices. So the engine is the main cause: it was not made for Indian English. The sound path had two smaller faults: the microphone needs about 0.7 seconds to wake up, so early words got lost, and nobody checked how loud the sound was.
+
+**The ears are now Moonshine v2 Small Streaming.** They run on the processor of this computer. They only turn sound into text. The planning model (4) is something else and never gets sound.
+
+| Checked before the download | |
+|---|---|
+| Source | github.com/moonshine-ai/moonshine, version 0.1.6; model files from download.moonshine.ai; Windows library from the official PyPI package |
+| Licence | MIT for the code and this model, MIT for ONNX Runtime. Both texts are in `docs/licenses` and in the installer |
+| Size | 142 MB model + 24 MB library. The installer grew to 167 MB |
+| Memory | About 260 MB while Talk is held, given back right after |
+| Checksums | SHA-256 of every file is written in `scripts/get-ears.ps1`. A file that differs is thrown away |
+| Link to Rust | A plain C library, loaded only while Talk is held. No Python |
+
+Whisper small.en was the second choice (190 MB). It was not needed.
+
+**How it behaves**
+
+- The words appear while you talk. They stay in the Ask box until you press Send. Before, clear commands ran at once. That is gone, because "cancel" and "Priya" can both be misheard.
+- The manager is told that the words were spoken. Then a payment asks even if the user's rules allow small payments without a question.
+- The names Claude, Codex, Chrome, Gmail, Lumora, LaneWarden and "Hey Mascot" are given to the model. A longer list made other words worse. A few sound-alikes are repaired, but only where a command has a name: "open plug" becomes "open Claude", "open cloud storage" stays.
+- Quiet voices are made up to 8 times louder for the model. More did not help.
+- The sound is checked: too short, no sound, only the room, too quiet, too loud, noisy. The user gets one clear tip.
+- If the ears are missing or broken, the Windows engine takes over, and the window says so.
+- The microphone opens only on the press. Opening it earlier would save the 0.7 seconds, but we could not prove that Windows shows it as "off" then. So the box says "One moment...", then "Talk now".
+
+**Measured** with two Indian English computer voices, 15 sentences each, through the real code: 10 of 260 words wrong, and the text was ready at most 0.31 seconds after letting go. `cargo test -p voice sentences_ravi -- --ignored --nocapture` prints the table. A computer voice is easier than a person, so the real test is Ayush's own voice.
+
+**Known limits:** place names and foreign food names ("Pune", "margherita"); English only; the library needs the Microsoft C++ runtime, which nearly every Windows computer has.
 
 ## 13. Our own installer
 
-One file, `MascotSetup.exe`, is the window, the service, the installer and the uninstaller. It installs for one Windows user and needs no admin rights. It is not signed, because signing needs a paid certificate in a legal name. So Windows may show a blue warning the first time.
+One file, `MascotSetup.exe`, is the window, the service, the installer and the uninstaller. The speech model is packed behind the program, so installing needs no internet. A damaged file is refused before anything changes. It installs for one Windows user and needs no admin rights. It is not signed, because signing needs a paid certificate in a legal name. So Windows may show a blue warning the first time.
 
 Removing the Mascot always keeps Ayush's own files. It asks before it deletes the agent's memory, receipts and log.
 
@@ -114,4 +144,4 @@ When Claude Code finishes work in this project, a hook runs `cargo test`. If a t
 
 ## Needs Ayush
 
-- **The planning model.** Nothing is downloaded until Ayush approves one by name.
+- **The real-voice test.** Only Ayush's own voice can show how good the ears are. The lines are in [docs/VOICE-TEST.md](docs/VOICE-TEST.md).

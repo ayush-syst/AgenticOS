@@ -34,6 +34,12 @@ impl Link {
         link
     }
 
+    /// Talks to nobody.
+    #[cfg(test)]
+    pub fn alone(ctx: Context) -> Link {
+        Link { shared: Arc::default(), ctx }
+    }
+
     pub fn get(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }

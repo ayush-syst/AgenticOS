@@ -147,7 +147,7 @@ impl App {
         let busy = snap.map_or(0, |s| s.tasks.iter().filter(|t| !t.status.is_over()).count());
         let says = match mood {
             Mood::Offline => "Waking up...",
-            Mood::Listening if self.voice.ready.load(Ordering::SeqCst) => "Listening. Let go when done.",
+            Mood::Listening if self.live().ready => "Listening. Let go when done.",
             Mood::Listening => "One moment...",
             Mood::Asking => "I need your answer.",
             Mood::Working => "Working on it.",
@@ -206,7 +206,10 @@ impl App {
         });
         ui.horizontal(|ui| {
             let talk = ui.add_sized([58.0, 34.0], Button::new(if self.voice.held.is_some() { "..." } else { "Talk" }).sense(Sense::drag()));
-            let talk = talk.on_hover_text("Hold this button and talk. Your voice stays on this computer.");
+            if self.voice.heard.is_none() && self.input.is_empty() {
+                // Otherwise it would cover the words.
+                talk.clone().on_hover_text("Hold this button and talk. Your voice stays on this computer.");
+            }
             if pressed(&talk) {
                 self.start_listening(ui.ctx());
             }
@@ -214,20 +217,33 @@ impl App {
                 self.stop_listening();
             }
             let width = ui.available_width() - 66.0;
-            let hint = "Ask me to do something";
-            let text = ui.add_sized([width, 34.0], TextEdit::singleline(&mut self.input).hint_text(hint).margin(vec2(10.0, 8.0)));
+            // Long sentences wrap, so the user can check all the words. Enter sends.
+            let area = |text| {
+                let new_line = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
+                TextEdit::multiline(text).desired_rows(1).desired_width(width).return_key(new_line).margin(vec2(10.0, 8.0))
+            };
+            if self.voice.heard.is_some() {
+                let live = self.live().clone();
+                let hint = if live.ready { "Talk now" } else { "One moment..." };
+                let text = ui.add_enabled(false, area(&mut live.words.as_str()).hint_text(hint));
+                let bar = Rect::from_min_size(text.rect.left_bottom() - vec2(0.0, 4.0), vec2(text.rect.width() * live.level, 4.0));
+                ui.painter().rect_filled(bar, 2.0, BLUE);
+                return;
+            }
+            let text = ui.add(area(&mut self.input).hint_text("Ask me to do something"));
+            if self.input.is_empty() {
+                self.voice.said.clear();
+            }
             if !text.has_focus() {
                 ui.painter().rect_stroke(text.rect, 8.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
             }
             if std::mem::take(&mut self.focus_input) {
                 text.request_focus();
             }
-            let enter = text.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let enter = text.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
             let ready = !self.input.trim().is_empty();
             if (strong_button(ui, "Send", BLUE, ready) || enter) && ready {
-                let text = std::mem::take(&mut self.input);
-                self.submit(text, false);
-                self.focus_input = true;
+                self.send_box();
             }
         });
     }

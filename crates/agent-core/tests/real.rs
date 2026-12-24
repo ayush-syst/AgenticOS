@@ -41,3 +41,25 @@ fn real_wikipedia_gives_sources() {
     let summary = std::fs::read_to_string(folder.join("summary.md")).unwrap();
     assert!(summary.contains("Moon") && summary.contains("https://en.wikipedia.org/"), "{summary}");
 }
+
+#[test]
+#[ignore = "needs Ollama with a small model on this computer"]
+fn a_real_local_model_plans_free_talk() {
+    let rig = Rig::with(&[("MASCOT_OLLAMA", "http://127.0.0.1:11434")]);
+    println!("model: {:?}", rig.snapshot().model);
+    std::fs::write(rig.work.join("old.txt"), "old").unwrap();
+    let t = rig.finish(rig.ask("Could you jot down a haiku about rain in a file called haiku.txt?"));
+    println!("{t:#?}");
+    assert_eq!(t.status, Status::Done);
+    assert!(std::fs::read_to_string(rig.work.join("haiku.txt")).unwrap().lines().count() >= 2);
+
+    // The model may plan it, but only the user can allow it.
+    let id = rig.ask("I no longer need old.txt, could you get rid of it for me?");
+    let q = rig.question(id);
+    println!("{q:#?}");
+    assert!(rig.work.join("old.txt").exists());
+    rig.answer(&q, Answer::Deny);
+    rig.finish(id);
+    assert!(rig.work.join("old.txt").exists());
+    assert_eq!(rig.claude_calls(), 0);
+}

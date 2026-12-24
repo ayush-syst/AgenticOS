@@ -23,7 +23,12 @@ Use only these steps, at most 8:
 {"do":"system_info"}
 {"do":"remember","text":"..."}
 {"do":"say","text":"..."} to answer a question or to say that something is not possible
-Write file content in full yourself. Paths are inside the current folder. Never invent facts about the user."#;
+Write file content in full yourself. Paths are inside the current folder. Never invent facts about the user.
+Examples:
+"start the calculator" -> {"steps":[{"do":"open_app","app":"calculator"}]}
+"my dog is called Rex, note that" -> {"steps":[{"do":"remember","text":"My dog is called Rex"}]}
+"what is 6 times 7?" -> {"steps":[{"do":"say","text":"42"}]}
+"put a joke in joke.txt, then list my files" -> {"steps":[{"do":"write_file","path":"joke.txt","content":"..."},{"do":"list_files"}]}"#;
 
 const NEXT: &str = r#"NEXT_STEP. You control a web browser, one step at a time. Answer with JSON only, exactly one of:
 {"do":"go_to","url":"https://..."}

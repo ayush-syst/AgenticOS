@@ -68,6 +68,10 @@ static RULES: LazyLock<Vec<(Regex, Make)>> = LazyLock::new(|| {
         (r"^(freeze|lock|block) (the |my )?(wallet|payments?)$|^kill switch( on)?$", |_| Some(Route::Freeze(true))),
         (r"^(unfreeze|unlock|unblock) (the |my )?(wallet|payments?)$|^kill switch off$", |_| Some(Route::Freeze(false))),
         (r"^(?:run|use|start|launch|let|have|get) (claude|codex)(?: code)?\b[,:]?\s*(?:(?:and|to)\s+)?(.*)$", |c| {
+            // "start claude" with no job means the app. "run claude" means the worker, and it asks for the job.
+            if part(c, 2).is_empty() && ["start", "launch"].iter().any(|w| c[0].to_lowercase().starts_with(w)) {
+                return go(Intent::OpenApp { app: part(c, 1).to_lowercase() });
+            }
             let worker = if part(c, 1).eq_ignore_ascii_case("codex") { Worker::Codex } else { Worker::Claude };
             go(Intent::MakeProject { worker: Some(worker), job: part(c, 2) })
         }),
@@ -241,6 +245,13 @@ mod tests {
             ("search for cheap flights", WebTask { goal: s("search for cheap flights") }),
             ("Hey Mascot, can you please open notepad?", OpenApp { app: s("notepad") }),
             ("open file explorer", OpenApp { app: s("file explorer") }),
+            ("open claude", OpenApp { app: s("claude") }),
+            ("Launch Claude.", OpenApp { app: s("claude") }),
+            ("Open the Claude app", OpenApp { app: s("claude") }),
+            ("open claude in chrome", OpenApp { app: s("claude in chrome") }),
+            ("Open Gmail", OpenApp { app: s("gmail") }),
+            ("open my gmail in Chrome", OpenApp { app: s("gmail in chrome") }),
+            ("start claude and make a clock", MakeProject { worker: Some(Worker::Claude), job: s("make a clock") }),
             ("read this file", ReadFile { path: s("") }),
             ("open notes.txt", ReadFile { path: s("notes.txt") }),
             ("Write a file called a.txt saying buy milk", WriteFile { path: s("a.txt"), content: s("buy milk") }),

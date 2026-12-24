@@ -6,7 +6,6 @@ mod panel;
 mod setup;
 
 use agent_core::protocol::{Request, Snapshot, Status};
-use agent_core::router::{Route, route};
 use eframe::egui::*;
 use link::Link;
 use mascot::Mood;
@@ -14,7 +13,7 @@ use panel::Tab;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 const SMALL: Vec2 = vec2(116.0, 132.0);
@@ -79,13 +78,19 @@ pub struct App {
     limits: Option<policy_engine::Limits>,
     model: worker_adapters::ModelConfig,
     sure: Option<Instant>,
+    /// For tests: the last request.
+    #[cfg(test)]
+    sent: Option<Request>,
 }
 
-/// Push to talk. Answers to spoken requests are spoken too.
+/// Push to talk. The words wait in the Ask box until the user sends them. Answers to spoken
+/// requests are spoken too.
 struct Voice {
     held: Option<Arc<AtomicBool>>,
-    ready: Arc<AtomicBool>,
-    heard: Option<mpsc::Receiver<Result<String, String>>>,
+    live: Arc<Mutex<voice::Live>>,
+    heard: Option<mpsc::Receiver<Result<voice::Heard, String>>>,
+    /// The words that speech put in the Ask box. The user may have changed them since.
+    said: String,
     /// The next new task came from speech.
     speak_next: bool,
     speak: Vec<u64>,
@@ -95,8 +100,12 @@ struct Voice {
 impl App {
     fn new(ctx: &Context) -> App {
         panel::style(ctx);
+        App::with(Link::start(ctx.clone()))
+    }
+
+    fn with(link: Link) -> App {
         App {
-            link: Link::start(ctx.clone()),
+            link,
             open: false,
             placed: false,
             tab: Tab::Tasks,
@@ -108,8 +117,9 @@ impl App {
             seen: HashMap::new(),
             voice: Voice {
                 held: None,
-                ready: Arc::default(),
+                live: Arc::default(),
                 heard: None,
+                said: String::new(),
                 speak_next: false,
                 speak: vec![],
                 quiet: Arc::default(),
@@ -117,6 +127,8 @@ impl App {
             limits: None,
             model: worker_adapters::ModelConfig { name: String::new(), url: String::new(), model: String::new(), key: None },
             sure: None,
+            #[cfg(test)]
+            sent: None,
         }
     }
 
@@ -139,9 +151,29 @@ impl App {
     fn submit(&mut self, text: String, spoken: bool) {
         self.voice.speak_next = spoken;
         self.voice.quiet.store(true, Ordering::SeqCst);
-        self.link.send(Request::Ask { text, folder: self.folder.clone(), file: self.file.clone() });
+        let ask = Request::Ask { text, folder: self.folder.clone(), file: self.file.clone(), spoken };
+        #[cfg(test)]
+        {
+            self.sent = Some(ask);
+        }
+        #[cfg(not(test))]
+        self.link.send(ask);
         self.file = None;
         self.tab = Tab::Tasks;
+    }
+
+    /// Sends what is in the Ask box.
+    pub fn send_box(&mut self) {
+        let spoken = !std::mem::take(&mut self.voice.said).is_empty();
+        let mut shared = self.link.get();
+        shared.toast = None; // "Is this right?" is answered
+        if spoken {
+            shared.last_task = None;
+        }
+        drop(shared);
+        let text = std::mem::take(&mut self.input);
+        self.submit(text.trim().into(), spoken);
+        self.focus_input = true;
     }
 
     pub fn start_listening(&mut self, ctx: &Context) {
@@ -151,13 +183,10 @@ impl App {
         self.voice.quiet.store(true, Ordering::SeqCst);
         let release = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        self.voice.ready.store(false, Ordering::SeqCst);
-        let (stop, ready, ctx) = (release.clone(), self.voice.ready.clone(), ctx.clone());
+        self.voice.live = Arc::default();
+        let (stop, live, ctx) = (release.clone(), self.voice.live.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let heard = voice::listen(&stop, || {
-                ready.store(true, Ordering::SeqCst);
-                ctx.request_repaint();
-            });
+            let heard = voice::listen(&stop, &live, || ctx.request_repaint());
             let _ = tx.send(heard);
             ctx.request_repaint();
         });
@@ -171,22 +200,27 @@ impl App {
         }
     }
 
+    /// What the microphone gave so far.
+    pub fn live(&self) -> MutexGuard<'_, voice::Live> {
+        self.voice.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn hear(&mut self) {
         let Some(result) = self.voice.heard.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         self.voice.heard = None;
         self.stop_listening(); // it can end by itself while the button is still held
         match result {
             Err(e) => self.link.say(e),
-            Ok(text) if text.is_empty() => self.link.say("I did not hear any words. Hold the button while you talk."),
-            // A clear command runs at once. Anything else waits in the box, so the user can fix it.
-            Ok(text) if route(&text) != Route::Unknown => {
-                self.link.get().last_task = None;
-                self.submit(text, true);
-            }
-            Ok(text) => {
-                self.input = text;
-                self.focus_input = true;
-                self.link.say("Is this right? Fix it if needed, then press Send.");
+            Ok(heard) => {
+                if !heard.words.is_empty() {
+                    let old = self.input.trim();
+                    // Nothing runs from speech alone. A new try takes the place of the last one.
+                    self.input = if old.is_empty() || old == self.voice.said { heard.words.clone() } else { format!("{old} {}", heard.words) };
+                    self.voice.said = heard.words;
+                    self.focus_input = true;
+                }
+                let check = "Is this right? Fix it if needed, then press Send.";
+                self.link.say(heard.advice.unwrap_or(check.into()));
             }
         }
     }
@@ -326,4 +360,57 @@ fn blink_in(ctx: &Context) -> u64 {
     let at = ctx.input(|i| i.time) % 4.3;
     let next = if at < 0.13 { 0.14 - at } else { 4.301 - at };
     (next * 1000.0) as u64 + 5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        App::with(Link::alone(Context::default()))
+    }
+
+    fn talk(app: &mut App, words: &str, advice: Option<&str>) {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(voice::Heard { words: words.into(), advice: advice.map(Into::into) })).unwrap();
+        app.voice.heard = Some(rx);
+        app.hear();
+    }
+
+    #[test]
+    fn spoken_words_wait_in_the_box_also_when_they_are_a_clear_command() {
+        for words in ["Stop everything now.", "Open Chrome", "Delete the file called old notes.", "Pay 250 rupees to Test Shop for a pen."] {
+            let mut app = app();
+            talk(&mut app, words, None);
+            assert_eq!(app.input, words);
+            assert!(app.sent.is_none(), "it ran by itself");
+        }
+    }
+
+    #[test]
+    fn the_user_can_talk_again_or_add_words_or_fix_them() {
+        let mut app = app();
+        talk(&mut app, "Open plug hat.", None);
+        talk(&mut app, "Open Claude.", None);
+        assert_eq!(app.input, "Open Claude.", "a new try takes the place of the old words");
+        app.input = "Open Chrome and".into(); // fixed by hand
+        talk(&mut app, "search for tea.", None);
+        assert_eq!(app.input, "Open Chrome and search for tea.", "typed words stay");
+        talk(&mut app, "", Some("too quiet"));
+        assert_eq!(app.input, "Open Chrome and search for tea.");
+        assert_eq!(app.link.get().toast.as_ref().unwrap().0, "too quiet");
+    }
+
+    #[test]
+    fn the_manager_learns_that_the_words_were_spoken() {
+        let spoken = |app: &App| matches!(app.sent, Some(Request::Ask { spoken: true, .. }));
+        let mut app = app();
+        talk(&mut app, "Pay 20 rupees to Test Shop for a ben.", None);
+        app.input = "Pay 20 rupees to Test Shop for a pen.".into();
+        app.send_box();
+        assert!(spoken(&app) && app.input.is_empty() && app.link.get().toast.is_none());
+        app.input = "Open Chrome".into();
+        app.send_box();
+        assert!(!spoken(&app), "typed");
+    }
 }

@@ -207,6 +207,13 @@ pub fn run(t: &Task, i: Intent) -> Res<String> {
         }
         Intent::WebTask { goal } => web_task(t, &goal),
         Intent::OpenApp { app } => {
+            let site = format!("{app} in chrome");
+            let app = if apps::is_site(&site) && !apps::is_installed(&app) {
+                t.step(format!("The {app} app is not installed on this computer"));
+                site
+            } else {
+                app
+            };
             t.step(format!("Open {app}"));
             apps::open(&t.permit(Action::OpenApp { app: app.clone() })?)?;
             Ok(format!("I opened {app}."))

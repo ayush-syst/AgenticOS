@@ -25,6 +25,11 @@ jobs:
             ~/.cargo/registry
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
+      - uses: actions/cache@v4
+        with:
+          path: ears
+          key: ears-${{ hashFiles('scripts/get-ears.ps1') }}
+      - run: powershell -File scripts/get-ears.ps1 # the speech model, checked by checksum
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: powershell -File scripts/build-installer.ps1

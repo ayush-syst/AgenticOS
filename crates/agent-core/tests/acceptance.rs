@@ -632,7 +632,7 @@ fn a_task_ends_when_the_log_cannot_be_written() {
     let log = rig.home.path().join("audit.log");
     let _ = std::fs::remove_file(&log);
     std::fs::create_dir(&log).unwrap(); // now nothing can be added
-    let r = rig.call(Request::Ask { text: "How much battery do I have?".into(), folder: None, file: None });
+    let r = rig.call(Request::Ask { text: "How much battery do I have?".into(), folder: None, file: None, spoken: false });
     assert!(matches!(r, Reply::Error(_)), "{r:?}");
     assert!(rig.snapshot().tasks.iter().all(|t| t.status == Status::Failed));
 }
@@ -691,4 +691,70 @@ fn looking_for_the_service_makes_no_folder() {
     let home = t.path().join("nothing here");
     assert!(agent_core::client::Client::connect(&home).is_err() && !agent_core::ended_on_purpose(&home));
     assert!(!home.exists());
+}
+
+// ---- Apps and websites that people call by name
+
+#[test]
+fn gmail_opens_in_chrome() {
+    let rig = Rig::new();
+    let (questions, t) = say_yes(&rig, rig.ask("open gmail"), |_| {});
+    assert_eq!((t.status, questions.len()), (Status::Done, 1), "{t:#?}");
+    assert_eq!(rig.opened(), ["chrome https://mail.google.com/"]);
+}
+
+#[test]
+fn claude_opens_the_app_when_it_is_installed() {
+    let rig = Rig::new();
+    rig.install_app("Claude", "Claude_test!Claude");
+    let t = say_yes(&rig, rig.ask("open claude"), |_| {}).1;
+    assert_eq!(t.status, Status::Done, "{t:#?}");
+    assert_eq!(rig.opened(), ["app Claude_test!Claude"]);
+    assert_eq!(rig.claude_calls(), 0, "opening the app is not a coding job");
+}
+
+#[test]
+fn without_the_claude_app_it_asks_before_it_opens_claude_in_chrome() {
+    let rig = Rig::new();
+    let id = rig.ask("open claude");
+    let q = rig.question(id);
+    assert!(q.title.contains("in chrome"), "{q:?}");
+    assert!(rig.task(id).steps.iter().any(|s| s.title.contains("not installed")), "{:#?}", rig.task(id));
+    rig.answer(&q, Answer::Deny);
+    assert_ne!(rig.finish(id).status, Status::Done);
+    assert!(rig.opened().is_empty());
+
+    let t = say_yes(&rig, rig.ask("open claude"), |_| {}).1;
+    assert_eq!(t.status, Status::Done, "{t:#?}");
+    assert_eq!(rig.opened(), ["chrome https://claude.ai/"]);
+}
+
+#[test]
+fn an_unknown_app_is_not_guessed() {
+    let rig = Rig::new();
+    rig.install_app("Claude", "Claude_test!Claude");
+    let t = say_yes(&rig, rig.ask("open clawed monkeys"), |_| {}).1;
+    assert_eq!(t.status, Status::Failed);
+    assert!(rig.opened().is_empty());
+}
+
+// ---- Speech can be misheard, so it gets no shortcut
+
+#[test]
+fn a_spoken_payment_always_asks() {
+    let rig = Rig::new();
+    let pay = "Pay 20 rupees to Test Shop for a pen";
+    let id = rig.ask(pay);
+    rig.answer(&rig.question(id), Answer::Allow); // the test shop is known from the start
+    assert_eq!(rig.finish(id).status, Status::Done);
+    let old = rig.snapshot().wallet.limits;
+    rig.call(Request::SetLimits { limits: policy_engine::Limits { ask_above: 100_00, ..old } });
+    assert_eq!(rig.finish(rig.ask(pay)).status, Status::Done, "typed, small and known: the user's own rule says no question");
+
+    let id = rig.ask_spoken(pay);
+    let q = rig.question(id);
+    assert!(q.title.contains("₹20"), "{q:?}");
+    rig.answer(&q, Answer::Deny);
+    rig.finish(id);
+    assert_eq!(rig.payments().iter().filter(|p| p.outcome.is_paid()).count(), 2);
 }

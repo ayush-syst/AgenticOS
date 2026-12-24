@@ -4,6 +4,7 @@ use agent_core::client::Client;
 use agent_core::protocol::Request;
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -44,22 +45,30 @@ impl Place {
         self.dir.join("mascot.exe")
     }
 
+    /// The speech model and its library. `voice` looks for them next to the program.
+    fn ears(&self) -> PathBuf {
+        self.dir.join("ears")
+    }
+
     fn link(&self) -> PathBuf {
         self.menu.join(format!("{}.lnk", self.name))
     }
 
-    fn install(&self, at_login: bool) -> Result<(), String> {
+    /// `from` is the setup program.
+    fn install(&self, from: &Path, at_login: bool) -> Result<(), String> {
         let say = |what: &str| { let what = what.to_string(); move |e: &dyn std::fmt::Display| format!("I could not {what}: {e}") };
-        let from = std::env::current_exe().map_err(|e| e.to_string())?;
-        fs::create_dir_all(&self.dir).map_err(|e| say("make my folder")(&e))?;
-        let new = self.dir.join("mascot.new");
-        fs::copy(&from, &new).map_err(|e| say("copy myself")(&e))?;
-        // An older mascot may need a moment to close.
-        patiently(|| fs::rename(&new, self.exe())).map_err(|e| say("replace the old mascot. Quit it and try again")(&e))?;
+        fs::create_dir_all(self.ears()).map_err(|e| say("make my folder")(&e))?;
+        let new = |file: &Path| file.with_added_extension("new");
+        let files = unpack(from, &new(&self.exe()), &|name| new(&self.ears().join(name))).map_err(|e| say("copy myself")(&e))?;
+        for file in files.iter().map(|name| self.ears().join(name)).chain([self.exe()]) {
+            // An older mascot may need a moment to close.
+            patiently(|| fs::rename(new(&file), &file)).map_err(|e| say("replace the old mascot. Quit it and try again")(&e))?;
+        }
 
         shortcut(&self.link(), &self.exe()).map_err(|e| say("make the Start Menu entry")(&e))?;
         let exe = self.exe().display().to_string();
-        let size = fs::metadata(self.exe()).map_or(0, |m| m.len() / 1024) as u32;
+        let all = voice::FILES.iter().map(|f| self.ears().join(f)).chain([self.exe()]);
+        let size = all.map(|f| fs::metadata(f).map_or(0, |m| m.len() / 1024)).sum::<u64>() as u32;
         let write = || -> windows_registry::Result<()> {
             let key = CURRENT_USER.create(format!("{APPS}\\{}", self.name))?;
             for (name, value) in [
@@ -101,7 +110,12 @@ impl Place {
             let _ = start.remove_value(self.name);
         }
         let _ = CURRENT_USER.remove_tree(format!("{APPS}\\{}", self.name));
-        let _ = fs::remove_file(self.dir.join("mascot.new"));
+        let _ = fs::remove_file(self.exe().with_added_extension("new"));
+        for file in voice::FILES.map(|f| self.ears().join(f)) {
+            let _ = fs::remove_file(&file);
+            let _ = fs::remove_file(file.with_added_extension("new"));
+        }
+        let _ = fs::remove_dir(self.ears()); // only when empty
         if patiently_for(Duration::from_secs(1), || fs::remove_file(self.exe())).is_ok() {
             let _ = fs::remove_dir(&self.dir); // only when empty
             return erased;
@@ -118,6 +132,42 @@ impl Place {
             .map_err(|e| format!("I could not remove {}: {e}", self.exe().display()))?;
         erased
     }
+}
+
+const END_MARK: &[u8; 8] = b"MASCOT01";
+
+/// The setup program is the mascot with the ears behind it. `scripts/build-installer.ps1` puts
+/// them there: for each file 32 bytes with its name, 8 with its length, and its bytes. The last
+/// 16 bytes are the length of all that and a mark. Gives the names of the ears it wrote.
+fn unpack(setup: &Path, exe: &Path, ear: &dyn Fn(&str) -> PathBuf) -> std::io::Result<Vec<&'static str>> {
+    let damaged = || std::io::Error::other("this setup file is damaged. Please download it again");
+    let write = |from: &mut fs::File, n: u64, to: &Path| {
+        let done = std::io::copy(&mut from.take(n), &mut fs::File::create(to)?)?;
+        if done == n { Ok(()) } else { Err(damaged()) }
+    };
+    let mut f = fs::File::open(setup)?;
+    let whole = f.metadata()?.len();
+    let mut end = [0; 16];
+    f.seek(SeekFrom::Start(whole.saturating_sub(16)))?;
+    f.read_exact(&mut end)?;
+    let mut left = match end.split_at(8) {
+        (n, mark) if mark == END_MARK => u64::from_le_bytes(n.try_into().expect("8 bytes")),
+        _ => 0, // a mascot without ears, as `cargo build` makes it
+    };
+    let program = if left == 0 { whole } else { whole.checked_sub(left + 16).ok_or_else(damaged)? };
+    f.rewind()?;
+    write(&mut f, program, exe)?;
+    let mut names = vec![];
+    while left > 0 {
+        let mut head = [0; 40];
+        f.read_exact(&mut head)?;
+        let name = voice::FILES.into_iter().find(|n| head[..32].starts_with(n.as_bytes()) && head[n.len()..32].iter().all(|b| *b == 0)).ok_or_else(damaged)?;
+        let n = u64::from_le_bytes(head[32..].try_into().expect("8 bytes"));
+        left = left.checked_sub(40).and_then(|l| l.checked_sub(n)).ok_or_else(damaged)?;
+        write(&mut f, n, &ear(name))?;
+        names.push(name);
+    }
+    if names.is_empty() || names.len() == voice::FILES.len() { Ok(names) } else { Err(damaged()) }
 }
 
 fn patiently(go: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
@@ -167,7 +217,7 @@ pub fn install(quiet: bool) -> Result<(), String> {
     let at_login = !quiet && ask("Should the Mascot start by itself when you turn on the computer?");
     let place = Place::normal()?;
     stop_running();
-    place.install(at_login)?;
+    place.install(&std::env::current_exe().map_err(|e| e.to_string())?, at_login)?;
     Command::new(place.exe()).current_dir(&place.dir).spawn().map(drop).map_err(|e| format!("The Mascot is installed, but it did not start: {e}"))
 }
 
@@ -199,19 +249,40 @@ mod tests {
         let entry = format!("{APPS}\\{}", place.name);
         let start = || CURRENT_USER.open(START).and_then(|k| k.get_string(place.name));
 
-        place.install(true).unwrap();
+        // A setup program: the mascot, the ears behind it, and the end mark.
+        let mut ears = vec![];
+        for name in voice::FILES {
+            let mut head = name.as_bytes().to_vec();
+            head.resize(32, 0);
+            ears.extend([&head[..], &(name.len() as u64 + 3).to_le_bytes(), b"ear", name.as_bytes()].concat());
+        }
+        let size = (ears.len() as u64).to_le_bytes();
+        let whole = [b"the mascot", &ears[..], &size, END_MARK].concat();
+        let setup = at("MascotSetup.exe");
+        fs::write(&setup, &whole).unwrap();
+
+        place.install(&setup, true).unwrap();
         assert!(place.exe().is_file() && place.link().is_file());
+        assert_eq!(fs::read(place.exe()).unwrap(), b"the mascot", "without the ears behind it");
+        for name in voice::FILES {
+            assert_eq!(fs::read_to_string(place.ears().join(name)).unwrap(), format!("ear{name}"));
+        }
+        // A download that broke changes nothing.
+        let broken = at("broken.exe");
+        fs::write(&broken, [&whole[..40], &size, END_MARK].concat()).unwrap();
+        assert!(place.install(&broken, true).unwrap_err().contains("damaged"));
+        assert_eq!(fs::read(place.exe()).unwrap(), b"the mascot");
         let key = CURRENT_USER.open(&entry).unwrap();
         assert_eq!(key.get_string("UninstallString").unwrap(), format!("\"{}\" uninstall", place.exe().display()));
         assert_eq!(start().unwrap(), format!("\"{}\"", place.exe().display()));
         drop(key);
 
-        place.install(false).unwrap(); // an update, and the user changed their mind about login
+        place.install(&setup, false).unwrap(); // an update, and the user changed their mind about login
         assert!(start().is_err());
 
         fs::write(place.dir.join("my own file.txt"), "hi").unwrap();
         place.uninstall(false).unwrap();
-        assert!(!place.exe().exists() && !place.link().exists() && CURRENT_USER.open(&entry).is_err());
+        assert!(!place.exe().exists() && !place.ears().exists() && !place.link().exists() && CURRENT_USER.open(&entry).is_err());
         assert!(place.dir.join("my own file.txt").exists(), "a file I did not make must stay");
         assert!(place.data.join("memory.bin").exists(), "data stays unless the user says so");
 
@@ -220,6 +291,19 @@ mod tests {
         place.uninstall(true).unwrap();
         assert!(!place.data.join("memory.bin").exists() && !place.data.join("window.lock").exists());
         assert!(place.data.join("not mine.txt").exists());
+    }
+
+    /// `scripts/build-installer.ps1` runs this on the file that it made.
+    #[test]
+    #[ignore = "needs dist/MascotSetup.exe"]
+    fn the_real_setup_file_holds_the_mascot_and_the_ears() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let t = tempfile::tempdir().unwrap();
+        let names = unpack(&root.join("dist/MascotSetup.exe"), &t.path().join("mascot.exe"), &|n| t.path().join(n)).unwrap();
+        assert_eq!(names, voice::FILES);
+        let same = |a: PathBuf, b: &str| assert!(fs::read(a).unwrap() == fs::read(t.path().join(b)).unwrap(), "{b} differs");
+        same(root.join("target/release/mascot.exe"), "mascot.exe");
+        names.iter().for_each(|n| same(root.join("ears").join(n), n));
     }
 
     #[test]

@@ -110,7 +110,7 @@ impl Agent {
 
     fn answer_request(self: &Arc<Agent>, r: Request) -> Result<Reply, String> {
         match r {
-            Request::Ask { text, folder, file } => return self.ask(&text, folder, file),
+            Request::Ask { text, folder, file, spoken } => return self.ask(&text, folder, file, spoken),
             Request::Snapshot { since } => return Ok(Reply::Snapshot(Box::new(self.snapshot(since)))),
             Request::Answer { question, answer } => self.answer(question, answer)?,
             Request::Stop { task } => self.stop(task),
@@ -187,7 +187,7 @@ impl Agent {
 
     // ---- Tasks
 
-    fn ask(self: &Arc<Agent>, text: &str, folder: Option<PathBuf>, file: Option<PathBuf>) -> Result<Reply, String> {
+    fn ask(self: &Arc<Agent>, text: &str, folder: Option<PathBuf>, file: Option<PathBuf>, spoken: bool) -> Result<Reply, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("Tell me what to do.".into());
@@ -243,7 +243,8 @@ impl Agent {
         }
         self.save_board();
         self.touch();
-        let task = Task::new(self.clone(), id, stop, folder, file);
+        let mut task = Task::new(self.clone(), id, stop, folder, file);
+        task.spoken = spoken;
         std::thread::spawn(move || run(task, intent));
         Ok(Reply::Task(id))
     }

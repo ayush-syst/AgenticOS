@@ -17,7 +17,14 @@ pub struct Hello {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     /// The user said or typed something. `folder` and `file` are "this folder" and "this file".
-    Ask { text: String, folder: Option<PathBuf>, file: Option<PathBuf> },
+    Ask {
+        text: String,
+        folder: Option<PathBuf>,
+        file: Option<PathBuf>,
+        /// The words came from the microphone, so a payment never goes out without a question.
+        #[serde(default)]
+        spoken: bool,
+    },
     /// Replies as soon as anything is newer than `since`, or after a few seconds.
     Snapshot { since: u64 },
     Answer { question: u64, answer: Answer },

@@ -87,6 +87,7 @@ impl Rig {
             ("MASCOT_HEADLESS".into(), "1".into()),
             ("MASCOT_OLLAMA".into(), String::new()),
             ("MASCOT_WIKI".into(), wiki()),
+            ("MASCOT_APPS".into(), home.path().join("apps.txt").display().to_string()),
             ("FAKE_CLAUDE_LOG".into(), home.path().join("fake-calls.txt").display().to_string()),
         ]);
         env.extend(extra); // the last one counts
@@ -144,14 +145,14 @@ impl Rig {
     }
 
     fn ask_full(&self, text: &str, folder: Option<PathBuf>, file: Option<PathBuf>) -> u64 {
-        match self.call(Request::Ask { text: text.into(), folder, file }) {
+        match self.call(Request::Ask { text: text.into(), folder, file, spoken: false }) {
             Reply::Task(id) => id,
             other => panic!("{text}: {other:?}"),
         }
     }
 
     pub fn ask_said(&self, text: &str) -> String {
-        match self.call(Request::Ask { text: text.into(), folder: None, file: None }) {
+        match self.call(Request::Ask { text: text.into(), folder: None, file: None, spoken: false }) {
             Reply::Said(s) => s,
             other => panic!("{text}: {other:?}"),
         }
@@ -229,8 +230,25 @@ impl Rig {
         std::fs::read_dir(self.work.join("Drafts")).map_or(0, |d| d.count())
     }
 
+    /// What was opened, in place of really opening it.
+    pub fn opened(&self) -> Vec<String> {
+        std::fs::read_to_string(self.home.path().join("apps.txt.opened")).unwrap_or_default().lines().map(Into::into).collect()
+    }
+
+    pub fn install_app(&self, name: &str, id: &str) {
+        std::fs::write(self.home.path().join("apps.txt"), format!("{name}\t{id}\n")).unwrap();
+    }
+
+    /// The user spoke this, read it in the box and pressed Send.
+    pub fn ask_spoken(&self, text: &str) -> u64 {
+        match self.call(Request::Ask { text: text.into(), folder: None, file: None, spoken: true }) {
+            Reply::Task(id) => id,
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+
     pub fn data_files(&self) -> Vec<PathBuf> {
-        let ours = |p: &PathBuf| p.is_file() && !p.ends_with("fake-calls.txt") && !p.ends_with("service.lock");
+        let ours = |p: &PathBuf| p.is_file() && !p.ends_with("fake-calls.txt") && !p.ends_with("apps.txt") && !p.ends_with("apps.txt.opened") && !p.ends_with("service.lock");
         std::fs::read_dir(self.home.path()).unwrap().flatten().map(|e| e.path()).filter(ours).collect()
     }
 }

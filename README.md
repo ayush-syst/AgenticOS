@@ -22,16 +22,17 @@ A small desktop agent you talk to. It plans, does real work, asks before anythin
 | `crates/storage` | Encrypted files, memory, the log that shows tampering |
 | `crates/tool-runtime` | Files, apps, Chrome, Wikipedia, the pretend shop |
 | `crates/worker-adapters` | Claude Code, Codex and the planning model |
-| `crates/voice` | Push to talk and speech, offline |
+| `crates/voice` | Push to talk, the offline speech model, and the speaking voice |
 | `crates/mascot-ui` | The window and the installer |
 
 ## Build and test
 
-You need Windows 10 or 11 and [Rust](https://rustup.rs). The tests also need Python and Chrome or Edge.
+You need Windows 10 or 11 and [Rust](https://rustup.rs). The tests also need Python and Chrome or Edge. The speech model is not in this repo, so fetch it once (166 MB).
 
 ```powershell
+scripts\get-ears.ps1             # the speech model, with checksums
 cargo test                       # all tests, with stand-ins for Claude Code and the AI model
-cargo test -- --ignored          # the real Claude Code, Wikipedia and the speakers
+cargo test -- --ignored          # the real Claude Code, Wikipedia, Ollama and the microphone
 scripts\build-installer.ps1      # makes dist\MascotSetup.exe
 scripts\test-installer.ps1       # installs it for real, checks it, removes it
 scripts\demo.ps1                 # the 7 acceptance tests in the real window, with pictures
@@ -42,4 +43,5 @@ scripts\demo.ps1                 # the 7 acceptance tests in the real window, wi
 - [PROGRESS.md](PROGRESS.md): what works and what does not, in simple words
 - [SPEC.md](SPEC.md): the full plan
 - [DECISIONS.md](DECISIONS.md): what was decided and why
+- [docs/VOICE-TEST.md](docs/VOICE-TEST.md): how well it hears, and how to test it with your own voice
 - [docs/PRIVACY.md](docs/PRIVACY.md): what stays on your computer and what leaves it
