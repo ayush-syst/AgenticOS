@@ -272,6 +272,37 @@ Grow into Ayush's own Rust operating system.
 - Compatibility layers only where they serve real user tasks; do not chase Windows/macOS app parity first.
 - Security review, reproducible builds, signed updates, recovery image.
 
+How we get there (planned on 24 December 2026). Our own small kernel, `crates/os-core`, grows beside the Linux one. The appliance of Phase 1 keeps working the whole time. It changes to our kernel only when our kernel can do the same. Everything runs in QEMU. The kernel is one trusted program: it shares out memory, time and rights, and passes messages. Drivers, files, network, wallet and agent are normal programs outside it.
+
+| Milestone | What works after it | Where it can be finished |
+|---|---|---|
+| 1. It starts | Our kernel instead of Linux: memory, clock, screen, errors, turning off | Virtual machine |
+| 2. Programs apart | Programs that can't touch each other, named rights, messages | Virtual machine |
+| 3. Drivers outside | Disk, keyboard, mouse and screen as normal programs that can crash and come back | Virtual machine |
+| 4. Our own programs run | The rules, the wallet and the storage, unchanged, on our kernel | Virtual machine |
+| 5. It remembers | An encrypted disk that survives a power cut | Virtual machine |
+| 6. The mascot | The window and the service of Phase 1 on our kernel, with the same tests | Virtual machine |
+| 7. Online | Our own network card driver and internet connection | Virtual machine |
+| 8. Safe to change | Signed updates, a recovery image, the same build twice gives the same bytes | Virtual machine |
+| 9. The rest of Phase 1 | Voice, planning model, several processors, battery and sleep | Virtual machine |
+| 10. Checked | A security review of the whole kernel, and tests with random wrong calls | Virtual machine |
+| 11. Every day | One reference laptop: its drivers, Wi-Fi, weeks of real use | **Only a real spare laptop. It waits** (Ayush, 24 December 2026) |
+
+So Phase 2 can't be complete before there is a spare laptop.
+
+#### Phase 2, milestone 1 — It starts
+
+Acceptance tests, with an image that has no Linux in it:
+
+1. Our loader starts our kernel. The kernel says goodbye to the firmware and shows its own picture on the screen. The serial line gives its version and how much memory it found.
+2. Every free page of the memory can be given out once, and never twice. After all are given back, all can be given out again.
+3. The kernel's own code can't be changed, and its data can't be run. A try ends in an error that we see.
+4. Its clock goes on, and while nothing is to do the processor sleeps.
+5. A fault in the kernel does not hang: the screen and the serial line say what happened, and the computer starts again.
+6. The power button turns it off.
+
+Edge cases: a small and a large memory (128 MB and 3 GB). A changed kernel is not started. No screen: the serial line still works.
+
 ### Phase 3 — Product
 
 - Pilot users, pricing, support, legal/tax/payment setup before real money.

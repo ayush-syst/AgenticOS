@@ -55,6 +55,18 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | It speaks: when you ask with **Talk**, it says the answer. Press **Talk** again, and it is quiet | |
 | Updates from a disk, only if we signed them. The old version comes back if the new one fails | |
 
+## Phase 2: our own operating system
+
+**It has started.** We now have a small kernel of our own, and it runs without Linux. The plan has 11 steps, and they are in [SPEC.md](SPEC.md).
+
+| Step | State |
+|---|---|
+| 1. It starts, shows itself, keeps the time, and turns off with the power button | Done, in a virtual machine |
+| 2 to 10. Programs, disk, screen, the Mascot, internet, updates, voice, security check | Not done |
+| 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
+
+You can't use it for anything yet: it shows the Mascot and a clock. MascotOS as you know it still runs on Linux, and it stays like that until our own kernel can do the same.
+
 ## Who is in charge
 
 **Our own Rust program is the manager.** It decides what happens. It plans, checks the rules, asks you, guards the wallet, keeps the memory and writes the log.

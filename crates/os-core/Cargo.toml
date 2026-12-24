@@ -1,0 +1,19 @@
+[package]
+name = "os-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# A kernel that breaks itself on purpose, for the tests.
+tries = []
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = "0.42"
+uefi-raw = "0.18"
+
+[dependencies]
+font8x8 = { version = "0.3", default-features = false }
+
+[lints]
+workspace = true

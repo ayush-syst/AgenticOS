@@ -187,6 +187,16 @@ New-Image newer.update ($now + 86400) "target\$linux\release\os-shell" @()
 New-Image broken.update ($now + 86401) scripts\appliance.ps1 @()
 New-Image large.update ($now + 86402) "target\$linux\release\os-shell" @("$out\ears", 'voice')
 
+# Phase 2: our own kernel without Linux, and the same one with mistakes on purpose.
+foreach ($kind in 'core', 'tries') {
+  $features = if ($kind -eq 'tries') { @('--features', 'tries') } else { @() }
+  Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi @features
+  $uefi = 'target\x86_64-unknown-uefi\release'
+  Run cargo run --locked --release -q -p os-image '--' "$out\$kind.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' Cargo.toml
+}
+$env:MASCOT_CORE = "$PWD\$out\core.img"
+$env:MASCOT_TRIES = "$PWD\$out\tries.img"
+
 # Both virtual machines run at the same time.
 $log = "$out\inside.log"
 # A sound card that nobody can hear, to see who may use it.

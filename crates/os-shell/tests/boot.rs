@@ -10,6 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "kernel/mod.rs"]
+mod our_kernel;
+
 type Color = [u8; 3];
 const SKY: Color = [0xdf, 0xea, 0xf4];
 const BODY: Color = [0x2b, 0x5d, 0x8c];
