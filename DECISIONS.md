@@ -491,6 +491,19 @@ Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kerne
 | New code while a program runs? | Not allowed | None of our programs needs it, and attackers do |
 | Which calls are there? | About 90 that our programs use. All others give "not known", and the log names them once | We add what we need, and no more |
 
+## 36. Our own encrypted disk
+
+| Question | Decision | Why |
+|---|---|---|
+| Whose way to keep files? | Our own, small one, made for this. Not ext4 | ext4 is large, and it needs a second layer for the encryption. Ours does both at once |
+| What does a power cut do? | Nothing. We never write over something that counts. One small write at the end makes all new things count | A test on this computer cuts the power 300 times at any write, also in the middle, and with the writes in the wrong order |
+| Who notices a changed block? | The program that keeps the files. Each block has a seal, and the seal lies in the block that leads to it | Linux in Phase 1 only hides the text. Here a changed or an old block is an error |
+| What is not noticed? | Somebody puts back an old copy of the whole disk | For that, a chip in the computer must remember a number. That comes with a real laptop |
+| Which cipher? | XChaCha20-Poly1305, the same as for the agent's files | One recipe, and it needs no special commands of the processor |
+| When is something saved? | When a program says so, when it closes or renames a file, and in any case after one second | Phase 1 saved each write at once. This is faster, and a finished file is just as safe |
+| After a mistake in the program with the files? | It starts again and gets the key from the one who started it | The user does not type the password again. The first program is trusted anyway |
+| The disks of Phase 1? | Our kernel does not touch them, and Linux does not touch ours | How they move over is decided when the appliance changes to our kernel |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

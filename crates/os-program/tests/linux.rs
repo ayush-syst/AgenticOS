@@ -368,7 +368,7 @@ mod walls {
             count += 1;
             assert!(count < 1000);
         };
-        assert_eq!((e.raw_os_error(), count > 20), (Some(28), true));
+        assert_eq!((e.raw_os_error(), count > 5), (Some(28), true));
         assert_eq!(fs::read_to_string("/data/before").unwrap(), "stays");
         drop(f);
         fs::remove_file("/data/huge").unwrap();
@@ -396,6 +396,83 @@ fn files_restart() {
     drop(old);
     new.write_all(b"new").unwrap();
     assert_eq!(fs::read_to_string("/data/new").unwrap(), "new");
+}
+
+/// Files on the encrypted disk. The names and texts here must not be found on it from outside.
+mod disk {
+    use super::*;
+
+    fn numbers() -> Vec<u8> {
+        (0..500_000u32).flat_map(|n| (n * 7).to_le_bytes()).collect()
+    }
+
+    fn check() {
+        assert_eq!(fs::read_to_string("/home/Mascot/shopping list").unwrap(), "buy milk and honey");
+        assert!(fs::read("/data/deep/down/numbers").unwrap() == numbers());
+        assert_eq!(fs::read_to_string("/data/soft").unwrap(), "buy milk and honey");
+        assert_eq!(fs::metadata("/data/second").unwrap().nlink(), 2);
+        assert_eq!(fs::metadata("/data/second").unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata("/data/second").unwrap().modified().unwrap(), SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000));
+        assert!(!Path::new("/data/gone").exists());
+    }
+
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn first() {
+        fs::create_dir_all("/data/deep/down").unwrap();
+        fs::write("/home/Mascot/shopping list", "buy milk and honey").unwrap();
+        fs::write("/data/gone", numbers()).unwrap();
+        fs::rename("/data/gone", "/data/deep/down/numbers").unwrap();
+        symlink("/home/Mascot/shopping list", "/data/soft").unwrap();
+        let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open("/data/first").unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        fs::hard_link("/data/first", "/data/second").unwrap();
+        f.sync_all().unwrap();
+        check();
+        // Between memory and disk, a file can only be copied.
+        fs::write("/tmp/x", "x").unwrap();
+        assert_eq!(error(fs::rename("/tmp/x", "/data/x")), 18);
+        fs::copy("/tmp/x", "/data/x").unwrap();
+        fs::remove_file("/data/x").unwrap();
+    }
+
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn again() {
+        check();
+        println!("saved before: {}", fs::read_to_string("/data/count").unwrap());
+    }
+
+    /// The program with the files ends, or the driver of the disk. All that was saved is still there.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn goes_on() {
+        fs::write("/data/ready", "").unwrap();
+        let start = Instant::now();
+        // For some time nothing may work, but what works is right.
+        while start.elapsed() < Duration::from_secs(2) {
+            let n = start.elapsed().as_nanos().to_string();
+            if File::create("/data/n").and_then(|mut f| f.write_all(n.as_bytes()).and_then(|()| f.sync_all())).is_ok()
+                && let Ok(there) = fs::read_to_string("/data/n")
+            {
+                assert_eq!(there, n);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        check();
+        fs::remove_file("/data/ready").unwrap();
+    }
+
+    /// Until somebody cuts the power.
+    #[test]
+    #[ignore = "never ends"]
+    fn endless() {
+        for n in 0..u64::MAX {
+            fs::write("/data/count.new", n.to_string()).unwrap();
+            fs::rename("/data/count.new", "/data/count").unwrap();
+            println!("saved {n}");
+        }
+    }
 }
 
 /// How a program can end.

@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 2, milestones 1 to 4 (SPEC.md): our own kernel, without Linux.
+//! The acceptance tests of Phase 2, milestones 1 to 5 (SPEC.md): our own kernel, without Linux.
 //! `MASCOT_CORE` is the real image. `MASCOT_TRIES` has the same kernel, but it also does things that
 //! no kernel should do. The option "opt/try" of QEMU says which one.
 use super::*;
@@ -213,4 +213,57 @@ fn our_own_programs_run() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let there = all.split_once("the date is ").unwrap().1.lines().next().unwrap().trim().parse::<u64>().unwrap();
     assert!(now.abs_diff(there) < 3600, "{there} is not {now}");
+}
+
+/// Milestone 5. The first start sets the disk up and works until we cut the power. The next one has to
+/// find all that was saved.
+#[test]
+#[ignore = "needs QEMU"]
+fn our_own_kernel_remembers() {
+    let file = std::env::temp_dir().join(format!("mascot-ours-{}.img", std::process::id()));
+    let start = |name: &str, more: &str| machine("MASCOT_OURS", name, "512", &["-drive", &format!("if=virtio,format=raw,file={}{more}", file.display())], as_usual);
+    let mut new = vec![0; 24 << 20];
+    new[..16].copy_from_slice(b"MASCOT NEW DISK\n");
+    std::fs::write(&file, &new).unwrap();
+
+    let mut vm = start("remembers-1", "");
+    vm.until("the counter", |vm| vm.serial().contains(": saved 30") || vm.serial().contains("INSIDE: FAILED") || vm.serial().contains("FAULT: "));
+    let first = vm.serial();
+    drop(vm); // the power is cut
+    assert!(first.contains("in state 1") && first.contains("disk1 ended, and all goes on") && first.contains(": saved 30"), "{first}");
+    let last = |all: &str, after: &str| all.lines().rev().find_map(|l| l.split_once(after)?.1.trim().parse::<u64>().ok()).unwrap();
+    let saved = last(&first, ": saved ");
+
+    // Nothing can be read from outside.
+    let raw = std::fs::read(&file).unwrap();
+    let used: Vec<u8> = raw.chunks(4096).filter(|b| b.iter().any(|b| *b != 0)).flatten().copied().collect();
+    assert!(used.len() > 2 << 20, "{}", used.len());
+    for word in ["buy milk", "shopping", "Mascot", "numbers", "count", "three red", "7K2MQ", "secret"] {
+        assert!(!used.windows(word.len()).any(|w| w == word.as_bytes()), "\"{word}\" can be read on the disk");
+    }
+
+    let all = start("remembers-2", "").stops();
+    assert!(all.contains("in state 2") && all.contains("INSIDE: all passed") && !all.contains("FAULT: "), "{all}");
+    let there = last(&all, "saved before: ");
+    assert!(there >= saved, "{there} was there, but {saved} was saved");
+
+    // A disk that we can't use is never changed: a damaged one, one that is read-only, one of the Linux
+    // system, and one without a mark.
+    let good = std::fs::read(&file).unwrap();
+    for (name, state, more, change) in [
+        ("damaged", 4, "", &(|d: &mut Vec<u8>| (4096..12288).for_each(|n| d[n] ^= 1)) as &dyn Fn(&mut Vec<u8>)),
+        ("read-only", 4, ",readonly=on", &|_| {}),
+        ("linux", 0, "", &|d| d[12] = b'1'),
+        ("foreign", 0, "", &|d| d[..16].fill(0)),
+    ] {
+        let mut disk = good.clone();
+        change(&mut disk);
+        std::fs::write(&file, &disk).unwrap();
+        let mut vm = start(&format!("remembers-{name}"), more);
+        vm.until("the state of the disk", |vm| vm.serial().contains("INSIDE: the disk is in state") || vm.serial().contains("FAULT: "));
+        assert!(vm.serial().contains(&format!("in state {state}")), "{name}: {}", vm.serial());
+        drop(vm);
+        assert!(std::fs::read(&file).unwrap() == disk, "{name}: it changed");
+    }
+    std::fs::remove_file(&file).unwrap();
 }

@@ -1,7 +1,7 @@
 //! The data disk of the appliance. Everything on it is encrypted by the kernel (dm-crypt). Only
 //! the first process, which is root, comes here.
 use crate::ext4;
-use crate::keys_on_disk::{Keys, Kind, SECTOR, kind};
+use disk_keys::{Keys, Kind, LINUX, SECTOR, kind};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -14,6 +14,10 @@ const START: u64 = 2048;
 /// What the kernel calls the open disk. There is only one.
 const OPEN: &CStr = c"/dev/dm-0";
 const AT: &CStr = c"/disk";
+
+pub fn random(to: &mut [u8]) -> Result<(), String> {
+    getrandom::fill(to).map_err(|e| e.to_string())
+}
 
 pub struct Disk {
     path: PathBuf,
@@ -38,7 +42,7 @@ fn all() -> impl Iterator<Item = (PathBuf, [u8; SECTOR])> {
 /// The first disk with our mark. Every other disk is only read, and only its first sector.
 pub fn find() -> Option<Disk> {
     all().find_map(|(path, first)| {
-        let kind = kind(&first)?;
+        let kind = kind(&first, LINUX)?;
         let size = fs::read_to_string(Path::new("/sys/block").join(path.file_name()?).join("size")).ok()?.trim().parse().ok()?;
         Some(Disk { path, first, kind, size })
     })
@@ -67,7 +71,7 @@ impl Disk {
     /// From now on this password and this code count, and no others. It is written in one piece.
     pub fn seal(&mut self, keys: &Keys, password: &str, code: &str) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
-        let sector = keys.seal(password, code)?;
+        let sector = keys.seal(LINUX, password, code, random)?;
         let mut disk = OpenOptions::new().write(true).open(&self.path).map_err(text)?;
         disk.seek(SeekFrom::Start(0)).and_then(|_| disk.write_all(&sector)).and_then(|()| disk.sync_all()).map_err(text)?;
         (self.first, self.kind) = (sector, Kind::Locked);

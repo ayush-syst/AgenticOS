@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 policy-engine = { path = "crates/policy-engine" }
+disk-keys = { path = "crates/disk-keys" }
 storage = { path = "crates/storage" }
 wallet-service = { path = "crates/wallet-service" }
 worker-adapters = { path = "crates/worker-adapters" }
@@ -27,6 +28,7 @@ base64 = "0.23"
 getrandom = "0.4"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 tempfile = "3"
+zeroize = "1"
 
 [workspace.lints.clippy]
 inconsistent_digit_grouping = "allow" # 500_00 is 500 rupees and 00 paise
@@ -35,6 +37,18 @@ inconsistent_digit_grouping = "allow" # 500_00 is 500 rupees and 00 paise
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+
+# The test with the power cuts encrypts very much.
+[profile.dev.package.os-program]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.universal-hash]
 opt-level = 3
 
 # The same for hearing and speaking: it does billions of small steps.
