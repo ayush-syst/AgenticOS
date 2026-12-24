@@ -19,6 +19,10 @@ This takes about 10 minutes. All money is test money.
 | `Open Chrome, go to example.com and tell me what it says` | A Chrome window opens and the answer appears. |
 | `Order a pizza for me` | It asks for the pizza, the address and a yes. Then it shows a pretend order and a receipt. |
 
+This is how it looks when it asks, and after a payment above the limit:
+
+![It asks before it pays](pictures/pay-asks.png) ![It refuses above the limit](pictures/pay-blocked.png)
+
 Then look at the other tabs:
 
 - **Wallet:** the balance, the limits, all receipts, and the red Freeze button.

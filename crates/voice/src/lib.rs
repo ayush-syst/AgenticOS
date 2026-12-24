@@ -12,6 +12,8 @@ use windows::core::{HSTRING, Interface, PWSTR, Result as Win};
 
 /// How long to wait for the end of a sentence after the button is let go.
 const TAIL: Duration = Duration::from_millis(2500);
+/// The microphone never stays open longer than this, even if the "let go" gets lost.
+const LONGEST: Duration = Duration::from_secs(60);
 
 fn start_com() {
     // SAFETY: allowed any number of times on a thread. The result only says "already done".
@@ -57,6 +59,7 @@ fn hear(input: &impl Interface, release: Option<&AtomicBool>, ready: impl FnOnce
         add_commands(&grammar)?;
         ready();
 
+        let start = Instant::now();
         let mut words: Vec<String> = vec![];
         let mut talking = false;
         let mut let_go: Option<Instant> = None;
@@ -82,7 +85,7 @@ fn hear(input: &impl Interface, release: Option<&AtomicBool>, ready: impl FnOnce
                 }
             }
             if let Some(r) = release
-                && r.load(Ordering::SeqCst)
+                && (r.load(Ordering::SeqCst) || start.elapsed() > LONGEST)
             {
                 let since = let_go.get_or_insert_with(Instant::now).elapsed();
                 if since > TAIL || (!talking && since > Duration::from_millis(300)) {

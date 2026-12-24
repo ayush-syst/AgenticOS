@@ -55,7 +55,7 @@ try {
   }
   if (7 -in $only) {
     Say 'Order a pizza for me'; Win wait "Margherita, $([char]0x20B9)199" 10; Shot '7-pizza-options'; Press "Margherita, $([char]0x20B9)199"
-    Win wait 'OK' 10; Win type '12 Test Street, Pune'; Press 'OK'
+    Win wait 'Where should it go?' 10; Win type '12 Test Street, Pune'; Press 'OK'
     Win wait 'Yes, do it' 10; Shot '7-pizza-asks'; Press 'Yes, do it'; Finish; Shot '7-pizza-done'
   }
 } finally { Write-Host "`nPictures: $pics" }
