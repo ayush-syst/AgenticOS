@@ -7,17 +7,28 @@ use std::time::Duration;
 /// A shorter password is too easy to guess.
 pub const SHORTEST: usize = 8;
 
+#[derive(PartialEq)]
+enum Step {
+    /// Type the password.
+    Open,
+    /// Choose a new one, twice.
+    Choose,
+    /// Write down the recovery code.
+    Code(String),
+    /// The disk can't be opened at all.
+    Stuck,
+}
+
 pub struct Lock {
-    /// There is no password yet, so the user chooses one.
-    new: bool,
+    step: Step,
+    /// Choose a new password after this one.
+    change: bool,
     words: [String; 2],
     show: bool,
     /// What was wrong with the last try.
     note: String,
     /// The disk is being opened.
     busy: bool,
-    /// The disk can't be opened at all.
-    stuck: bool,
 }
 
 /// Gives the keyboard to a box at once. One picture later would be too late: what a fast typer
@@ -33,19 +44,31 @@ fn id(n: usize) -> Id {
 impl Lock {
     pub fn new(ctx: &Context, new: bool) -> Lock {
         panel::style(ctx);
-        Lock { new, words: Default::default(), show: false, note: String::new(), busy: false, stuck: false }
+        let step = if new { Step::Choose } else { Step::Open };
+        Lock { step, change: false, words: Default::default(), show: false, note: String::new(), busy: false }
     }
 
     /// The password was wrong.
     pub fn wrong(&mut self, ctx: &Context) {
-        self.again(ctx, "That is not the password. Please try again.");
+        self.again(ctx, "That is not the password, and not the recovery code. Please try again.");
         self.words = Default::default();
+    }
+
+    /// The password or the code was right. Now the user needs a new one.
+    pub fn choose(&mut self, ctx: &Context) {
+        self.step = Step::Choose;
+        self.again(ctx, "");
+    }
+
+    /// From now on this opens the disk when the password is forgotten.
+    pub fn code(&mut self, code: &str) {
+        (self.step, self.busy) = (Step::Code(code.into()), false);
     }
 
     /// No password helps here.
     pub fn trouble(&mut self, why: &str) {
         self.note = format!("I can't open the disk. I did not change anything that was on it. {why}");
-        (self.busy, self.stuck) = (false, true);
+        (self.busy, self.step) = (false, Step::Stuck);
     }
 
     fn again(&mut self, ctx: &Context, note: &str) {
@@ -53,29 +76,44 @@ impl Lock {
         focus(ctx, 0);
     }
 
-    /// Draws the screen. Gives the password when the user is done with it.
+    /// Draws the screen. Gives what the first process must know, when the user is done.
     pub fn frame(&mut self, ui: &mut Ui) -> Option<String> {
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0.0, SKY);
         let (left, right) = all.split_left_right_at_fraction(0.5);
-        let mood = if self.stuck || !self.note.is_empty() { Mood::Sad } else if self.busy { Mood::Working } else { Mood::Idle };
+        let mood = if self.step == Step::Stuck || !self.note.is_empty() { Mood::Sad } else if self.busy { Mood::Working } else { Mood::Idle };
         mascot::draw(ui.painter(), left.center(), left.width().min(left.height()) * 0.2, mood, ui.input(|i| i.time), Vec2::ZERO);
         let mut done = false;
-        let place = Rect::from_center_size(right.center(), vec2((right.width() - 48.0).min(440.0), 360.0));
+        let place = Rect::from_center_size(right.center(), vec2((right.width() - 48.0).min(440.0), 400.0));
         ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
             card(ui, Color32::WHITE, SKY, |ui| {
-                let title = match (self.stuck, self.new) {
-                    (true, _) => "Something is wrong with the disk",
-                    (_, true) => "Choose a password",
-                    _ => "Hello! Please type your password",
+                let title = match self.step {
+                    Step::Stuck => "Something is wrong with the disk",
+                    Step::Choose => "Choose a new password",
+                    Step::Code(_) => "Write down this recovery code",
+                    Step::Open => "Hello! Please type your password",
                 };
                 ui.label(RichText::new(title).heading());
-                if self.new && !self.stuck {
-                    ui.label("It locks your notes, wallet and files. I ask for it each time I start. Three or four words are easy to remember and hard to guess.");
-                    ui.label(RichText::new("If you forget it, nobody can open your data again. I can't either.").color(RED));
-                }
-                if !self.stuck {
-                    done = self.boxes(ui);
+                match &self.step {
+                    Step::Choose => {
+                        ui.label("It locks your notes, wallet and files. I ask for it each time I start. Three or four words are easy to remember and hard to guess.");
+                        ui.label("On the next page you get a recovery code for paper. It helps when you forget the password.");
+                        done = self.boxes(ui);
+                    }
+                    Step::Open => done = self.boxes(ui),
+                    Step::Code(code) => {
+                        ui.label("If you forget your password, type this code in its place. Write it on paper, and keep the paper away from this computer.");
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(code).monospace().size(19.0));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("I show it only now. If you lose the password and this code, nobody can open your data again. I can't either.").color(RED));
+                        // Only a click. An Enter from before must not skip this page.
+                        done = strong_button(ui, "I wrote it down", BLUE, !self.busy);
+                        if self.busy {
+                            ui.label(soft("One moment ..."));
+                        }
+                    }
+                    Step::Stuck => {}
                 }
                 if !self.note.is_empty() {
                     ui.label(RichText::new(&self.note).color(RED));
@@ -92,7 +130,8 @@ impl Lock {
 
     /// True when the user wants to go on.
     fn boxes(&mut self, ui: &mut Ui) -> bool {
-        let count = if self.new { 2 } else { 1 };
+        let new = self.step == Step::Choose;
+        let count = if new { 2 } else { 1 };
         // Enter counts for the box that has the keyboard now.
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let at = ui.memory(|m| m.focused()).filter(|_| enter);
@@ -102,28 +141,38 @@ impl Lock {
             ui.add_enabled(!self.busy, edit);
         }
         let done = at == Some(id(count - 1));
-        if self.new && at == Some(id(0)) {
+        if new && at == Some(id(0)) {
             focus(ui.ctx(), 1);
         } else if ui.memory(|m| m.focused().is_none()) {
             focus(ui.ctx(), 0); // there is nothing else to type into, so the keys always land in a box
         }
         ui.checkbox(&mut self.show, "Show what I type");
+        if !new {
+            ui.checkbox(&mut self.change, "Then I want to choose a new password");
+            ui.label(soft("Did you forget it? Type your recovery code in its place."));
+        }
         if self.busy {
             ui.label(soft("One moment ..."));
             return false;
         }
-        strong_button(ui, if self.new { "Use this password" } else { "Open" }, BLUE, true) || done
+        strong_button(ui, if new { "Use this password" } else { "Open" }, BLUE, true) || done
     }
 
     fn check(&mut self, ctx: &Context) -> Option<String> {
-        if self.busy || self.stuck || self.words[0].is_empty() {
-            return None;
-        }
-        if self.new && self.words[0].chars().count() < SHORTEST {
+        let new = match self.step {
+            _ if self.busy || self.step == Step::Stuck => return None,
+            Step::Code(_) => {
+                self.busy = true;
+                return Some(String::new());
+            }
+            _ if self.words[0].is_empty() => return None,
+            _ => self.step == Step::Choose,
+        };
+        if new && self.words[0].chars().count() < SHORTEST {
             self.again(ctx, &format!("Please use at least {SHORTEST} letters."));
             return None;
         }
-        if self.new && self.words[0] != self.words[1] {
+        if new && self.words[0] != self.words[1] {
             self.words = Default::default();
             self.again(ctx, "The two passwords are not the same. Please type both again.");
             return None;
@@ -131,7 +180,8 @@ impl Lock {
         self.note.clear();
         self.busy = true;
         self.words[1].clear();
-        Some(std::mem::take(&mut self.words[0]))
+        let word = std::mem::take(&mut self.words[0]);
+        Some(if new { word } else { format!("{} {word}", if self.change { "change" } else { "open" }) })
     }
 }
 
@@ -178,12 +228,24 @@ mod tests {
         let ctx = Context::default();
         let mut l = Lock::new(&ctx, false);
         assert_eq!(typed(&ctx, &mut l, "\n"), None);
-        assert_eq!(typed(&ctx, &mut l, "abc\n").as_deref(), Some("abc"));
+        assert_eq!(typed(&ctx, &mut l, "abc\n").as_deref(), Some("open abc"));
         assert_eq!(typed(&ctx, &mut l, "more\n"), None, "one at a time");
         l.wrong(&ctx);
-        assert_eq!(typed(&ctx, &mut l, "abcd\n").as_deref(), Some("abcd"));
+        assert_eq!(typed(&ctx, &mut l, "abcd\n").as_deref(), Some("open abcd"));
         l.trouble("Bad disk.");
         assert_eq!(typed(&ctx, &mut l, "abcd\n"), None);
         assert!(l.note.contains("Bad disk."));
+    }
+
+    #[test]
+    fn a_new_password_comes_with_a_code_that_nobody_skips_by_accident() {
+        let ctx = Context::default();
+        let mut l = Lock::new(&ctx, false);
+        l.change = true;
+        assert_eq!(typed(&ctx, &mut l, "three red buses\n").as_deref(), Some("change three red buses"));
+        l.choose(&ctx);
+        assert_eq!(typed(&ctx, &mut l, "five green cars\nfive green cars\n").as_deref(), Some("five green cars"));
+        l.code("7K2MQ-00000-00000-00000-00000");
+        assert_eq!(typed(&ctx, &mut l, "\n\nmore\n"), None);
     }
 }

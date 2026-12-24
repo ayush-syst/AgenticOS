@@ -138,7 +138,19 @@ Acceptance tests, with the real image and the real internet:
 
 Edge cases: broken or hostile answers from the network never crash the first process, and the part that reads them is not root. The address is renewed before it ends. A processor that is too old for the encryption gets a clear text.
 
-Later milestones of Phase 1: Wi-Fi, sound and voice, a recovery code and a way to change the password, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
+#### Milestone 4 — A forgotten password is not the end
+
+Acceptance tests, with the real image:
+
+1. After the first password, the screen shows a recovery code. The board comes only after the user says that it is written down.
+2. When the password is forgotten, the code opens the disk. The user must then choose a new password and gets a new code. Everything is still there.
+3. The old password and the old code do not work any more.
+4. On the password screen the user can also change a password that is not forgotten. This gives a new code, too.
+5. The code cannot be read on the disk or on the serial line.
+
+Edge cases: the code works in small letters, without the lines between the groups, and with O for 0 or I for 1. A disk from before this milestone still opens, and gets its code when the password changes. Turning off in the middle keeps the old password.
+
+Later milestones of Phase 1: Wi-Fi, sound and voice and a way to change the password, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
 
 ### Phase 2 — Our Rust OS
 

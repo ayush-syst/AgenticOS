@@ -38,25 +38,20 @@ pub fn find() -> Option<Disk> {
 }
 
 impl Disk {
-    /// Opens the disk at `/disk` and gives the key for the agent's own files. A new disk is set up
-    /// with this password first. `None`: the password is wrong.
-    pub fn unlock(&self, password: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        let keys = match self.kind {
-            Kind::New => Keys::new()?,
-            Kind::Locked => match Keys::open(&self.first, password)? {
-                Some(k) => k,
-                None => return Ok(None),
-            },
-        };
-        self.map(&keys)?;
-        let done = self.set_up(&keys, password);
-        if done.is_err() {
-            close();
-        }
-        done.map(|()| Some(Zeroizing::new(keys.storage().to_vec())))
+    /// The keys, if this is the password or the recovery code, and whether it is the code.
+    pub fn keys(&self, typed: &str) -> Result<Option<(Keys, bool)>, String> {
+        Keys::open(&self.first, typed)
     }
 
-    fn set_up(&self, keys: &Keys, password: &str) -> Result<(), String> {
+    /// Opens the disk at `/disk` and gives the key for the agent's own files. `fresh` is a password
+    /// and a recovery code that count from now on. A new disk needs them, and is set up first.
+    pub fn open(&self, keys: &Keys, fresh: Option<(&str, &str)>) -> Result<Zeroizing<Vec<u8>>, String> {
+        self.map(keys)?;
+        self.set_up(keys, fresh).inspect_err(|_| close())?;
+        Ok(Zeroizing::new(keys.storage().to_vec()))
+    }
+
+    fn set_up(&self, keys: &Keys, fresh: Option<(&str, &str)>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
         if self.kind == Kind::New {
             let mut id = [0; 16];
@@ -71,9 +66,9 @@ impl Disk {
         // power cut. There is not much to write.
         let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_SYNCHRONOUS;
         mount(OPEN, AT, c"ext4", flags).map_err(|e| format!("The kernel can't read it: {e}"))?;
-        if self.kind == Kind::New {
-            // Last of all, and in one piece. A power cut before this leaves a new disk.
-            let sector = keys.seal(password)?;
+        if let Some((password, code)) = fresh {
+            // Last of all, and in one piece. A power cut before this leaves the disk as it was.
+            let sector = keys.seal(password, code)?;
             let mut disk = OpenOptions::new().write(true).open(&self.path).map_err(text)?;
             disk.seek(SeekFrom::Start(0)).and_then(|_| disk.write_all(&sector)).and_then(|()| disk.sync_all()).map_err(text)?;
         }

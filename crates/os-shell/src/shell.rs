@@ -70,11 +70,15 @@ impl Page for Password {
                     self.power(ui.ctx());
                 }
                 "wrong" => self.lock.wrong(ui.ctx()),
-                trouble => self.lock.trouble(trouble),
+                "choose" => self.lock.choose(ui.ctx()),
+                other => match other.strip_prefix("code ") {
+                    Some(code) => self.lock.code(code),
+                    None => self.lock.trouble(other),
+                },
             }
         }
-        if let Some(password) = self.lock.frame(ui)
-            && let Err(e) = self.first.write_all(format!("{password}\n").as_bytes())
+        if let Some(line) = self.lock.frame(ui)
+            && let Err(e) = self.first.write_all(format!("{line}\n").as_bytes())
         {
             self.lock.trouble(&e.to_string());
         }

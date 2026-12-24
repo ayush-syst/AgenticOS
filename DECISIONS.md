@@ -177,7 +177,7 @@ What the appliance does not protect yet:
 
 ## 18. The appliance remembers on an encrypted disk
 
-**Ayush decided on 24 December 2026: a password at each start.** Without the password nobody can read the disk. If it is forgotten, the data is gone. A recovery code and a way to change the password can come later without writing the disk again.
+**Ayush decided on 24 December 2026: a password at each start.** Without the password nobody can read the disk. If it is forgotten and there is no recovery code, the data is gone. Entry 20 adds a recovery code and a way to change the password.
 
 **The disk is a normal file for the virtual machine.** The appliance writes only to a disk that carries our mark, and only our script puts the mark on a new file. Every other disk is left alone, also when it is empty. That is a second lock behind the permanent rule in entry 1.
 
@@ -209,6 +209,17 @@ What it does not protect:
 **Know this about the virtual machine:** QEMU's router also leads to programs on this laptop that wait for calls from the laptop only. Our program never calls them. Before the appliance shows web pages, those addresses must be blocked.
 
 The encryption needs a processor with AVX2, from about 2014 or later. An older one gets a clear text, and everything without the internet still works.
+
+## 20. A recovery code on paper
+
+| Question | Decision | Why |
+|---|---|---|
+| What helps when the password is forgotten? | A code with 25 signs that the computer makes by chance. It opens the same small box with the keys as the password | Nobody can guess it, and it needs no account and no internet. The disk is not written again |
+| When does the user see it? | Once, after each new password. The board comes only after a click on "I wrote it down" | Nothing on the computer can show it later, so nobody else can look it up. An Enter key from before does not skip the page |
+| What happens when the code is used? | The user must choose a new password and gets a new code | A code that was typed somewhere is not secret any more |
+| Where can the password be changed? | Only on the password screen, before the disk opens | Then the agent needs no way to ask the first process for it. A program that takes over the agent cannot lock the user out |
+
+The first sector of the disk now holds two sealed copies of the keys. It is written in one piece, so a power cut leaves the old one or the new one. A disk from before still opens. It gets its code with the next new password.
 
 ## Needs Ayush
 
