@@ -1,8 +1,9 @@
-//! The acceptance tests of Phase 1, milestones 1 to 5 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 to 6 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
+use os_update::Tries;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -45,6 +46,10 @@ impl Screen {
     }
 }
 
+fn qemu() -> String {
+    std::env::var("MASCOT_QEMU").expect("start this with scripts\\appliance.ps1 test")
+}
+
 struct Vm {
     qemu: Child,
     commands: BufReader<TcpStream>,
@@ -68,7 +73,10 @@ impl Vm {
     }
 
     fn start_with(name: &str, disk: Option<&Path>, more: &[&str]) -> Vm {
-        let line = std::env::var("MASCOT_QEMU").expect("start this with scripts\\appliance.ps1 test");
+        Vm::start_line(&qemu(), name, disk, more)
+    }
+
+    fn start_line(line: &str, name: &str, disk: Option<&Path>, more: &[&str]) -> Vm {
         let mut args = line.lines();
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut qemu = Command::new(args.next().unwrap())
@@ -812,4 +820,159 @@ fn a_disk_that_is_not_ours_is_never_changed() {
         assert!(std::fs::read(&disk).unwrap() == raw, "the {name} disk was changed");
         std::fs::remove_file(disk).unwrap();
     }
+}
+
+/// The appliance's own disk as a normal file that it can change, as on a real computer.
+struct Installed(PathBuf);
+
+impl Installed {
+    fn new(name: &str) -> Installed {
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-system.img"));
+        std::fs::copy(std::env::var("MASCOT_IMAGE").unwrap(), &file).unwrap();
+        Installed(file)
+    }
+
+    fn start(&self, name: &str, disk: Option<&Path>, updates: &[&Path]) -> Vm {
+        let (image, line) = (std::env::var("MASCOT_IMAGE").unwrap(), qemu());
+        let line = line.replace(&format!("readonly=on,file={image}"), &format!("file={}", self.0.display()));
+        assert!(line.contains(&*self.0.to_string_lossy()), "{line}");
+        let more: Vec<_> = updates.iter().flat_map(|u| ["-drive".into(), format!("if=virtio,format=raw,readonly=on,file={}", u.display())]).collect();
+        Vm::start_line(&line, name, disk, &more.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// Some bytes of one place.
+    fn read(&self, place: usize, at: u64) -> [u8; 512] {
+        let mut out = [0; 512];
+        let mut file = std::fs::File::open(&self.0).unwrap();
+        file.read_exact(&mut out).unwrap();
+        let start = os_update::places(&out).unwrap()[place] * 512;
+        file.seek(SeekFrom::Start(start + at)).unwrap();
+        file.read_exact(&mut out).unwrap();
+        out
+    }
+
+    fn damage(&self, place: usize, at: u64) {
+        let mut first = [0; 512];
+        let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&self.0).unwrap();
+        file.read_exact(&mut first).unwrap();
+        let other = !self.read(place, at)[0];
+        file.seek(SeekFrom::Start(os_update::places(&first).unwrap()[place] * 512 + at)).unwrap();
+        file.write_all(&[other]).unwrap();
+    }
+}
+
+fn update(name: &str) -> PathBuf {
+    Path::new(&std::env::var("MASCOT_IMAGE").unwrap()).with_file_name(name)
+}
+
+/// The version that runs now.
+fn version(serial: &str) -> u32 {
+    let (_, rest) = serial.split_once("version: ").unwrap_or_else(|| panic!("no version:\n{serial}"));
+    rest.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// Waits for the question on the board, says yes, and waits until the new system is in.
+fn say_yes(vm: &mut Vm) {
+    vm.says("update: there is");
+    let mut place = None;
+    vm.until("the button for the new version", |vm| {
+        // The box around it has a thin line in the same blue, and the mascot is further down.
+        let mut s = vm.screen();
+        s.dots = s.dots[s.width * 40..s.dots.len() / 4].to_vec();
+        place = s.area(BODY);
+        place.is_some()
+    });
+    let (left, _, y) = place.unwrap();
+    vm.picture("update");
+    vm.click(left + 60, y + 40);
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn a_newer_version_comes_in_after_a_yes() {
+    let (system, disk, newer) = (Installed::new("newer"), new_disk("newer"), update("newer.update"));
+    let mut vm = system.start("newer", Some(&disk), &[]);
+    vm.says("disk: New");
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    vm.note_the_code();
+    vm.write("Remember that buy milk");
+    vm.state("Done");
+    vm.until("the mark that it works", |_| Tries::read(&system.read(0, 512)).good);
+    let old = version(&vm.off());
+
+    // 1. It asks, and nothing changes without a yes.
+    let mut vm = system.start("newer", Some(&disk), &[&newer]);
+    vm.unlock();
+    vm.says("update: there is");
+    assert_eq!(system.read(1, 0), [0; 512]);
+    // 2. After the yes it puts the new one in and starts again. The log is complete.
+    say_yes(&mut vm);
+    let serial = vm.ends();
+    assert!(serial.contains("update: it is in") && serial.contains("starting again"), "{serial}");
+    let lines = log_lines(&serial);
+
+    // The new one runs, the data is there, and there is nothing newer.
+    let mut vm = system.start("newer", Some(&disk), &[&newer]);
+    vm.unlock();
+    vm.says("update: refused, it is not newer");
+    vm.until("the mark that it works", |_| Tries::read(&system.read(1, 512)).good);
+    let serial = vm.off();
+    assert!(version(&serial) > old && log_lines(&serial) >= lines, "{serial}");
+
+    // 5. Somebody changes one byte of it, so the old one starts.
+    system.damage(1, 5_000_000);
+    let mut vm = system.start("newer", Some(&disk), &[]);
+    vm.unlock();
+    assert_eq!(version(&vm.off()), old);
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn a_bad_new_version_does_no_harm() {
+    let (system, newer, broken) = (Installed::new("bad"), update("newer.update"), update("broken.update"));
+    // 3. Not signed by us, damaged, or old: no question.
+    let changed = |name: &str, at: usize| {
+        let mut bytes = std::fs::read(&newer).unwrap();
+        bytes[at] ^= 1;
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::write(&file, bytes).unwrap();
+        file
+    };
+    let (foreign, damaged) = (changed("foreign.update", 16), changed("damaged.update", 9_000_000));
+    let mut vm = system.start("bad", None, &[&foreign, &damaged]);
+    vm.board();
+    vm.says("update: refused, nobody we trust made it");
+    vm.says("update: refused, it is damaged");
+    let serial = vm.off();
+    assert!(!serial.contains("update: there is"), "{serial}");
+    let old = version(&serial);
+
+    // 4. The power goes away while the new one is written.
+    let mut vm = system.start("bad", None, &[&newer]);
+    vm.board();
+    say_yes(&mut vm);
+    vm.until("the first bytes", |_| system.read(1, 4096) != [0; 512]);
+    drop(vm);
+    let mut vm = system.start("bad", None, &[]);
+    vm.board();
+    let now = version(&vm.off());
+    assert!(now >= old);
+
+    // 5. One of ours that does not start. After three tries the one of before comes back.
+    let mut vm = system.start("bad", None, &[&broken]);
+    vm.board();
+    say_yes(&mut vm);
+    vm.ends();
+    for _ in 0..3 {
+        let mut vm = system.start("bad", None, &[]);
+        vm.says("Kernel panic");
+    }
+    let mut vm = system.start("bad", None, &[&broken]);
+    vm.board();
+    vm.says("update: refused, it did not work before");
+    let serial = vm.off();
+    assert_eq!(version(&serial), now);
+    assert!(!serial.contains("update: there is"), "{serial}");
 }

@@ -138,7 +138,27 @@ impl App {
             battery(ui, self.battery);
             ui.label(soft(if self.forgets { "Early test version. I forget everything when I turn off." } else { "Early test version." }));
         });
+        self.offer(ui, left.shrink(24.0));
         ui.scope_builder(UiBuilder::new().max_rect(right.shrink(12.0)), |ui| self.large(ui, snap, mood));
+    }
+
+    /// A newer system never comes in by itself.
+    fn offer(&mut self, ui: &mut Ui, place: Rect) {
+        let Some(made) = self.update.and_then(|v| chrono::DateTime::from_timestamp(v.into(), 0)) else { return };
+        ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
+            card(ui, Color32::WHITE, BLUE, |ui| {
+                if self.install {
+                    ui.label("I put the new version in and start again. Please don't turn me off.");
+                    return;
+                }
+                ui.label(format!("There is a newer version of me, from {}. I checked that it is real.", made.format("%-d %B %Y")));
+                ui.label(soft("Your data stays. If the new version does not work, the old one comes back."));
+                if strong_button(ui, "Put it in and start again", BLUE, !self.ends) {
+                    self.install = true;
+                    self.quit(ui.ctx());
+                }
+            });
+        });
     }
 
     pub fn large(&mut self, ui: &mut Ui, snap: Option<&Snapshot>, mood: Mood) {

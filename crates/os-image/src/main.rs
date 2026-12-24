@@ -1,8 +1,11 @@
 //! Builds the appliance's disk image: a file for a virtual machine. It never touches a real disk.
-//! Inside is one FAT partition with our loader, the kernel and one archive that the kernel
-//! unpacks into memory.
+//! Inside are one FAT partition with our loader, and two places for the system: the kernel and one
+//! archive that the kernel unpacks into memory. It signs the system, and it also makes updates.
+use ed25519_dalek::{Signer, SigningKey};
 use fatfs::{FileSystem, FormatVolumeOptions, FsOptions};
+use os_update::{Head, KIND, PAYLOAD, PLACE};
 use std::error::Error;
+use std::fs::OpenOptions;
 use std::io::{Cursor, Write};
 use std::path::Path;
 use std::{env, fs};
@@ -19,8 +22,15 @@ type Drivers = Vec<(String, Vec<u8>)>;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [out, loader, kernel, drivers, init, more @ ..] = &args[..] else {
-        return Err("Use: os-image OUT.img LOADER.efi KERNEL DRIVERS-FOLDER INIT [MORE-FILES ...]".into());
+    if let [word, key] = &args[..]
+        && word == "key"
+    {
+        let public = signing_key(Path::new(key))?.verifying_key();
+        println!("{}", public.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
+        return Ok(());
+    }
+    let [out, key, version, loader, kernel, drivers, init, more @ ..] = &args[..] else {
+        return Err("Use: os-image key KEY-FILE\n or: os-image OUT.img|OUT.update KEY-FILE VERSION LOADER.efi KERNEL DRIVERS-FOLDER INIT [MORE-FILES ...]".into());
     };
     if !may_write(Path::new(out)) {
         return Err(format!("{out} is not a normal file.").into());
@@ -38,11 +48,37 @@ fn main() -> Result<(), Box<dyn Error>> {
         let name = Path::new(f).file_name().ok_or("no file name")?.to_string_lossy();
         a.file(&name, 0o755, &fs::read(f)?);
     }
-    let files = [("efi/boot/bootx64.efi", fs::read(loader)?), ("mascot/kernel", fs::read(kernel)?), ("mascot/initrd", a.finish())];
-    let image = disk(&files)?;
+    let place = system(&signing_key(Path::new(key))?, version.parse()?, &fs::read(kernel)?, &a.finish())?;
+    let image = if out.ends_with(".update") { place } else { disk(&fs::read(loader)?, &place)? };
     fs::write(out, &image)?;
     println!("{out}: {} MB", image.len() / 1_000_000);
     Ok(())
+}
+
+/// Our secret key. Who has it can make a system that our appliance trusts. The first call makes it.
+fn signing_key(file: &Path) -> Result<SigningKey, Box<dyn Error>> {
+    if !file.exists() {
+        let mut new = [0; 32];
+        getrandom::fill(&mut new)?;
+        fs::create_dir_all(file.parent().ok_or("no folder")?)?;
+        OpenOptions::new().write(true).create_new(true).open(file)?.write_all(&new)?;
+    }
+    let key: [u8; 32] = fs::read(file)?.try_into().map_err(|_| format!("{} is no key.", file.display()))?;
+    Ok(SigningKey::from_bytes(&key))
+}
+
+/// One place with a system, or an update file. Both look the same.
+fn system(key: &SigningKey, version: u32, kernel: &[u8], files: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    if kernel.len() + files.len() + PAYLOAD > PLACE as usize {
+        return Err("The system is too large for its place.".into());
+    }
+    let head = Head::new(version, kernel, files);
+    let mut out = head.sector(&key.sign(&head.bytes()).to_bytes()).to_vec();
+    out.resize(PAYLOAD, 0);
+    out.extend(kernel);
+    out.extend(files);
+    out.resize(out.len().next_multiple_of(BLOCK), 0);
+    Ok(out)
 }
 
 /// Never a disk: only a normal file, or a name that does not exist yet. Windows can't describe a
@@ -117,20 +153,26 @@ impl Archive {
     }
 }
 
-/// A whole disk with one partition for UEFI firmware.
-fn disk(files: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, Box<dyn Error>> {
-    let size = files.iter().map(|f| f.1.len()).sum::<usize>() * 21 / 20 + 4_000_000;
-    let blocks = size.div_ceil(BLOCK);
-    let mut image = vec![0; START + blocks * BLOCK];
-    // The partition table: one entry of the type "EFI system". The old way to give a place
-    // (cylinder, head, sector) is not used, so it has the largest number.
-    let mut entry = vec![0x00, 0xFE, 0xFF, 0xFF, 0xEF, 0xFE, 0xFF, 0xFF];
-    entry.extend(((START / BLOCK) as u32).to_le_bytes());
-    entry.extend((blocks as u32).to_le_bytes());
-    image[446..462].copy_from_slice(&entry);
+/// A whole disk: a partition with the loader for UEFI firmware, and two places for the system. The
+/// second one is empty and waits for an update.
+fn disk(loader: &[u8], system: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    const PLACE: usize = os_update::PLACE as usize;
+    let boot = (loader.len() * 21 / 20 + 4_000_000).next_multiple_of(1 << 20);
+    let parts = [(0xEF, START, boot), (KIND, START + boot, PLACE), (KIND, START + boot + PLACE, PLACE)];
+    let mut image = vec![0; START + boot + 2 * PLACE];
+    for (n, (kind, start, size)) in parts.into_iter().enumerate() {
+        // The old way to say where it is (cylinder, head, sector) is not used, so it has the
+        // largest number.
+        let mut entry = vec![0x00, 0xFE, 0xFF, 0xFF, kind, 0xFE, 0xFF, 0xFF];
+        entry.extend(((start / BLOCK) as u32).to_le_bytes());
+        entry.extend(((size / BLOCK) as u32).to_le_bytes());
+        image[446 + 16 * n..][..16].copy_from_slice(&entry);
+    }
     image[510..512].copy_from_slice(&[0x55, 0xAA]);
+    image[START + boot..][..system.len()].copy_from_slice(system);
 
-    let mut part = Cursor::new(&mut image[START..]);
+    let files = [("efi/boot/bootx64.efi", loader)];
+    let mut part = Cursor::new(&mut image[START..START + boot]);
     fatfs::format_volume(&mut part, FormatVolumeOptions::new().volume_label(*b"MASCOT     "))?;
     part.set_position(0);
     let fat = FileSystem::new(part, FsOptions::new())?;
@@ -153,17 +195,30 @@ mod tests {
 
     #[test]
     fn the_files_can_be_read_back_from_the_image() {
-        let big: Vec<u8> = (0..3_000_000u32).map(|n| n as u8).collect();
-        let mut image = disk(&[("efi/boot/bootx64.efi", b"loader".to_vec()), ("mascot/kernel", big.clone())]).unwrap();
+        let kernel: Vec<u8> = (0..3_000_000u32).map(|n| n as u8).collect();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let mut image = disk(b"loader", &system(&key, 5, &kernel, b"files").unwrap()).unwrap();
         assert_eq!((image[450], &image[510..512]), (0xEF, &[0x55, 0xAA][..]));
-        let fat = FileSystem::new(Cursor::new(&mut image[START..]), FsOptions::new()).unwrap();
+        // As the loader and the update do it.
+        let sector = |at: u64| image[at as usize * BLOCK..][..BLOCK].try_into().unwrap();
+        let [one, two] = os_update::places(&sector(0)).unwrap();
+        let head = Head::read(&sector(one), &key.verifying_key().to_bytes()).unwrap();
+        assert_eq!((head.version, head.kernel, head.files), (5, 3_000_000, 5));
+        let mut check = os_update::Check::new();
+        check.take(&image[one as usize * BLOCK + PAYLOAD..][..head.size() as usize]);
+        assert!(check.is(&head));
+        assert_eq!(sector(two), [0; BLOCK]);
+        assert_eq!((two as usize * BLOCK + PLACE as usize, two - one), (image.len(), PLACE / BLOCK as u64));
+        assert!(system(&key, 5, &vec![0; PLACE as usize], b"").is_err(), "too large");
+
+        let end = one as usize * BLOCK;
+        let fat = FileSystem::new(Cursor::new(&mut image[START..end]), FsOptions::new()).unwrap();
         let read = |name| {
             let mut v = vec![];
             fat.root_dir().open_file(name).unwrap().read_to_end(&mut v).unwrap();
             v
         };
         assert_eq!(read("EFI/BOOT/BOOTX64.EFI"), b"loader");
-        assert!(read("mascot/kernel") == big);
     }
 
     #[test]

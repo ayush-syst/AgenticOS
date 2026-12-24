@@ -1,8 +1,9 @@
 //! The window on the appliance. It draws straight into the screen's memory and reads the
 //! keyboard and the mouse from the kernel. There is no desktop below it.
-use crate::init::SLEEP;
+use crate::init::{INSTALL, SLEEP};
 use crate::keys::{self, Input};
 use crate::paint::Canvas;
+use crate::update;
 use egui::{Color32, Context, Event, OutputCommand, RawInput, Rect, Shape, Stroke, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use mascot_ui::lock::Lock;
 use mascot_ui::LOW;
@@ -32,6 +33,7 @@ trait Page {
     fn sleep(&mut self, ctx: &Context);
     /// Nobody touched anything since then. Is it time to sleep, to save the battery?
     fn bored(&self, since: Instant) -> bool;
+    /// Comes every five seconds.
     fn battery(&mut self, now: Option<Battery>);
 }
 
@@ -40,6 +42,8 @@ struct Board {
     app: mascot_ui::App,
     news: News,
     sleeps: bool,
+    /// Only in memory. The first process looks into it.
+    folder: PathBuf,
 }
 
 impl Page for Board {
@@ -52,6 +56,9 @@ impl Page for Board {
 
     fn shown(&mut self) {
         if let Some(s) = self.app.snapshot() {
+            if !self.news.board {
+                let _ = fs::write(self.folder.join(update::SHOWN), "");
+            }
             self.news.tell(s.tasks.iter().map(|t| (t.id, format!("{:?}", t.status))));
         }
     }
@@ -72,22 +79,27 @@ impl Page for Board {
 
     fn battery(&mut self, now: Option<Battery>) {
         self.app.battery = now;
+        self.app.update = fs::read_to_string(update::OFFER).ok().and_then(|t| t.parse().ok());
     }
 }
 
 pub fn run() -> Result<(), String> {
-    // Text that is not sent yet outlives the sleep. This folder is only in memory.
-    let draft = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("draft");
+    let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default());
+    // Text that is not sent yet outlives the sleep.
+    let draft = folder.join("draft");
     let board = show(|ctx| {
         let mut app = mascot_ui::App::new(ctx, true);
         app.input = fs::read_to_string(&draft).unwrap_or_default();
         let _ = fs::remove_file(&draft);
-        Board { app, news: News::default(), sleeps: false }
+        Board { app, news: News::default(), sleeps: false, folder }
     })?;
     // A lid that closes right after "Turn off" does not turn that into a sleep.
     if board.sleeps && !board.app.ends {
         fs::write(&draft, &board.app.input).map_err(|e| format!("draft: {e}")).unwrap_or_else(|e| println!("{e}"));
         std::process::exit(SLEEP);
+    }
+    if board.app.install {
+        std::process::exit(INSTALL);
     }
     Ok(())
 }

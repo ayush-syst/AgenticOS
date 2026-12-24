@@ -37,6 +37,10 @@ pub struct App {
     pub battery: Option<Battery>,
     /// The user clicked "Sleep".
     pub sleep: bool,
+    /// A newer system is there: the time when it was made, in seconds since 1970.
+    pub update: Option<u32>,
+    /// The user wants it.
+    pub install: bool,
     /// The end has begun, and nothing stops it.
     pub ends: bool,
     open: bool,
@@ -92,6 +96,8 @@ impl App {
             forgets: false,
             battery: None,
             sleep: false,
+            update: None,
+            install: false,
             ends: false,
             open: false,
             placed: false,

@@ -59,19 +59,23 @@ function Get-Base {
 }
 
 $linux = 'x86_64-unknown-linux-musl'
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() # the version
 $out = 'target\appliance'
 
-# The image with our program as the first and only program, or with the tests.
-function New-Image($name, $first, $more) {
+# The image with our program as the first and only program, or with the tests. Or an update.
+function New-Image($name, $version, $first, $more) {
   $drivers = (Get-ChildItem base\drivers -Recurse -Filter modules.dep).DirectoryName
-  Run cargo run --locked --release -q -p os-image '--' "$out\$name.img" target\x86_64-unknown-uefi\release\os-boot.efi base\linux\boot\vmlinuz-virt $drivers $first @more
+  Run cargo run --locked --release -q -p os-image '--' "$out\$name" keys\system.key $version target\x86_64-unknown-uefi\release\os-boot.efi base\linux\boot\vmlinuz-virt $drivers $first @more
 }
 
 function Build-Image {
   New-Item -ItemType Directory -Force $out | Out-Null
+  # The secret key makes a system that the appliance trusts. The first build makes it. It never
+  # leaves this computer, and the programs only get the public half.
+  $env:MASCOT_KEY = Run cargo run --locked --release -q -p os-image '--' key keys\system.key
   Run cargo build --locked --release -p os-shell --bin os-shell --target $linux
   Run cargo build --locked --release -p os-boot --target x86_64-unknown-uefi
-  New-Image mascot-os "target\$linux\release\os-shell" @()
+  New-Image mascot-os.img $now "target\$linux\release\os-shell" @()
 }
 
 # The virtual machine: no sound, and the image is read-only. It uses the processor's
@@ -133,8 +137,11 @@ Copy-Item "target\$linux\release\os-shell" "$inside\mascot"
 $first = ($built | Where-Object { $_.target.name -eq 'tests-inside' }).executable
 $built | Where-Object { $_.profile.test -and $_.target.kind -notcontains 'example' -and $_.target.name -notin 'boot', 'real' } |
   ForEach-Object { Copy-Item $_.executable ('{0}\test-{1}-{2}' -f $inside, $_.target.name, $_.target.kind[0]) }
-New-Image tests-inside $first (Get-ChildItem $inside).FullName
+New-Image tests-inside.img $now $first (Get-ChildItem $inside).FullName
 Run cargo test --locked -p os-shell --test boot --no-run
+# A newer system, and one that is ours but does not start.
+New-Image newer.update ($now + 86400) "target\$linux\release\os-shell" @()
+New-Image broken.update ($now + 86401) scripts\appliance.ps1 @()
 
 # Both virtual machines run at the same time.
 $log = "$out\inside.log"

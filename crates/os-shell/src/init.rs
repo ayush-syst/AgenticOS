@@ -2,7 +2,7 @@
 //! It is the only part that runs as root. The window and the service run as the user "Mascot".
 use crate::disk::{self, Disk};
 use crate::keys_on_disk::{Keys, Kind, recovery_code};
-use crate::net;
+use crate::{net, update};
 use std::ffi::CStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -20,11 +20,13 @@ use zeroize::Zeroizing;
 const USER: u32 = 1000;
 const DATA: &str = "/data";
 const FOLDER: &str = "/home/Mascot";
-const RUN: &str = "/run/mascot";
+pub const RUN: &str = "/run/mascot";
 /// From now on nothing new may start.
 pub static ENDING: AtomicBool = AtomicBool::new(false);
 /// The window ends with this number when the user wants the computer to sleep.
 pub const SLEEP: i32 = 3;
+/// And with this one when the user wants the newer system.
+pub const INSTALL: i32 = 4;
 
 /// Never returns: a computer whose first process ends just stops.
 pub fn run() -> ! {
@@ -39,16 +41,21 @@ pub fn run() -> ! {
     {
         off(); // the power button on the password screen
     }
+    std::thread::spawn(update::watch);
     // The service goes on while the window is closed for the sleep, so no task is lost.
-    while keep_running(|| user("/init", "shell")) == SLEEP {
+    let end = loop {
+        let end = keep_running(|| user("/init", "shell"));
+        if end != SLEEP {
+            break end;
+        }
         let Some(d) = &mut disk else {
             sleep(); // there is no password to ask for
             continue;
         };
         if !open(d, true) {
-            break;
+            break 0;
         }
-    }
+    };
     end_all();
     // Root never reads what the user's programs wrote. So the check runs as the user, too.
     if let Err(e) = user("/init", "check-log").status() {
@@ -56,6 +63,14 @@ pub fn run() -> ! {
     }
     if disk.is_some() {
         disk::close();
+    }
+    if end == INSTALL {
+        match update::install() {
+            Ok(()) => println!("update: it is in"),
+            Err(e) => println!("update: {e}"),
+        }
+        println!("starting again");
+        stop(libc::RB_AUTOBOOT);
     }
     off()
 }
@@ -214,6 +229,8 @@ pub fn prepare() -> Result<(), String> {
         fs::create_dir_all(at.to_str().unwrap_or_default()).map_err(|e| e.to_string())?;
         mount(kind, at).map_err(|e| format!("{at:?}: {e}"))?;
     }
+    // The kernel lets everybody write here. A link in here could lead root to another file.
+    fs::set_permissions("/run", fs::Permissions::from_mode(0o755)).map_err(|e| format!("/run: {e}"))?;
     // No keys that reach the kernel past our window.
     fs::write("/proc/sys/kernel/sysrq", "0").map_err(|e| format!("sysrq: {e}"))?;
     const KDSKBMODE: u32 = 0x4B45;
@@ -261,7 +278,8 @@ pub fn user(program: &str, arg: &str) -> Command {
     c
 }
 
-/// Starts the program again whenever it crashes. Gives 0 or `SLEEP` when it ends on purpose.
+/// Starts the program again whenever it crashes. Gives 0, `SLEEP` or `INSTALL` when it ends on
+/// purpose.
 pub fn keep_running(program: impl Fn() -> Command) -> i32 {
     loop {
         match program().spawn() {
@@ -274,7 +292,7 @@ pub fn keep_running(program: impl Fn() -> Command) -> i32 {
                         None => break None,
                     }
                 };
-                if let Some(end @ (0 | SLEEP)) = end {
+                if let Some(end @ (0 | SLEEP | INSTALL)) = end {
                     return end;
                 }
                 println!("window: it ended, starting it again");
@@ -312,11 +330,15 @@ fn end_all() {
 
 pub fn off() -> ! {
     println!("turning off");
+    stop(libc::RB_POWER_OFF)
+}
+
+fn stop(how: i32) -> ! {
     // SAFETY: all calls take plain numbers.
     unsafe {
         libc::tcdrain(1); // the serial line is slow
         libc::sync();
-        libc::reboot(libc::RB_POWER_OFF);
+        libc::reboot(how);
     }
     loop {
         std::thread::park();

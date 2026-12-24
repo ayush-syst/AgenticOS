@@ -165,7 +165,21 @@ Acceptance tests, with the real image:
 
 Edge cases: on the password screen it sleeps after one minute without a key, on battery. One wrong reading of the battery does not turn it off. The recovery code also opens it after sleep, and then the user must choose a new password.
 
-Later milestones of Phase 1: Wi-Fi, sound and voice, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
+#### Milestone 6 — Signed updates
+
+A new version comes on a disk that somebody connects. There is no update server, because that needs an account.
+
+Acceptance tests, with the real image:
+
+1. A disk with a newer version of ours is connected. The board says so, with its date. Nothing changes without a click.
+2. After the click it puts the new version in and starts again. The user's data is still there.
+3. A version that we did not sign, that is damaged, or that is not newer is never offered.
+4. The power goes away while it writes the new version. The computer still starts.
+5. A new version that does not start: after three tries the old one comes back, and the bad one is not offered again. The same happens at once when somebody changes the installed version.
+
+Edge cases: a disk that our image builder did not make is never written. Neither is one that is read-only. Two disks with the same system: nothing is written, because the right one is not clear.
+
+Later milestones of Phase 1: Wi-Fi, sound and voice, a controlled web view, coding workers in a strong box, and the reference laptop.
 
 ### Phase 2 — Our Rust OS
 

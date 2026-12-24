@@ -56,6 +56,10 @@ mod inside {
         }
         failed.extend(crashes().err());
         failed.extend(closed().err());
+        // Our first process writes there.
+        if fs::metadata("/run").map_or(0o777, |m| std::os::unix::fs::MetadataExt::mode(&m)) & 0o022 != 0 {
+            failed.push("everybody can write in /run".into());
+        }
         if failed.is_empty() { Ok(()) } else { Err(failed.join(", ")) }
     }
 
