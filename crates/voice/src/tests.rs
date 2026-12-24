@@ -134,6 +134,33 @@ fn a_human_voice_is_understood_and_silence_gives_no_words() {
     }
 }
 
+/// Our own code for the appliance hears what the maker's library hears.
+#[test]
+fn our_own_ears_hear_the_same() {
+    let start = Instant::now();
+    let ears = own::Ears::load(&ears_folder()).unwrap();
+    println!("loaded in {:?}", start.elapsed());
+    let sound = mic::read_wav(&ears_folder().join("test-voice.wav")).unwrap();
+    let hear = |sound: &[f32]| {
+        let (tx, rx) = mpsc::channel();
+        sound.chunks(RATE / 50).for_each(|p| tx.send(p.to_vec()).unwrap());
+        drop(tx);
+        let start = Instant::now();
+        let words = ears.follow(&rx, &mut vec![], |_| {}).unwrap();
+        println!("{} s of sound in {:?}: {words}", sound.len() / RATE, start.elapsed());
+        words
+    };
+    for seconds in [3, 25] {
+        let part = &sound[..RATE * seconds];
+        let (ours, theirs) = (plain(&hear(part)), plain(&follow(&self::ears(), part).0));
+        println!("the maker's library: {}", theirs.join(" "));
+        assert!(mistakes(&theirs, &ours) * 20 <= theirs.len(), "more than 1 word in 20 is different");
+    }
+    for (what, quiet) in [("silence", vec![0.0; RATE * 3]), ("room noise", noise(0.001, 3.0)), ("loud noise", noise(0.05, 3.0)), ("nothing", vec![])] {
+        assert_eq!(hear(&quiet), "", "{what}");
+    }
+}
+
 /// The folder has the user's name in it, and the library reads only simple letters.
 #[test]
 fn ears_load_from_a_folder_with_any_letters() {

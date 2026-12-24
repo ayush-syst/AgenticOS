@@ -1,5 +1,8 @@
 //! Checks the sound itself, so a bad microphone is not mistaken for a bad speaker.
-use crate::mic::RATE;
+/// Numbers of sound in one second.
+pub const RATE: usize = 16_000;
+/// Which advice fits: the first is for Windows, and the second for the appliance.
+const HERE: usize = if cfg!(windows) { 0 } else { 1 };
 
 /// All in decibels. 0 is the loudest possible, -60 is a quiet room.
 #[derive(Debug, Clone, Copy)]
@@ -18,7 +21,7 @@ fn db(x: f32) -> f32 {
     20.0 * x.max(1e-6).log10()
 }
 
-fn loudness(piece: &[f32]) -> f32 {
+pub fn loudness(piece: &[f32]) -> f32 {
     db((piece.iter().map(|x| x * x).sum::<f32>() / piece.len().max(1) as f32).sqrt())
 }
 
@@ -61,21 +64,27 @@ impl Boost {
 }
 
 impl Sound {
+    /// Between the voice and the room. `None`: they are too close.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn middle(&self) -> Option<f32> {
+        (self.speech - self.noise > 10.0).then_some((self.speech + self.noise) / 2.0)
+    }
+
     /// `heard` says whether any words came out.
     pub fn advice(&self, heard: bool) -> Option<&'static str> {
         if self.seconds < 0.4 {
             return Some("That was too short. Hold the button while you talk.");
         }
         if self.peak < -75.0 {
-            return Some("The microphone gives no sound at all. It may be muted or switched off. Look in Windows Settings > System > Sound.");
+            return Some(["The microphone gives no sound at all. It may be muted or switched off. Look in Windows Settings > System > Sound.", "The microphone gives no sound at all. It may be muted or switched off."][HERE]);
         }
         if self.cut > 0.002 {
-            return Some("The sound is too loud and breaks up. Move back a little, or turn the microphone down in Windows Settings > System > Sound.");
+            return Some(["The sound is too loud and breaks up. Move back a little, or turn the microphone down in Windows Settings > System > Sound.", "The sound is too loud and breaks up. Move back a little."][HERE]);
         }
         let above = self.speech - self.noise;
         match heard {
             false if above < 10.0 => Some("I heard no voice, only the room. Hold the button while you talk."),
-            false if self.speech < -50.0 => Some("I heard something, but it was too quiet. Come closer, or turn the microphone up in Windows Settings > System > Sound."),
+            false if self.speech < -50.0 => Some(["I heard something, but it was too quiet. Come closer, or turn the microphone up in Windows Settings > System > Sound.", "I heard something, but it was too quiet. Come closer."][HERE]),
             false => Some("I did not hear any words. Please try again."),
             true if above < 10.0 => Some("It is noisy around you, so please check the words."),
             true if self.speech < -58.0 => Some("Your voice was very quiet, so please check the words. It helps to come closer."),

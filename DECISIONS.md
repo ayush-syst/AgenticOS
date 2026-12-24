@@ -254,6 +254,18 @@ What it does not protect yet:
 - An update does not replace the loader.
 - Three starts that end at the password screen also count as "it does not work". Then the old version comes back. No data is lost.
 
+## 23. The appliance hears with our own code
+
+| Question | Decision | Why |
+|---|---|---|
+| Which speech model? | The same as in the Windows app: Moonshine v2 Small Streaming (entry 12). Its files are in the image, 142 MB | It is good, free (MIT licence), and already here |
+| What runs it? | Our own Rust code (`crates/voice/src/model.rs` and `own.rs`, about 900 lines). It reads the model files and does their 45 kinds of steps | The maker's library is made for other systems and brings 24 MB of code by others. Ours needs nothing. A test compares both on the same recording |
+| Is it fast enough? | Yes. In the virtual machine with two processor cores, the words come about 2 seconds after letting go | |
+| Who reads the microphone? | The window, straight from the kernel, and only while the user holds **Talk** | No sound server is needed. **Weak point:** the service runs as the same user, so it could open the microphone, too. That ends with the walls between the two |
+| Where does the sound come from in the virtual machine? | From the microphone of Windows, through QEMU | Windows opens it only while the appliance listens |
+
+A real laptop needs more: other drivers, and the volume of its microphone. That comes with the reference laptop.
+
 ## Needs Ayush
 
 Nothing right now.

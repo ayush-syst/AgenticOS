@@ -75,10 +75,15 @@ function Build-Image {
   $env:MASCOT_KEY = Run cargo run --locked --release -q -p os-image '--' key keys\system.key
   Run cargo build --locked --release -p os-shell --bin os-shell --target $linux
   Run cargo build --locked --release -p os-boot --target x86_64-unknown-uefi
-  New-Image mascot-os.img $now "target\$linux\release\os-shell" @()
+  # The speech model, without the parts for Windows.
+  & scripts\get-ears.ps1
+  if (Test-Path "$out\ears") { Remove-Item "$out\ears" -Recurse }
+  New-Item -ItemType Directory "$out\ears" | Out-Null
+  Copy-Item ears\*.ort, ears\tokenizer.bin, ears\LICENSE-moonshine.txt "$out\ears"
+  New-Image mascot-os.img $now "target\$linux\release\os-shell" @("$out\ears")
 }
 
-# The virtual machine: no sound, and the image is read-only. It uses the processor's
+# The virtual machine. The image is read-only. It uses the processor's
 # help for virtual machines when Windows already offers it, and works without. With that help, this
 # QEMU hangs as soon as a window shows its usual screen (VGA), so it gets another one (virtio).
 function Get-Machine($name) {
@@ -110,6 +115,8 @@ function New-Disk($path, $size) {
   } finally { $file.Close() }
   Move-Item "$path.new" $path
 }
+# The microphone of the laptop. Windows opens it only while the user holds "Talk".
+$sound = '-audiodev', 'dsound,id=sound', '-device', 'virtio-sound-pci,audiodev=sound'
 $qemu = "$PWD\base\qemu\qemu-system-x86_64.exe"
 
 Get-Base
@@ -123,12 +130,12 @@ if ($do -eq 'start') {
   # QEMU would let two virtual machines write to one disk, and that destroys it.
   try { [IO.File]::Open("$PWD\disk\mascot.img", 'Open', 'ReadWrite', 'None').Close() }
   catch { throw 'MascotOS is running already, or another program uses disk\mascot.img.' }
-  Run $qemu @(Get-Machine mascot-os) @cable -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
+  Run $qemu @(Get-Machine mascot-os) @cable @sound -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
   return
 }
 
 # Test 8: the tests of the shared core inside the appliance, and crashes of the window and the service.
-$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell' | ForEach-Object { '-p', $_ }
+$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell', 'voice' | ForEach-Object { '-p', $_ }
 $built = Run cargo test --locked --release @core --target $linux --no-run --message-format=json | ForEach-Object { try { $_ | ConvertFrom-Json } catch {} } | Where-Object executable
 $inside = "$out\inside"
 if (Test-Path $inside) { Remove-Item $inside -Recurse -Force }
@@ -154,7 +161,15 @@ try {
   $env:MASCOT_DISK = "$PWD\$out\test-disk.img"
   $env:MASCOT_QEMU = (@($qemu) + (Get-Machine mascot-os)) -join "`n"
   $env:MASCOT_IMAGE = "$PWD\$out\mascot-os.img"
-  Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture
+  # Somebody who talks to the appliance.
+  Add-Type -AssemblyName System.Speech
+  $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+  $voice.SetOutputToWaveFile("$PWD\$out\talk.wav", (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 48000, 'Sixteen', 'Mono'))
+  $voice.Speak('How much battery and storage do I have?')
+  $voice.Dispose()
+  $env:MASCOT_TALK = "$PWD\$out\talk.wav"
+  # Each virtual machine takes 1 GB, so only a few run at the same time.
+  Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture --test-threads=4
   [void]$machine.WaitForExit(300000)
 } finally {
   if (-not $machine.HasExited) { $machine.Kill() }
@@ -162,7 +177,7 @@ try {
 # The image in a real window, as "start" shows it.
 $log2 = "$out\window.log"
 if (Test-Path $log2) { Remove-Item $log2 }
-$options = @(Get-Machine mascot-os) + $cable + @('-name', 'MascotOS', '-serial', "file:$log2")
+$options = @(Get-Machine mascot-os) + $cable + $sound + @('-name', 'MascotOS', '-serial', "file:$log2")
 $machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru
 try {
   $end = (Get-Date).AddSeconds(60)

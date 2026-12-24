@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 1, milestones 1 to 6 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 to 7 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
 use os_update::Tries;
@@ -204,16 +204,24 @@ impl Vm {
         }
     }
 
-    fn click(&mut self, x: usize, y: usize) {
+    fn point(&mut self, x: usize, y: usize) {
         let s = self.screen();
         let place = |at: usize, all: usize| at * 0x7fff / all;
         let moves = [("x", place(x, s.width)), ("y", place(y, s.dots.len() / s.width))];
         let events: Vec<_> = moves.iter().map(|(axis, value)| json!({"type": "abs", "data": {"axis": axis, "value": value}})).collect();
         self.tell("input-send-event", json!({"events": events}));
-        for down in [true, false] {
-            std::thread::sleep(Duration::from_millis(150));
-            self.tell("input-send-event", json!({"events": [{"type": "btn", "data": {"button": "left", "down": down}}]}));
-        }
+    }
+
+    fn click(&mut self, x: usize, y: usize) {
+        self.hold((x, y), true);
+        self.hold((x, y), false);
+    }
+
+    /// Presses the mouse button there, or lets it go.
+    fn hold(&mut self, (x, y): (usize, usize), down: bool) {
+        self.point(x, y);
+        std::thread::sleep(Duration::from_millis(150));
+        self.tell("input-send-event", json!({"events": [{"type": "btn", "data": {"button": "left", "down": down}}]}));
     }
 
     fn says(&mut self, words: &str) {
@@ -975,4 +983,47 @@ fn a_bad_new_version_does_no_harm() {
     let serial = vm.off();
     assert_eq!(version(&serial), now);
     assert!(!serial.contains("update: there is"), "{serial}");
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn it_hears_what_somebody_says() {
+    // QEMU plays a file in place of the microphone, and then silence.
+    let talk = std::fs::read(std::env::var("MASCOT_TALK").expect("start this with scripts\\appliance.ps1 test")).unwrap();
+    let start = talk.windows(4).position(|w| w == b"data").unwrap() + 8;
+    let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("talk.raw");
+    std::fs::write(&sound, &talk[start..]).unwrap();
+    let seconds = Duration::from_secs_f32((talk.len() - start) as f32 / 96_000.0);
+    // SAFETY: the other tests do not look at these two.
+    unsafe {
+        std::env::set_var("SDL_AUDIODRIVER", "disk");
+        std::env::set_var("SDL_DISKAUDIOFILEIN", &sound);
+    }
+    let card = "sdl,id=sound,in.frequency=48000,in.channels=1,in.format=s16";
+    let mut vm = Vm::start_with("hears", None, &["-audiodev", card, "-device", "virtio-sound-pci,audiodev=sound"]);
+    vm.board();
+    let button = (700, 753);
+    // Where something blue begins at the bottom: the bar that shows the sound, or the Send button.
+    let blue = |vm: &mut Vm| {
+        let mut s = vm.screen();
+        s.dots.drain(..s.width * 740);
+        s.area(BODY).map(|a| a.0)
+    };
+    vm.hold(button, true);
+    vm.until("the sound arrives", |vm| blue(vm).is_some());
+    std::thread::sleep(seconds);
+    vm.picture("1-talking");
+    std::thread::sleep(Duration::from_millis(500));
+    vm.hold(button, false);
+    let start = Instant::now();
+    // The words are in the box, and nothing runs before the user sends them.
+    vm.until("the words in the box", |vm| blue(vm).is_some_and(|left| left > 1100));
+    println!("the words came after {:?}", start.elapsed());
+    vm.picture("2-heard");
+    let serial = vm.serial();
+    assert!(!serial.contains("task 1") && !serial.contains("storage"), "{serial}");
+    vm.write("");
+    vm.state("Done");
+    vm.picture("3-done");
+    vm.off();
 }
