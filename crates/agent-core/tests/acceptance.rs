@@ -621,7 +621,8 @@ fn a_disconnected_model_stays_disconnected() {
     assert_eq!(rig.finish(rig.ask(haiku)).status, Status::Failed);
     assert_eq!(rig.model_calls(), calls);
 
-    assert!(matches!(rig.call(Request::FindModel), Reply::Ok));
+    let r = rig.call(Request::FindModel);
+    assert!(matches!(r, Reply::Ok), "{r:?}");
     assert!(rig.snapshot().model.is_some());
 }
 

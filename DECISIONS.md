@@ -2,6 +2,26 @@
 
 Each entry says what was decided and why. The newest rules win.
 
+## 0. Permanent rule: Ayush's main laptop stays a normal Windows laptop
+
+Ayush set this rule on 24 December 2026. It holds for **all phases** and stands above every other decision here.
+
+**Never, on Ayush's main laptop:**
+
+- erase or replace Windows
+- format or repartition a disk
+- set up dual-boot
+- change the Windows boot setup
+
+Ayush must always be able to use normal Windows.
+
+| Phase | Where it may run |
+|---|---|
+| Phase 0 | As a normal Windows app |
+| Phases 1, 2 and 3, all OS work | Only in QEMU or another virtual machine, from a USB/live image that **does not install**, or on a spare/reference laptop |
+
+This rule changes only if Ayush approves it in clear words, **after** a backup was made and checked. No worker, model, script or document can give that approval.
+
 ## 1. Our Rust manager is in charge. Claude Code is not the brain.
 
 Ayush set this rule on 24 December 2026.
@@ -82,7 +102,16 @@ Removing the Mascot always keeps Ayush's own files. It asks before it deletes th
 
 Another program that already runs in Ayush's own Windows account could press the buttons in our window or use the service, as it could with any other app. Workers are kept from this: they get no shell, and new code runs in the low-integrity box. A full fix needs our own OS (Phase 1 and 2).
 
+## 15. The tests run by themselves
+
+When Claude Code finishes work in this project, a hook runs `cargo test`. If a test fails, Claude is sent back once to fix it. If it still fails, Ayush sees a message. The hook skips the run when the code is the same as when the tests last passed. See `.claude/settings.json` and `scripts/test-hook.sh`.
+
+## 16. Decided by Ayush on 24 December 2026
+
+- **The GitHub project stays public for now**, so that Muse can check it.
+- **No license yet.** So nobody may reuse the code. People can only read it.
+- **The final name comes later.** "Mascot OS" is a placeholder.
+
 ## Needs Ayush
 
-- **License.** This is a legal choice, so none is set. Until then nobody else may reuse the code.
-- **Final name.** "Mascot OS" is a placeholder.
+- **The planning model.** Nothing is downloaded until Ayush approves one by name.

@@ -27,9 +27,9 @@ fn ollama() -> String {
     std::env::var("MASCOT_OLLAMA").unwrap_or_else(|_| "http://127.0.0.1:11434".into())
 }
 
-fn agent(limit: Duration) -> ureq::Agent {
+fn agent(connect: Duration, answer: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-    ureq::Agent::config_builder().timeout_global(Some(limit)).max_redirects(0).tls_config(tls).build().into()
+    ureq::Agent::config_builder().timeout_connect(Some(connect)).timeout_global(Some(answer)).max_redirects(0).tls_config(tls).build().into()
 }
 
 impl ModelConfig {
@@ -55,7 +55,9 @@ impl ModelConfig {
     /// A model that Ollama already has on this computer.
     pub fn find_local() -> Option<ModelConfig> {
         let url = ollama();
-        let tags: Value = agent(Duration::from_millis(700)).get(format!("{url}/api/tags")).call().ok()?.body_mut().read_json().ok()?;
+        // No Ollama shows at once, because nothing accepts the call. A busy one gets time to answer.
+        let ask = agent(Duration::from_millis(700), Duration::from_secs(5));
+        let tags: Value = ask.get(format!("{url}/api/tags")).call().ok()?.body_mut().read_json().ok()?;
         tags["models"].as_array()?.iter().filter(|m| m["remote_host"].is_null() && m["remote_model"].is_null()).find_map(|m| {
             let model = m["name"].as_str()?.to_string();
             let found = ModelConfig { name: format!("{model} on this computer"), url: url.clone(), model, key: None };
@@ -80,7 +82,8 @@ impl ModelConfig {
         let (tx, rx) = mpsc::channel();
         // On its own thread, so "stop" does not wait for a slow model.
         std::thread::spawn(move || {
-            let mut req = agent(Duration::from_secs(180)).post(url);
+            let limit = Duration::from_secs(180);
+            let mut req = agent(limit, limit).post(url);
             if let Some(k) = key {
                 req = req.header("Authorization", format!("Bearer {}", k.trim()));
             }

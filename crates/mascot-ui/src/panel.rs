@@ -210,7 +210,7 @@ impl App {
             if talk.drag_started() || talk.is_pointer_button_down_on() {
                 self.start_listening(ui.ctx());
             }
-            if self.voice.held.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+            if self.voice.held.is_some() && ui.input(|i| let_go(&i.pointer)) {
                 self.stop_listening();
             }
             let width = ui.available_width() - 66.0;
@@ -593,3 +593,33 @@ impl App {
 
 /// The small window must have room for the lamp's glow.
 const _: () = assert!(SMALL.y > 36.0 * 3.4);
+
+/// True when the user no longer holds the mouse button on our window. Nobody tells us about a
+/// "let go" outside the window, so leaving it counts too. Otherwise the microphone stays on.
+fn let_go(p: &PointerState) -> bool {
+    !p.primary_down() || !p.has_pointer()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Modifiers, PointerButton, RawInput};
+
+    #[test]
+    fn the_microphone_stops_when_the_button_is_let_go_or_the_mouse_leaves() {
+        let press = |pressed| Event::PointerButton { pos: pos2(5.0, 5.0), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let after = |last: Option<Event>| {
+            let ctx = Context::default();
+            let mut gone = false;
+            for events in [vec![Event::PointerMoved(pos2(5.0, 5.0)), press(true)], last.into_iter().collect()] {
+                let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| gone = ui.input(|i| let_go(&i.pointer)));
+                out.textures_delta.clear();
+            }
+            gone
+        };
+        assert!(!after(None), "still held");
+        assert!(after(Some(press(false))));
+        // Windows does not tell us about a "let go" outside the window.
+        assert!(after(Some(Event::PointerGone)));
+    }
+}

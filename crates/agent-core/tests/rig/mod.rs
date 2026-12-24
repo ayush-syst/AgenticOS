@@ -341,6 +341,7 @@ impl Model {
         let evil = Mutex::new(0);
         let url = serve(move |head, body| {
             if head.starts_with("GET /api/tags") {
+                std::thread::sleep(Duration::from_secs(1)); // like a busy computer
                 let list = r#"{"models":[{"name":"big:120b-cloud","remote_host":"https://ollama.com:443"},{"name":"renamed","remote_model":"big"},{"name":"local-mock"}]}"#;
                 return ("application/json", list.into());
             }

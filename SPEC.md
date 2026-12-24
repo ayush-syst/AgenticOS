@@ -191,7 +191,7 @@ Ayush is non-technical. Do not ask him technical questions.
 - Make sensible technical decisions yourself, document them in `DECISIONS.md`, and keep `PROGRESS.md` updated in very simple words.
 - Test everything. Fix errors. Continue other work when blocked.
 - Only stop to ask Ayush about money, accounts/passwords, legal/company details, final product name, publishing, or destructive actions.
-- Do not wipe, dual-boot or repartition Ayush's laptop. Phase 0 runs on Windows. OS experiments use QEMU/VM only.
+- **Permanent rule for all phases (24 December 2026):** never erase, replace, repartition, format or dual-boot Ayush's main laptop, and never change its Windows boot setup. Phase 0 runs as a Windows app. Phase 1, 2 and 3 OS work runs only in QEMU/VM, from a non-installing USB/live image, or on a spare/reference laptop. Only Ayush can change this, explicitly, after a verified backup.
 - Do not use real money. Wallet is test mode only.
 - Do not publish, post, upload, buy or create accounts without Ayush's explicit go-ahead.
 - Explain progress simply: what works, what does not, what Ayush should click next.

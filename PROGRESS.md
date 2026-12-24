@@ -2,6 +2,15 @@
 
 Last updated: 24 December 2026. Phase 0, the Windows prototype, works.
 
+## Your laptop is safe: permanent rule
+
+**Your main laptop always stays a normal Windows laptop.** This holds for all phases.
+
+- We never erase, replace, format or split up your disk. We never set up dual-boot. We never change how Windows starts.
+- **Phase 0** is a normal Windows app. You can remove it like any other app.
+- **Phases 1, 2 and 3** run only in a virtual machine, from a USB stick that does not install anything, or on a spare laptop.
+- Only you can change this rule, in clear words, after a backup was made and checked.
+
 ## Who is in charge
 
 **Our own Rust program is the manager.** It decides what happens. It plans, checks the rules, asks you, guards the wallet, keeps the memory and writes the log.
@@ -17,6 +26,8 @@ Last updated: 24 December 2026. Phase 0, the Windows prototype, works.
 2. Windows may show a blue warning, because the program is not signed. Click **More info**, then **Run anyway**.
 3. Say Yes. The blue mascot appears at the bottom right. Click it.
 4. Follow the list in [docs/DEMO.md](docs/DEMO.md). It takes about 10 minutes.
+
+To get a newer version: double-click the new **MascotSetup**. It keeps your memory and receipts.
 
 To remove it: Windows Settings > Apps > Mascot > Uninstall.
 
@@ -36,24 +47,27 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 
 ## What does not work yet
 
-- **Free talk.** "Write me a poem" needs a planning model, and none is connected. The mascot says so. To fix it, you can let me download a free model, or connect a cheap online one.
+- **Free talk.** "Write me a poem" needs a planning model, and none is connected. The mascot says so. I proposed a free one. I download it only after your yes.
 - **Real sending and posting.** There is no email or blog account. The mascot makes a draft, and you press Send.
 - **Real money.** Test money only, as you asked.
 - **Codex.** It is not installed here, so I tested it only with a stand-in.
-- **Your voice.** It understands a computer voice, and holding **Talk** turns the microphone on. Nobody has tried it with a real person yet. Wait for "Listening" before you talk.
+- **Your voice.** It understands a computer voice, and holding **Talk** turns the microphone on. Nobody has tried it with a real person yet. Wait for "Listening" before you talk. Keep the mouse on the window while you hold the button, because leaving the window turns the microphone off.
 - **The box for new code is not perfect.** Code that Claude made cannot change your files when its tests run. But it can read them and use the internet. The mascot tells you this before you say yes.
 - **It is not an operating system yet.** That is Phase 1 and 2.
 
 ## Checked on this laptop
 
-- All automatic tests pass.
+- All automatic tests pass. They now also run by themselves each time Claude finishes a change.
 - All 7 tests from the plan passed in the real window, with the real Claude Code and the real Chrome.
 - Install, update and uninstall work without administrator rights.
 - A code review and a security review are done, and the problems they found are fixed.
 
 ## I need you for
 
-1. **The planning model:** a free download, or an online one with a key.
-2. **The final name.** "Mascot OS" is a placeholder.
-3. **The license.** This is a legal choice. Until you choose, nobody else may use the code.
-4. **Public or private.** The project on GitHub is public now, so anybody can read the plan.
+**The planning model:** say yes or no to the free download.
+
+You already decided:
+
+- The project on GitHub stays public for now, so Muse can check it.
+- No license yet, so nobody may reuse the code.
+- The final name comes later. "Mascot OS" is a placeholder.
