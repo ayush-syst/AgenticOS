@@ -203,7 +203,9 @@ fn drivers(manager: &Handle) -> Answer<()> {
         for line in [&mut picture.line, &mut keys, &mut mouse] {
             let p = line.program.take().unwrap();
             break_it(&p, mistake);
-            ended(&p)?;
+            // Who sleeps makes no mistake, so this wakes it.
+            let _ = send(&line.to, b"", vec![]);
+            assert_eq!(ended(&p)?.why, if mistake { why::FAULT } else { why::STOPPED });
         }
         keys.again()?;
         mouse.again()?;

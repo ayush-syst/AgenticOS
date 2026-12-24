@@ -466,6 +466,19 @@ Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kerne
 
 **What we know is still open** (milestone 10): programs always lie at the same addresses, which helps an attacker. There is no protection yet against reading the kernel's memory through faults of the processor itself (Meltdown and its relatives).
 
+## 34. Drivers are normal programs
+
+| Question | Decision | Why |
+|---|---|---|
+| What does the kernel know about devices? | Four things: ports, memory of a device, memory that a device may read, and interrupts. Each is a handle | The kernel stays small, and a driver gets only its own device |
+| Who gives them out? | The first program. It finds the devices, starts the drivers and starts them again | One place decides, and it is not in the kernel |
+| What happens when a driver ends? | Its device is made quiet. Then the driver starts again, each time after a longer wait. After six quick ends in a row it stays off | A mistake at the start would else use the processor for ever |
+| What do programs notice of that? | Their channel closes. They ask for the new driver and repeat their last order. The same order twice does no harm | The driver has nothing in its memory that somebody could lose |
+| Which devices? | Those of our virtual machine: "virtio" disk and mouse, the PC keyboard, and the picture that the firmware set up | The tests need them now. A real laptop needs others (milestone 11) |
+| Where are the drivers? | All in one file with the first program. Each start gives it a name | One small file. What a driver may do comes from its handles, not from its file |
+
+**Still open** (milestone 10): a device can write to any place of the memory, so an evil driver could use its device for that. SPEC.md says more.
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.
