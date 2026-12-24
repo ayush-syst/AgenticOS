@@ -266,6 +266,15 @@ What it does not protect yet:
 
 A real laptop needs more: other drivers, and the volume of its microphone. That comes with the reference laptop.
 
+## 24. The appliance reads websites, but it has no browser
+
+| Question | Decision | Why |
+|---|---|---|
+| How does it show a website? | Our own small reader (`crates/tool-runtime/src/reader.rs`). It shows the words and the links | A real browser engine is hundreds of megabytes of code by others, and most attacks come through the code of pages. Reading needs none of that |
+| What can a page do? | Nothing. Its code does not run, cookies are not kept, and nothing is typed or sent | Then a bad page can only show wrong words. The planning model treats them as information, and the rules check each step |
+| Can a website reach the laptop or the home network? | No. The appliance checks each address after it looked up the name, also when a website sends it on. A page there opens only after the user saw its address and said yes | In the virtual machine, 10.0.2.2 is the laptop itself |
+| What does not work? | Pages that need a login, a robot check or their own code. Searching the whole web | "Research" and a topic still looks in Wikipedia. A full browser is a later milestone, as SPEC.md says |
+
 ## Needs Ayush
 
 Nothing right now.

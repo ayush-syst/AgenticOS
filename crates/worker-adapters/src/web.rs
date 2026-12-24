@@ -1,8 +1,11 @@
 //! The way to the internet. Windows brings its own encryption. The appliance has none, so there
 //! our program brings one, and Mozilla's list of the offices that may sign certificates.
 use ureq::Agent;
-use ureq::config::ConfigBuilder;
+use ureq::config::{Config, ConfigBuilder};
+use ureq::http::Uri;
 use ureq::typestate::AgentScope;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 /// Checks every certificate. The appliance needs a processor with AVX2 (about 2014 or later).
 #[cfg(windows)]
@@ -27,6 +30,43 @@ fn trusting(http: ConfigBuilder<AgentScope>, offices: ureq::tls::RootCerts) -> R
         .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_graviola::default_provider()))
         .root_certs(offices);
     Ok(http.tls_config(tls.build()).build().into())
+}
+
+/// Reads websites for the web view. Without `home`, it never connects to this computer or the
+/// home network, also when a name on the internet leads there.
+pub fn visitor(http: ConfigBuilder<AgentScope>, home: bool) -> Result<Agent, String> {
+    Ok(Agent::with_parts(agent(http)?.config().clone(), DefaultConnector::default(), Outside { home }))
+}
+
+#[derive(Debug)]
+struct Outside {
+    home: bool,
+}
+
+impl Resolver for Outside {
+    fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let all = DefaultResolver::default().resolve(uri, config, timeout)?;
+        let mut good = self.empty();
+        all.iter().filter(|a| self.home || !policy_engine::is_local_ip(a.ip())).for_each(|a| good.push(*a));
+        if good.is_empty() {
+            return Err(ureq::Error::Other("this name leads to this computer or your home network".into()));
+        }
+        Ok(good)
+    }
+}
+
+#[cfg(test)]
+mod home {
+    use super::*;
+
+    #[test]
+    fn a_name_that_leads_home_is_refused() {
+        let http = || Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(5)));
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let visit = |home| visitor(http(), home).unwrap().get(format!("http://localhost:{port}/")).call().unwrap_err().to_string();
+        assert!(visit(false).contains("home network"));
+        assert!(!visit(true).contains("home network"), "the user said yes");
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

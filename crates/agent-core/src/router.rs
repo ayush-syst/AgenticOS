@@ -63,7 +63,7 @@ fn is_web(word: &str) -> bool {
 
 /// Tried from top to bottom. The first match wins.
 static RULES: LazyLock<Vec<(Regex, Make)>> = LazyLock::new(|| {
-    let rules: [(&str, Make); 26] = [
+    let rules: [(&str, Make); 27] = [
         (r"^(stop|cancel|halt|abort)( (it|that|this|now|everything|all|please|the task|working))*$", |_| Some(Route::Stop)),
         (r"^(freeze|lock|block) (the |my )?(wallet|payments?)$|^kill switch( on)?$", |_| Some(Route::Freeze(true))),
         (r"^(unfreeze|unlock|unblock) (the |my )?(wallet|payments?)$|^kill switch off$", |_| Some(Route::Freeze(false))),
@@ -104,6 +104,8 @@ static RULES: LazyLock<Vec<(Regex, Make)>> = LazyLock::new(|| {
             go(Intent::WebTask { goal: part(c, 1).trim_start_matches(',').trim().into() })
         }),
         (r"^((?:go to|visit|open) (\S+)(?:,? .*)?)$", |c| if is_web(&part(c, 2)) { go(Intent::WebTask { goal: part(c, 1) }) } else { None }),
+        // On the page that is open.
+        (r"^(click (?:on )?.+)$", |c| go(Intent::WebTask { goal: part(c, 1) })),
         (r"^(?:search(?: the web| the internet| online)?(?: for)?|google) (.+)$", |c| go(Intent::WebTask { goal: format!("search for {}", part(c, 1)) })),
         (r"^(?:summari[sz]e|explain) (?:(?:this|the|my) )?(?:file ?)?(.*)$", |c| {
             let path = part(c, 1);
@@ -228,6 +230,7 @@ mod tests {
             ("use codex to build a todo app", MakeProject { worker: Some(Worker::Codex), job: s("build a todo app") }),
             ("Please make me a website for my shop", MakeProject { worker: None, job: s("make me a website for my shop") }),
             ("Research solar eclipses and make a summary file.", Research { topic: s("solar eclipses") }),
+            ("Click Learn more.", WebTask { goal: s("Click Learn more") }),
             ("Research cats and dogs", Research { topic: s("cats and dogs") }),
             ("Order a pizza for me.", OrderPizza),
             ("Pay ₹1,250.50 to Test Shop for a pen", pay("a pen", "Test Shop", Some(1250.5))),

@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 1, milestones 1 to 7 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 to 8 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
 use os_update::Tries;
@@ -195,9 +195,11 @@ impl Vm {
                 '@' => "2".into(),
                 '\t' => "tab".into(),
                 '-' => "minus".into(),
+                '/' => "slash".into(),
+                ':' => "semicolon".into(),
                 c => c.to_ascii_lowercase().to_string(),
             };
-            let shift = (c.is_ascii_uppercase() || c == '@').then_some("shift");
+            let shift = (c.is_ascii_uppercase() || "@:".contains(c)).then_some("shift");
             let keys: Vec<_> = shift.into_iter().chain([&*name]).map(|k| json!({"type": "qcode", "data": k})).collect();
             self.tell("send-key", json!({"keys": keys, "hold-time": 20}));
             std::thread::sleep(Duration::from_millis(40));
@@ -425,6 +427,25 @@ fn it_goes_online_by_cable() {
     vm.write("Research solar eclipses");
     vm.state("Done");
     vm.picture("2-research");
+
+    // A website: its words, and one of its links.
+    vm.write("Go to en.wikipedia.org/wiki/Tea");
+    vm.state("Done");
+    vm.picture("2-website");
+    vm.write("Click Camellia sinensis");
+    vm.state("Done");
+    vm.picture("2-link");
+    // A page on the laptop itself: nothing goes there before the yes.
+    let laptop = TcpListener::bind("127.0.0.1:0").unwrap();
+    laptop.set_nonblocking(true).unwrap();
+    vm.write(&format!("Go to http://10.0.2.2:{}", laptop.local_addr().unwrap().port()));
+    vm.state("Waiting");
+    vm.picture("2-home");
+    assert!(laptop.accept().is_err(), "it asked the laptop before the yes");
+    let (_, right, y) = vm.yes_button();
+    vm.click(right + 24, y);
+    vm.state("Stopped");
+    assert!(laptop.accept().is_err(), "it asked the laptop after a no");
 
     // 7. Private words ask first. No keeps them here.
     vm.write("Research tax rules for asha@example.org");

@@ -39,13 +39,14 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
 | Typed commands, mouse and keyboard | A voice that speaks. It only hears |
 | Test payments, limits and the wallet freeze | Walls between the window and the service |
-| Files: write, read, list, delete with a yes | A web browser and coding workers |
+| Files: write, read, list, delete with a yes | A full web browser, and coding workers |
 | Memory notes, rules and the log | An address on the internet that has updates |
 | It remembers all of this after it turns off, on an encrypted disk | A planning model, so only clear commands work |
 | A power cut does not lose what was done before | A real laptop. Only the virtual machine is tested |
 | The power button turns it off cleanly | |
 | After a crash, the window and the service start again | |
 | Research with Wikipedia, over your laptop's internet | |
+| Reads a website: "Go to wikipedia.org", then "Click English". Only words and links | |
 | Sleep. It asks for the password when it wakes | |
 | Battery: a warning at 10%, and a clean end at 3% | |
 | It hears: hold **Talk** and say it. The sound stays on this computer | |
