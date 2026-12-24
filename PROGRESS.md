@@ -57,7 +57,7 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - **Real sending and posting.** There is no email or blog account. The mascot makes a draft, and you press Send.
 - **Real money.** Test money only, as you asked.
 - **Codex.** It is not installed here, so I tested it only with a stand-in.
-- **Your own voice is not tested yet with the new ears.** Two Indian English computer voices worked well: 10 of 260 words were wrong. Please try the 7 lines in [docs/VOICE-TEST.md](docs/VOICE-TEST.md). Keep the mouse on the window while you hold the button, because leaving the window turns the microphone off.
+- **Noisy rooms and headsets** are not tested. Keep the mouse on the window while you hold **Talk**, because leaving the window turns the microphone off.
 - **The box for new code is not perfect.** Code that Claude made cannot change your files when its tests run. But it can read them and use the internet. The mascot tells you this before you say yes.
 - **It is not an operating system yet.** That is Phase 1 and 2.
 
@@ -65,6 +65,7 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 
 - All automatic tests pass. They now also run by themselves each time Claude finishes a change.
 - All 7 tests from the plan passed in the real window, with the real Claude Code and the real Chrome.
+- The new ears understand your own voice. You tested them on 24 December 2026. Two Indian English computer voices also worked: 10 of 260 words were wrong.
 - Install, update and uninstall work without administrator rights.
 - A code review and a security review are done, and the problems they found are fixed.
 
@@ -74,7 +75,7 @@ The fault was in the program, not in the way you speak. The speech engine of Win
 
 ## I need you for
 
-**Your voice test.** Install the new **MascotSetup**, then try the 7 lines in [docs/VOICE-TEST.md](docs/VOICE-TEST.md). Tell me what came out wrong.
+**A yes to finish Phase 0.** All this work waits in pull request 1. After your yes I put it into the main version. Then Phase 1 can start, away from your laptop's Windows.
 
 You already decided:
 

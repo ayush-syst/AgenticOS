@@ -49,4 +49,8 @@ If a line comes out wrong, note what you said and what the box shows. The window
 - Very quiet voices give more mistakes: 12 of 130 words at about 1% of full volume. Silence and noise give no words.
 - The old Windows engine got the same sound files mostly wrong. "Open Gmail" gave nothing. "Order one margherita pizza to twelve Test Street, Pune" gave "all that one Monday the cup is up to twelve guests street on a".
 
-**Not tested yet:** a real person, a noisy room, a headset.
+## Result with a real person
+
+24 December 2026: Ayush tried the new ears with their own voice and said "It understands me". Nobody counted the wrong words. Before, the Windows engine got almost no word right.
+
+**Not tested yet:** a noisy room, a headset.

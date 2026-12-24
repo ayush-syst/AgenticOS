@@ -118,7 +118,7 @@ Whisper small.en was the second choice (190 MB). It was not needed.
 - If the ears are missing or broken, the Windows engine takes over, and the window says so.
 - The microphone opens only on the press. Opening it earlier would save the 0.7 seconds, but we could not prove that Windows shows it as "off" then. So the box says "One moment...", then "Talk now".
 
-**Measured** with two Indian English computer voices, 15 sentences each, through the real code: 10 of 260 words wrong, and the text was ready at most 0.31 seconds after letting go. `cargo test -p voice sentences_ravi -- --ignored --nocapture` prints the table. A computer voice is easier than a person, so the real test is Ayush's own voice.
+**Measured** with two Indian English computer voices, 15 sentences each, through the real code: 10 of 260 words wrong, and the text was ready at most 0.31 seconds after letting go. `cargo test -p voice sentences_ravi -- --ignored --nocapture` prints the table. A computer voice is easier than a person, so the real test was Ayush's own voice. It passed on 24 December 2026, so Whisper is not needed.
 
 **Known limits:** place names and foreign food names ("Pune", "margherita"); English only; the library needs the Microsoft C++ runtime, which nearly every Windows computer has.
 
@@ -144,4 +144,4 @@ When Claude Code finishes work in this project, a hook runs `cargo test`. If a t
 
 ## Needs Ayush
 
-- **The real-voice test.** Only Ayush's own voice can show how good the ears are. The lines are in [docs/VOICE-TEST.md](docs/VOICE-TEST.md).
+- **Merging pull request 1.** Ayush said not to merge it yet.
