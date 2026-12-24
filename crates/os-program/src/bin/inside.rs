@@ -106,6 +106,7 @@ fn user(manager: &Handle) {
                 end(files::state::BAD);
             }
             let first = first.unwrap();
+            assert!(ask(&[files::NEW_KEYS, length], &format!("{PASSWORD}{CODE}")).is_err(), "the password has to be typed again");
             let code = ask(&[files::UNLOCK], CODE).unwrap();
             assert_eq!((first[0], code[0], &first[8..]), (0, 1, &code[8..]));
             // A new password, and the same files. Then back to the first one.
@@ -126,6 +127,7 @@ fn stops(manager: &Handle, name: &str) {
     let all = find(manager, "files0").unwrap();
     let mut ask = pack(&[files::LOOK, files::BY_PATH, 1]);
     ask.extend(b"/data/ready");
+    ask.extend(if name == "files0" { "" } else { "-disk" }.bytes());
     loop {
         send(&all[0], &ask, vec![]).unwrap();
         if unpack::<1>(&receive(&all[0]).unwrap().bytes).unwrap().0 == [0] {

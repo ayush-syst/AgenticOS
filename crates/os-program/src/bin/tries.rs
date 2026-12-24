@@ -13,7 +13,7 @@ use os_core::pages::PAGE;
 use os_program::clients::{Disk, Line, Picture, events};
 use os_program::disk::SECTOR;
 use os_program::machine::Shared;
-use os_program::manager::{Manager, drive, form, name};
+use os_program::manager::{GIVEN_UP, Manager, drive, form, name};
 use os_program::{Answer, Handle, ask, channel, end, ended, log, log_to, look, map, memory, now, pack, receive, say, send, sleep, start, wait};
 
 const MB: usize = 1 << 20;
@@ -142,7 +142,7 @@ fn greedy(manager: &Handle) {
     say!("TEST a program that wants too much: ok");
     // It can't pay for the memory in which it paints. The test outside counts the ends of the driver.
     match Picture::new(manager) {
-        Err(e) => assert!([error::MEMORY, error::EMPTY].contains(&e), "{e}"),
+        Err(e) => assert!([error::MEMORY, GIVEN_UP].contains(&e), "{e}"),
         Ok(_) => panic!("2 MB are not enough for that"),
     }
 }
@@ -250,7 +250,7 @@ fn drivers(manager: &Handle) -> Answer<()> {
         count += 1;
         assert!(count < 100);
     }
-    assert_eq!(disk.read(0, 1).err(), Some(error::EMPTY));
+    assert_eq!(disk.read(0, 1).err(), Some(GIVEN_UP));
     assert!(system.read(0, 1)? == first);
     say!("TEST a driver that always ends: ok");
     Ok(())

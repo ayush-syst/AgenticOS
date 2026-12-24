@@ -58,6 +58,8 @@ pub struct Tree {
     pages: usize,
     facts: usize,
     disk: Option<Disk>,
+    /// Nothing new in the root. Else somebody could make "/data" in memory while the disk is locked.
+    pub closed: bool,
 }
 
 /// What we know about the things on the disk, and what changed since the last save.
@@ -99,6 +101,8 @@ const GONE: u64 = 5;
 /// What we count for each thing beside its bytes.
 const ONE: usize = 256;
 const MOST_FILE: u64 = 1 << 40;
+/// Paths, and what links lead to, are not longer.
+const LONGEST: usize = 4095;
 
 fn within(outer: &[u8], inner: &[u8]) -> bool {
     inner.strip_prefix(outer).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
@@ -122,7 +126,7 @@ struct Place {
 impl Tree {
     pub fn new(most: usize) -> Tree {
         let root = Node { kind: Kind::Folder(BTreeMap::new()), mode: 0o755, names: 1, open: 0, time: 0 };
-        Tree { nodes: BTreeMap::from([(ROOT, root)]), last: MEMORY, most, pages: 0, facts: 0, disk: None }
+        Tree { nodes: BTreeMap::from([(ROOT, root)]), last: MEMORY, most, pages: 0, facts: 0, disk: None, closed: false }
     }
 
     /// So many bytes there are for all, and so many are free.
@@ -224,7 +228,7 @@ impl Tree {
         if path.is_empty() {
             return Err(NOT_FOUND);
         }
-        if path.len() > 4095 {
+        if path.len() > LONGEST {
             return Err(TOO_LONG);
         }
         // The way so far: names and folders.
@@ -309,6 +313,9 @@ impl Tree {
     fn add(&mut self, at: &Place, kind: Kind, mode: u64, time: u64, disk: bool) -> Answer<u64> {
         if self.node(at.folder)?.names == 0 {
             return Err(NOT_FOUND); // the folder itself is gone
+        }
+        if at.folder == ROOT && self.closed && !disk {
+            return Err(READ_ONLY);
         }
         let more = if let Kind::Link(to) = &kind { to.len() } else { 0 };
         self.room(at.folder, 0)?;
@@ -536,6 +543,12 @@ impl Tree {
             self.may_change_disk()?;
         }
         if shorter && !to.is_multiple_of(PAGE as u64) {
+            // This page needs a new place on the disk. If the disk is full, there is still the reserve,
+            // and all changes before this one are saved now.
+            match self.room(node, 1) {
+                Err(e) if e != NO_SPACE => return Err(e),
+                _ => {}
+            }
             self.fetch(node, to / PAGE as u64)?;
         }
         let n = self.node_mut(node)?;
@@ -566,6 +579,9 @@ impl Tree {
     pub fn make_link(&mut self, who: &View, path: &[u8], to: &[u8], time: u64) -> Answer<()> {
         if to.is_empty() {
             return Err(NOT_FOUND);
+        }
+        if to.len() > LONGEST {
+            return Err(TOO_LONG);
         }
         self.new_thing(who, path, Kind::Link(to.into()), 0o777, time)
     }
@@ -718,6 +734,18 @@ impl Tree {
         done
     }
 
+    /// The same if this is a thing on the disk. All others are safe as they are.
+    pub fn save_for(&mut self, node: u64) -> Answer<()> {
+        if on_disk(node) { self.save() } else { Ok(()) }
+    }
+
+    /// Nothing is written to the disk any more.
+    pub fn stop_saving(&mut self) {
+        if let Some(d) = &mut self.disk {
+            d.store.broken = true;
+        }
+    }
+
     fn write_changes(&mut self, d: &mut Disk) -> Answer<()> {
         fn add(d: &mut Disk, numbers: &[u64], bytes: &[u8]) -> Answer<()> {
             let all: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).chain(bytes.iter().copied()).collect();
@@ -809,11 +837,10 @@ impl Tree {
         self.save()
     }
 
-    /// The files of this disk, with the records from it. Error: the disk is damaged.
-    pub fn use_old(&mut self, mut store: Store, records: &[u8]) -> Answer<()> {
+    /// The files of this disk, with the list from it. Error: the disk is damaged.
+    pub fn use_old(&mut self, mut store: Store, list: &[Pointer]) -> Answer<()> {
         let mut nodes: BTreeMap<u64, Node> = BTreeMap::new();
         let mut top: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
-        let mut rest = records;
         fn numbers<const N: usize>(rest: &mut &[u8]) -> Answer<[u64; N]> {
             let (all, more) = crate::unpack(rest).ok_or(BROKEN)?;
             *rest = more;
@@ -824,50 +851,58 @@ impl Tree {
             *rest = more;
             Ok(all)
         }
-        while !rest.is_empty() {
-            let [what, number] = numbers(&mut rest)?;
-            if !on_disk(number) && !(what == NAME && number == ROOT) {
-                return Err(BROKEN);
-            }
-            match what {
-                NODE => {
-                    let [kind, mode, time, size] = numbers(&mut rest)?;
-                    let new = match kind {
-                        0 => Kind::File { size, pages: BTreeMap::new() },
-                        1 => Kind::Folder(BTreeMap::new()),
-                        2 => Kind::Link(bytes(&mut rest, size)?.into()),
-                        _ => return Err(BROKEN),
-                    };
-                    let n = nodes.entry(number).or_insert(Node { kind: new, mode, names: 0, open: 0, time });
-                    (n.mode, n.time) = (mode, time);
-                    if let Kind::File { size: s, .. } = &mut n.kind {
-                        *s = size;
+        let mut records: Vec<u8> = vec![];
+        for (n, piece) in list.iter().enumerate() {
+            records.extend(store.records(piece)?);
+            // A record can go on in the next piece. The longest ones are those of links.
+            let enough = if n + 1 == list.len() { 1 } else { LONGEST + 100 };
+            let mut rest = &records[..];
+            while rest.len() >= enough {
+                let [what, number] = numbers(&mut rest)?;
+                if !on_disk(number) && !(what == NAME && number == ROOT) {
+                    return Err(BROKEN);
+                }
+                match what {
+                    NODE => {
+                        let [kind, mode, time, size] = numbers(&mut rest)?;
+                        let new = match kind {
+                            0 => Kind::File { size, pages: BTreeMap::new() },
+                            1 => Kind::Folder(BTreeMap::new()),
+                            2 => Kind::Link(bytes(&mut rest, size)?.into()),
+                            _ => return Err(BROKEN),
+                        };
+                        let n = nodes.entry(number).or_insert(Node { kind: new, mode, names: 0, open: 0, time });
+                        (n.mode, n.time) = (mode, time);
+                        if let Kind::File { size: s, .. } = &mut n.kind {
+                            *s = size;
+                        }
                     }
-                }
-                NAME => {
-                    let [to, count] = numbers(&mut rest)?;
-                    let name = bytes(&mut rest, count)?;
-                    let folder = if number == ROOT {
-                        &mut top
-                    } else {
-                        let Some(Node { kind: Kind::Folder(all), .. }) = nodes.get_mut(&number) else { return Err(BROKEN) };
-                        all
-                    };
-                    if to == 0 { folder.remove(name) } else { folder.insert(name.into(), to) };
-                }
-                PAGE_AT | CUT => {
-                    let [page] = numbers(&mut rest)?;
-                    let Some(Node { kind: Kind::File { pages, .. }, .. }) = nodes.get_mut(&number) else { return Err(BROKEN) };
-                    if what == CUT {
-                        pages.split_off(&page);
-                    } else {
-                        let p = bytes(&mut rest, POINTER as u64)?;
-                        pages.insert(page, Page::There(Pointer::from(p.try_into().map_err(|_| BROKEN)?)));
+                    NAME => {
+                        let [to, count] = numbers(&mut rest)?;
+                        let name = bytes(&mut rest, count)?;
+                        let folder = if number == ROOT {
+                            &mut top
+                        } else {
+                            let Some(Node { kind: Kind::Folder(all), .. }) = nodes.get_mut(&number) else { return Err(BROKEN) };
+                            all
+                        };
+                        if to == 0 { folder.remove(name) } else { folder.insert(name.into(), to) };
                     }
+                    PAGE_AT | CUT => {
+                        let [page] = numbers(&mut rest)?;
+                        let Some(Node { kind: Kind::File { pages, .. }, .. }) = nodes.get_mut(&number) else { return Err(BROKEN) };
+                        if what == CUT {
+                            pages.split_off(&page);
+                        } else {
+                            let p = bytes(&mut rest, POINTER as u64)?;
+                            pages.insert(page, Page::There(Pointer::from(p.try_into().map_err(|_| BROKEN)?)));
+                        }
+                    }
+                    GONE => _ = nodes.remove(&number),
+                    _ => return Err(BROKEN),
                 }
-                GONE => _ = nodes.remove(&number),
-                _ => return Err(BROKEN),
             }
+            records = rest.to_vec();
         }
         // Count all again.
         let mut facts = 0;
@@ -1165,9 +1200,9 @@ mod tests {
     }
 
     fn opened(disk: &Pretended, most: usize) -> Answer<Tree> {
-        let (store, records) = Store::open(Box::new(disk.clone()), &KEY)?;
+        let (store, list) = Store::open(Box::new(disk.clone()), &KEY)?;
         let mut t = Tree::new(most);
-        t.use_old(store, &records)?;
+        t.use_old(store, &list)?;
         Ok(t)
     }
 
@@ -1269,7 +1304,12 @@ mod tests {
                         break;
                     }
                 }
-                disk = disk.cut(&mut random);
+                if random(2) == 0 {
+                    disk = disk.cut(&mut random);
+                } else {
+                    // Only the program ended. The disk goes on, and has not kept all yet.
+                    disk.0.borrow_mut().left = usize::MAX;
+                }
                 t = opened(&disk, 300 << 10).unwrap_or_else(|e| panic!("round {round}, life {life}: {e}"));
                 let now = (picture(&mut t, "/data"), picture(&mut t, "/home"));
                 let at = states.iter().rposition(|s| *s == now);
@@ -1278,6 +1318,34 @@ mod tests {
             }
         }
         assert!(later > 5, "a cut in the last step of a save has to happen, too: {later}");
+    }
+
+    /// The program ends at any moment of a save, the next one goes on, and then the power is cut.
+    #[test]
+    fn a_new_start_before_a_power_cut_does_no_harm() {
+        let mut random = dice(1);
+        for first in 0..12 {
+            for second in 1..8 {
+                for _ in 0..4 {
+                    let disk = Pretended::new(300);
+                    let mut t = fresh(&disk, 1 << 20);
+                    // Only one save, so its blocks are the first that the next start would use again.
+                    file(&mut t, "/data/x", &"3".repeat(20_000));
+                    t.save().unwrap();
+                    file(&mut t, "/data/x", &"4".repeat(20_000));
+                    disk.0.borrow_mut().left = first;
+                    let _ = t.save();
+                    disk.0.borrow_mut().left = usize::MAX;
+                    let mut t = opened(&disk, 1 << 20).unwrap();
+                    file(&mut t, "/data/x", &"5".repeat(20_000));
+                    disk.0.borrow_mut().left = second;
+                    let _ = t.save();
+                    let mut t = opened(&disk.cut(&mut random), 1 << 20).unwrap_or_else(|e| panic!("{first} {second}: {e}"));
+                    let there = text(&mut t, "/data/x").unwrap();
+                    assert!(["3", "4", "5"].iter().any(|n| there == n.repeat(100)), "{there}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1306,6 +1374,21 @@ mod tests {
             t.remove(&all(), b"/data/huge", false, 1).unwrap();
             t.save().unwrap();
         }
+        // Many files become shorter at once while the disk is full.
+        let small: Vec<String> = (0..120).map(|n| std::format!("/data/{n}")).collect();
+        small.iter().for_each(|p| _ = file(&mut t, p, &"x".repeat(5000)));
+        let (n, _) = t.open(&all(), b"/data/huge", true, true, Some((0o600, false)), 1).unwrap();
+        while t.write(n, None, &[1; PAGE], 1).is_ok() {}
+        t.close(n);
+        for p in &small {
+            let n = t.look(&all(), p.as_bytes(), true).unwrap();
+            t.cut(n, 10, 1).unwrap();
+        }
+        t.save().unwrap();
+        for p in small.iter().map(|p| &p[..]).chain(["/data/huge"]) {
+            t.remove(&all(), p.as_bytes(), false, 1).unwrap();
+        }
+        t.save().unwrap();
         assert_eq!(text(&mut opened(&disk, 1 << 20).unwrap(), "/data/before").unwrap(), "stays");
         // What is only in memory is not on the disk, and does not go there.
         file(&mut t, "/tmp/x", "x");
@@ -1314,6 +1397,16 @@ mod tests {
         assert_eq!(t.remove(&all(), b"/home", true, 1), Err(CLOSED));
         t.save().unwrap();
         assert!(opened(&disk, 1 << 20).unwrap().look(&all(), b"/tmp", true).is_err());
+        // Nobody makes a "/data" in memory while the real one is not there.
+        let mut locked = Tree::new(1 << 20);
+        locked.make_folder(&all(), b"/tmp", 0o777, 1).unwrap();
+        locked.closed = true;
+        assert_eq!(locked.make_folder(&view("/data=w"), b"/data", 0o700, 1), Err(READ_ONLY));
+        locked.make_folder(&all(), b"/tmp/x", 0o700, 1).unwrap();
+        // An error of the disk does no harm to what is only in memory.
+        t.stop_saving();
+        let (n, there) = (t.look(&all(), b"/tmp/x", true).unwrap(), t.look(&all(), b"/data/before", true).unwrap());
+        assert_eq!((t.save_for(n), t.save_for(there)), (Ok(()), Err(BROKEN)));
         assert_eq!(Store::format(Box::new(Pretended::new(200)), &KEY).err(), Some(NO_SPACE), "too small");
     }
 

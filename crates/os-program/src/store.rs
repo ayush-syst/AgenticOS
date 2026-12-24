@@ -111,8 +111,9 @@ impl Store {
         Ok(s)
     }
 
-    /// Also gives the records. Whoever reads them has to `mark` all blocks in them.
-    pub fn open(disk: Box<dyn Blocks>, key: &[u8; 32]) -> Answer<(Store, Vec<u8>)> {
+    /// Also gives the pieces of the list, for `records`. Whoever reads them has to `mark` all blocks in
+    /// them.
+    pub fn open(disk: Box<dyn Blocks>, key: &[u8; 32]) -> Answer<(Store, Vec<Pointer>)> {
         let mut s = Store::new(disk, key)?;
         let mut heads: Vec<(u64, [u8; POINTER])> = vec![];
         for slot in 1..=2 {
@@ -126,21 +127,30 @@ impl Store {
             }
         }
         let (number, last) = heads.into_iter().max_by_key(|h| h.0).ok_or(BROKEN)?;
+        // The last one of us perhaps ended before the disk really kept this head. What the head before
+        // it needs is used again from now on, so this one must stay.
+        s.disk.keep()?;
         s.number = number;
         let mut before = Pointer::from(&last);
         s.last = (before.block != 0).then_some(before);
         let mut pieces = vec![];
+        // Only the pointers stay in memory: the list can be long.
         while before.block != 0 {
             s.mark(before.block)?;
             s.list.push(before.block);
-            let mut piece = s.get(&[before])?;
-            let (head, bytes) = piece.split_at_mut(POINTER + 8);
-            before = Pointer::from(head.first_chunk().expect("its size"));
-            let count = u64::from_le_bytes(*head[POINTER..].first_chunk().expect("its size")) as usize;
-            pieces.push(bytes.get(..count).ok_or(BROKEN)?.to_vec());
+            pieces.push(before);
+            before = Pointer::from(s.get(&[before])?.first_chunk().expect("its size"));
         }
         pieces.reverse();
-        Ok((s, pieces.concat()))
+        Ok((s, pieces))
+    }
+
+    /// The part of the records that is in this piece.
+    pub fn records(&mut self, piece: &Pointer) -> Answer<Vec<u8>> {
+        let mut all = self.get(&[*piece])?.split_off(POINTER);
+        let bytes = all.split_off(8);
+        let count = u64::from_le_bytes(*all.first_chunk().expect("its size")) as usize;
+        Ok(bytes.get(..count).ok_or(BROKEN)?.to_vec())
     }
 
     /// Somebody needs this block. Error: another one needs it already, or it is not there.

@@ -440,6 +440,9 @@ mod disk {
     #[ignore = "only on our own kernel"]
     fn again() {
         check();
+        for ready in ["/data/ready", "/data/ready-disk"] {
+            fs::remove_file(ready).unwrap();
+        }
         println!("saved before: {}", fs::read_to_string("/data/count").unwrap());
     }
 
@@ -447,7 +450,9 @@ mod disk {
     #[test]
     #[ignore = "only on our own kernel"]
     fn goes_on() {
-        fs::write("/data/ready", "").unwrap();
+        // The first time it is the program with the files, the second time the driver.
+        let ready = if Path::new("/data/ready").exists() { "/data/ready-disk" } else { "/data/ready" };
+        fs::write(ready, "").unwrap();
         let start = Instant::now();
         // For some time nothing may work, but what works is right.
         while start.elapsed() < Duration::from_secs(2) {
@@ -460,7 +465,6 @@ mod disk {
             thread::sleep(Duration::from_millis(1));
         }
         check();
-        fs::remove_file("/data/ready").unwrap();
     }
 
     /// Until somebody cuts the power.

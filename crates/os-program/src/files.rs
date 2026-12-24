@@ -17,7 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use disk_keys::{Keys, Kind as Mark, OURS};
-use os_core::abi::{NEVER, SECOND, right};
+use os_core::abi::{NEVER, SECOND, error, right};
 use os_core::pages::PAGE;
 
 macro_rules! numbers {
@@ -150,7 +150,8 @@ struct Files {
     control: Handle,
     /// When something has to be saved in any case.
     save: u64,
-    /// Somebody has just typed the right password or the code. So the password may be changed, once.
+    /// Somebody has typed the code, or the password again while the disk was open. So the password may be
+    /// changed, once. To open the disk with the password is not enough: that was perhaps long ago.
     known: Option<Keys>,
 }
 
@@ -184,11 +185,23 @@ impl Blocks for Real {
     }
 }
 
-/// The first disk with our mark. Of all others only the first sector is read.
+/// The first disk with our mark. Of all others only the first sector is read. If there is none, but one
+/// that we can't read, that is perhaps ours. So it is not `NONE`: else new files would only be in memory.
 fn find_disk(manager: &'static Handle) -> (Real, u64, [u8; SECTOR]) {
+    let mut none = state::NONE;
     for n in 0..8 {
-        let Ok(mut d) = Disk::new(manager, &format!("disk{n}")) else { break };
-        let (Ok(first), Ok((sectors, read_only))) = (d.read(0, 1), d.info()) else { continue };
+        let mut d = match Disk::new(manager, &format!("disk{n}")) {
+            Ok(d) => d,
+            Err(error::EMPTY) => break, // there are no more
+            Err(_) => {
+                none = state::BAD;
+                continue;
+            }
+        };
+        let (Ok(first), Ok((sectors, read_only))) = (d.read(0, 1), d.info()) else {
+            none = state::BAD;
+            continue;
+        };
         let Ok(first) = <[u8; SECTOR]>::try_from(first) else { continue };
         let state = match disk_keys::kind(&first, OURS) {
             Some(_) if read_only => state::BAD,
@@ -198,7 +211,7 @@ fn find_disk(manager: &'static Handle) -> (Real, u64, [u8; SECTOR]) {
         };
         return (Real(Rc::new(RefCell::new(Some(d))), sectors / SECTORS), state, first);
     }
-    (Real(Rc::default(), 0), state::NONE, [0; SECTOR])
+    (Real(Rc::default(), 0), none, [0; SECTOR])
 }
 
 const FOLDERS: [(&str, u64); 3] = [("/data", 0o700), ("/home", 0o755), ("/home/Mascot", 0o755)];
@@ -216,6 +229,7 @@ pub fn run(control: &Handle, [most, start]: [u64; 2], key: &[u8], manager: Handl
     for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755)].iter().chain(memory) {
         let _ = tree.make_folder(&all, folder.as_bytes(), *rights, begin);
     }
+    tree.closed = state != state::NONE;
     let mut f = Files { tree, start, base: now() / 1000 * MOST_OPEN as u64, clients: vec![], disk, state, first, control: control.copy(right::ALL)?, save: NEVER, known: None };
     if let Ok(key) = key.try_into()
         && f.open(key).is_err()
@@ -261,11 +275,12 @@ impl Files {
         let typed = core::str::from_utf8(typed).map_err(|_| CLOSED)?;
         let (keys, by_code) = Keys::open(&self.first, typed).map_err(|_| BROKEN)?.ok_or(CLOSED)?;
         let (key, storage) = parts(&keys);
-        if self.state == state::LOCKED {
+        let again = self.state == state::OPEN;
+        if !again {
             self.open(key).inspect_err(|_| self.state = state::BAD)?;
         }
         let answer = [&pack(&[by_code.into()]), storage].concat();
-        self.known = Some(keys);
+        self.known = (again || by_code).then_some(keys);
         Ok(answer)
     }
 
@@ -274,7 +289,7 @@ impl Files {
         let (Ok(password), Ok(code)) = (core::str::from_utf8(password), core::str::from_utf8(code)) else { return Err(WRONG) };
         let keys = match self.state {
             state::NEW => Keys::new(random).map_err(|_| BROKEN)?,
-            // Whoever changes the password has typed the old one or the code just before.
+            // See `known`.
             state::OPEN => self.known.take().ok_or(CLOSED)?,
             _ => return Err(WRONG),
         };
@@ -282,10 +297,17 @@ impl Files {
         let (key, storage) = parts(&keys);
         if self.state == state::NEW {
             let store = Store::format(Box::new(self.disk.clone()), key)?;
-            self.tree.use_new(store, &FOLDERS, self.start + now())?;
+            self.tree.use_new(store, &FOLDERS, self.start + now()).inspect_err(|_| self.state = state::BAD)?;
         }
         // The keys come last. After a power cut before that, the disk is still new.
-        self.disk.with(|d| d.write(0, &sector).and_then(|()| d.keep()))?;
+        if let Err(e) = self.disk.with(|d| d.write(0, &sector).and_then(|()| d.keep())) {
+            // Without the keys on it, nobody could open a new disk again. So nothing goes there.
+            if self.state == state::NEW {
+                self.tree.stop_saving();
+                self.state = state::BAD;
+            }
+            return Err(e);
+        }
         self.first = sector;
         if self.state == state::NEW {
             self.is_open(key);
@@ -349,7 +371,7 @@ impl Files {
                 let old = c.open.get_mut(n.wrapping_sub(base) as usize).and_then(Option::take).ok_or(BAD_NUMBER)?;
                 tree.close(old.node);
                 // Not all programs say `KEEP`. A file that is ready should stay.
-                if old.write { tree.save().map(|()| vec![]) } else { Ok(vec![]) }
+                if old.write { tree.save_for(old.node).map(|()| vec![]) } else { Ok(vec![]) }
             }
             READ => {
                 let ([n, at, count], _) = some(rest)?;
@@ -381,10 +403,7 @@ impl Files {
             }
             KEEP => {
                 let ([n], _) = some(rest)?;
-                if n != BY_PATH {
-                    opened(n)?;
-                }
-                tree.save().map(|()| vec![])
+                if n == BY_PATH { tree.save() } else { tree.save_for(opened(n)?.node) }.map(|()| vec![])
             }
             LIST => {
                 let ([n, most], after) = some(rest)?;
@@ -419,7 +438,8 @@ impl Files {
                 let ([keep, count], paths) = some(rest)?;
                 let (from, to) = both(count, paths)?;
                 tree.rename(may, from, to, keep != 0, time)?;
-                tree.save().map(|()| vec![])
+                let node = tree.look(may, to, false)?;
+                tree.save_for(node).map(|()| vec![])
             }
             LINK | SOFT_LINK => {
                 let ([count], paths) = some(rest)?;

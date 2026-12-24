@@ -29,6 +29,8 @@ pub trait Service {
     fn late(&mut self) {}
 }
 
+/// The error for a driver that ended too often. `EMPTY`: there never was one.
+pub const GIVEN_UP: i64 = -100;
 /// So many programs can use one driver.
 const MOST_CLIENTS: usize = 60;
 
@@ -277,10 +279,10 @@ impl<'a> Manager<'a> {
         }
     }
 
-    /// A new channel from this client to this driver. Error `EMPTY`: there is none, and there will be none.
+    /// A new channel from this client to this driver. Errors `EMPTY` and `GIVEN_UP`: there will be none.
     fn connect(&self, whole: &str, may: &str, client: &Handle) -> Answer<Vec<Handle>> {
         let d = self.drivers.iter().find(|d| d.whole == whole).ok_or(error::EMPTY)?;
-        let Some((program, control)) = &d.runs else { return Err(if d.next == NEVER { error::EMPTY } else { error::CLOSED }) };
+        let Some((program, control)) = &d.runs else { return Err(if d.next == NEVER { GIVEN_UP } else { error::CLOSED }) };
         let [here, there] = channel()?;
         let mut who = pack(&[client.0.into()]);
         who.extend(may.as_bytes());

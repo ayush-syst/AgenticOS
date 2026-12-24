@@ -8,7 +8,7 @@ use os_core::abi::{error, NEVER, SECOND, Wait, news, right};
 use os_core::draw::{Color, Screen};
 use os_program::clients::{Line, Picture, events};
 use os_program::input::{KEY, PLACE};
-use os_program::manager::{Manager, drive, form, name};
+use os_program::manager::{GIVEN_UP, Manager, drive, form, name};
 use os_program::{Answer, Handle, Message, channel, end, format, log_to, map, now, receive, say, send, size, start, wait};
 
 fn begin(from: Handle) {
@@ -58,7 +58,7 @@ const ROWS: [(u64, &str); 4] = [(2, "1234567890-="), (16, "qwertyuiop[]"), (30, 
 /// The mascot, a clock, what somebody types, and where the mouse is.
 fn desk(manager: &Handle) -> Answer<()> {
     let mut picture = match Picture::new(manager) {
-        Err(error::EMPTY) => {
+        Err(error::EMPTY | GIVEN_UP) => {
             say!("there is no screen");
             return receive(manager).map(|_| ());
         }
