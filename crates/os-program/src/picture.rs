@@ -5,6 +5,7 @@ use crate::{Answer, Handle, pack, unpack};
 use alloc::vec;
 use alloc::vec::Vec;
 use os_core::abi::{error, right};
+use os_core::pages::PAGE;
 
 /// Width, height, dots from one line to the next, and 1 if red is in the lowest byte.
 pub type Form = [u64; 4];
@@ -29,7 +30,16 @@ impl Picture {
             if self.from.iter().any(|(n, _)| *n == who.0) {
                 return Err(error::VALUE);
             }
-            self.from.push((who.0, crate::map(memory, 4 * width * height, right::READ)?.cast()));
+            let size = 4 * width * height;
+            let at = crate::map(memory, size, right::READ)?;
+            // Its owner pays for each page at the first use. If the owner can't, the kernel would end
+            // us in the middle of our work. So this uses each page now, in a way that may fail.
+            if (0..size).step_by(PAGE).any(|n| ask!(WAKE, at.wrapping_add(n), 0).is_err()) {
+                // SAFETY: nobody else knows this address.
+                let _ = unsafe { crate::unmap(at, size) };
+                return Err(error::MEMORY);
+            }
+            self.from.push((who.0, at.cast()));
             return Ok(vec![]);
         }
         if bytes.is_empty() {

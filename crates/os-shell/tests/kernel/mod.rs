@@ -120,12 +120,18 @@ fn after_a_mistake_it_really_comes_back() {
 #[test]
 #[ignore = "needs QEMU"]
 fn it_starts_with_little_and_much_memory_and_without_a_screen() {
-    let mut machines = [("128", "virtio", 100..=128), ("3072", "virtio", 3000..=3072), ("256", "none", 200..=256)]
-        .map(|(memory, screen, size)| (machine("MASCOT_CORE", &format!("{memory}-{screen}"), memory, &["-vga", screen], as_usual), screen, size));
+    let mut machines = [("128", "virtio", 100..=128), ("3072", "virtio", 3000..=3072), ("256", "none", 200..=256)].map(|(memory, screen, size)| {
+        // The one without a screen has no old keyboard, too.
+        let keys = if screen == "none" { "i8042=off" } else { "i8042=on" };
+        (machine("MASCOT_CORE", &format!("{memory}-{screen}"), memory, &["-vga", screen, "-machine", keys], as_usual), screen, size)
+    });
     for (vm, screen, size) in &mut machines {
         vm.says("ready\n");
         assert!(size.contains(&number(vm, "memory: ")), "{}", vm.serial());
         assert_eq!(vm.serial().contains("screen: none"), *screen == "none", "{}", vm.serial());
+        if *screen == "none" {
+            vm.says("keys0 ended 6 times, so I leave it");
+        }
     }
     for (vm, ..) in machines {
         assert!(!vm.off().contains("FAULT"));
@@ -181,6 +187,8 @@ fn drivers_come_back() {
     let all = vm.ends();
     assert!(all.contains("DRIVERS: all passed") && !all.contains("FAULT: "), "{all}");
     assert!(all.contains("disk1 ended 6 times, so I leave it"), "{all}");
+    assert!(all.contains("TEST a program that wants too much: ok"), "{all}");
+    assert_eq!(all.matches("screen0 ended").count(), 2, "only when the test stopped it: {all}");
     // What the program wrote is really in the file.
     let disk = std::fs::read(&file).unwrap();
     std::fs::remove_file(&file).unwrap();

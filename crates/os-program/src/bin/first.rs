@@ -41,7 +41,7 @@ fn first(m: Message) {
         let desk = channel().and_then(|[here, there]| {
             send(&there, b"desk", vec![os_program::log_copy()?])?;
             let desk = start("desk", me, 64 << 20, here)?;
-            manager.serve(there);
+            manager.serve(there, &["screen0", "keys0", "mouse0"]);
             Ok(desk)
         });
         manager.run();

@@ -6,6 +6,7 @@ use crate::manager::{Service, serve};
 use crate::virtio::{DATA, Virtio};
 use crate::{Answer, Handle, now, pack, send};
 use alloc::vec;
+use os_core::abi::error;
 
 pub const KEY: u64 = 1;
 pub const PLACE: u64 = 3;
@@ -42,7 +43,9 @@ impl Keys {
     }
 
     fn read(&self) -> Option<u8> {
-        (self.ports.get(4, 1) & 1 != 0).then(|| self.ports.get(0, 1) as u8)
+        let state = self.ports.get(4, 1);
+        // Only ones: there is no such chip.
+        (state != 0xFF && state & 1 != 0).then(|| self.ports.get(0, 1) as u8)
     }
 
     fn read_soon(&self) -> Option<u8> {
@@ -58,6 +61,9 @@ impl Keys {
 
 pub fn keys(control: &Handle, ports: Handle, event: Handle) -> Answer<()> {
     let k = &mut Keys { ports: Ports(ports), event, more: false };
+    if k.ports.get(4, 1) == 0xFF {
+        return Err(error::EMPTY);
+    }
     while k.read().is_some() {}
     // The keyboard, its interrupts and the old numbers of keys are on. The old mouse is off.
     k.write(4, 0x20);

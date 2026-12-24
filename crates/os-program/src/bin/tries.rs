@@ -68,10 +68,15 @@ fn begin(from: Handle) {
     let mut manager = Manager::new(machine, screen, me);
     manager.open = true;
     let (p, side) = child(me, "try drivers", 64 * MB, vec![]);
-    manager.serve(side);
+    manager.serve(side, &["disk0", "disk1", "disk7", "keys0", "mouse0", "screen0"]);
+    let (greedy, side) = child(me, "try too much", 2 * MB, vec![]);
+    manager.serve(side, &["disk0", "screen0"]);
     manager.run();
     let end = ended(&p).unwrap();
     assert_eq!((end.why, end.code), (why::DONE, 0), "{end:x?}");
+    // It used up its own memory, so it may have ended because of that. No other program may.
+    let end = ended(&greedy).unwrap();
+    assert!((end.why, end.code) == (why::DONE, 0) || end.why == why::MEMORY, "{end:x?}");
     say!("DRIVERS: all passed");
 }
 
@@ -123,6 +128,30 @@ fn the_machine(machine: &Handle) {
 fn break_it(p: &Handle, mistake: bool) {
     let done = if mistake { raw(call::UNMAP, &[p.0.into(), 0x1_0000_0000, 1 << 30]) } else { raw(call::STOP, &[p.0.into()]) };
     done.unwrap();
+}
+
+/// Wants more than it may have. No driver ends because of that.
+fn greedy(manager: &Handle) {
+    for name in ["disk1", "keys0", "disk7", ""] {
+        assert_eq!(Line::new(manager, name).err(), Some(error::RIGHT), "{name}");
+    }
+    let lines: Vec<_> = (0..70).map(|_| Line::new(manager, "disk0").unwrap()).collect();
+    let open = lines.iter().filter(|l| receive_soon(&l.to) != Some(error::CLOSED)).count();
+    assert_eq!(open, 1, "one place for each program");
+    assert!(Disk(lines.into_iter().last().unwrap()).read(0, 1).is_ok());
+    say!("TEST a program that wants too much: ok");
+    // It can't pay for the memory in which it paints. The test outside counts the ends of the driver.
+    match Picture::new(manager) {
+        Err(e) => assert!([error::MEMORY, error::EMPTY].contains(&e), "{e}"),
+        Ok(_) => panic!("2 MB are not enough for that"),
+    }
+}
+
+/// The error of this channel after a moment, if there is one.
+fn receive_soon(from: &Handle) -> Option<i64> {
+    let mut one = [Wait { handle: from.0, want: news::MESSAGE, got: 0 }];
+    let _ = wait(&mut one, now() + SECOND / 100);
+    os_program::look(from).err()
 }
 
 fn drivers(manager: &Handle) -> Answer<()> {
@@ -306,6 +335,7 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                 receive(from).unwrap();
                 end((&raw const MINE).read_volatile())
             }
+            "try too much" => greedy(from),
             "try drivers" => drivers(from).unwrap(),
             "echo" => {
                 while let Ok(m) = receive(from) {

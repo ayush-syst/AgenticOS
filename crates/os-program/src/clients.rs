@@ -23,8 +23,10 @@ impl<'a> Line<'a> {
         Ok(Line { manager, name: name.into(), to: all.next().ok_or(error::VALUE)?, program: all.next() })
     }
 
-    /// The driver has ended. This waits for the next one.
+    /// The driver has ended. This waits for the next one. Or this program has a newer line to it:
+    /// each program has only one to each driver.
     pub fn again(&mut self) -> Answer<()> {
+        crate::sleep(1_000_000);
         *self = Line::new(self.manager, &self.name)?;
         Ok(())
     }

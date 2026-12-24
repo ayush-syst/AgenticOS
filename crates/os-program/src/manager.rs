@@ -22,12 +22,14 @@ pub trait Service {
     fn gone(&mut self, _who: &Handle) {}
 }
 
-/// So many can use one driver.
+/// So many programs can use one driver.
 const MOST_CLIENTS: usize = 60;
 
-/// Serves until the manager is gone. New clients come over `control`.
+/// Serves until the manager is gone. New clients come over `control`, each with the number of its
+/// program. A program has only one place, so it can't take the places of all others.
 pub fn serve(control: &Handle, s: &mut impl Service) -> Answer<()> {
     let mut clients: Vec<Handle> = vec![];
+    let mut programs: Vec<u64> = vec![];
     loop {
         let mut all: Vec<Wait> = [control].into_iter().chain(&clients).map(|h| Wait { handle: h.0, want: news::MESSAGE, got: 0 }).collect();
         all.extend(s.event().map(|h| Wait { handle: h.0, want: news::SET, got: 0 }));
@@ -48,11 +50,21 @@ pub fn serve(control: &Handle, s: &mut impl Service) -> Answer<()> {
             if !there {
                 s.gone(&clients[at]);
                 clients.remove(at);
+                programs.remove(at);
             }
         }
         if all[0].got != 0 {
-            let new = look(control)?.handles;
-            clients.extend(new.into_iter().take(MOST_CLIENTS - clients.len()));
+            let mut new = look(control)?;
+            let (Some((program, _)), Some(client)) = (unpack::<1>(&new.bytes), new.handles.pop()) else { continue };
+            if let Some(at) = programs.iter().position(|p| *p == program[0]) {
+                s.gone(&clients[at]);
+                clients.remove(at);
+                programs.remove(at);
+            }
+            if clients.len() < MOST_CLIENTS {
+                clients.push(client);
+                programs.push(program[0]);
+            }
         }
     }
 }
@@ -112,8 +124,8 @@ pub struct Manager<'a> {
     /// This program's own file. All drivers are in it, too.
     me: &'a [u8],
     drivers: Vec<Driver>,
-    /// Programs that may ask for a driver by its name.
-    clients: Vec<Handle>,
+    /// Programs that may ask for a driver by its name, and for which ones.
+    clients: Vec<(Handle, &'a [&'a str])>,
     /// For tests: a client also gets the driver's program.
     pub open: bool,
 }
@@ -149,9 +161,9 @@ impl<'a> Manager<'a> {
         self.drivers.push(Driver { name, whole: crate::format!("{name}{n}"), things, numbers, device, runs: None, since: 0, ends: 0, next: 0 });
     }
 
-    /// `client` may ask for drivers from now on.
-    pub fn serve(&mut self, client: Handle) {
-        self.clients.push(client);
+    /// `client` may ask for these drivers from now on.
+    pub fn serve(&mut self, client: Handle, may: &'a [&'a str]) {
+        self.clients.push((client, may));
     }
 
     fn start(&mut self, n: usize) -> Answer<()> {
@@ -198,7 +210,7 @@ impl<'a> Manager<'a> {
                 }
             }
             let runs = self.drivers.iter().filter_map(|d| Some(Wait { handle: d.runs.as_ref()?.0.0, want: news::ENDED, got: 0 }));
-            let mut all: Vec<_> = runs.chain(self.clients.iter().map(|c| Wait { handle: c.0, want: news::MESSAGE, got: 0 })).collect();
+            let mut all: Vec<_> = runs.chain(self.clients.iter().map(|c| Wait { handle: c.0.0, want: news::MESSAGE, got: 0 })).collect();
             let next = self.drivers.iter().map(|d| d.next).min().unwrap_or(NEVER);
             if wait(&mut all, next).is_err() {
                 continue; // a driver has to start again
@@ -208,10 +220,12 @@ impl<'a> Manager<'a> {
                     let mut how = Ended::default();
                     let _ = ask!(ENDED, w.handle, &raw mut how);
                     self.ended(n);
-                } else if let Some(n) = self.clients.iter().position(|c| c.0 == w.handle) {
-                    let answered = look(&self.clients[n]).and_then(|m| {
-                        let things = self.connect(name(&m.bytes));
-                        send(&self.clients[n], &pack(&[things.as_ref().map_or_else(|e| *e as u64, |_| 0)]), things.unwrap_or_default())
+                } else if let Some(n) = self.clients.iter().position(|c| c.0.0 == w.handle) {
+                    let (client, may) = &self.clients[n];
+                    let answered = look(client).and_then(|m| {
+                        let whole = name(&m.bytes);
+                        let things = if may.contains(&whole) { self.connect(whole, client) } else { Err(error::RIGHT) };
+                        send(client, &pack(&[things.as_ref().map_or_else(|e| *e as u64, |_| 0)]), things.unwrap_or_default())
                     });
                     if answered.is_err() {
                         self.clients.remove(n);
@@ -221,12 +235,12 @@ impl<'a> Manager<'a> {
         }
     }
 
-    /// A new channel to this driver. Error `EMPTY`: there is none, and there will be none.
-    fn connect(&self, whole: &str) -> Answer<Vec<Handle>> {
+    /// A new channel from this client to this driver. Error `EMPTY`: there is none, and there will be none.
+    fn connect(&self, whole: &str, client: &Handle) -> Answer<Vec<Handle>> {
         let d = self.drivers.iter().find(|d| d.whole == whole).ok_or(error::EMPTY)?;
         let Some((program, control)) = &d.runs else { return Err(if d.next == NEVER { error::EMPTY } else { error::CLOSED }) };
         let [here, there] = channel()?;
-        send(control, b"", vec![there])?;
+        send(control, &pack(&[client.0.into()]), vec![there])?;
         let mut all = vec![here];
         if self.open {
             all.push(copy(program)?);
