@@ -41,7 +41,7 @@ pub fn run() -> ! {
     {
         off(); // the power button on the password screen
     }
-    std::thread::spawn(update::watch);
+    std::thread::spawn(|| update::watch(RUN));
     // The service goes on while the window is closed for the sleep, so no task is lost.
     let end = loop {
         let end = keep_running(|| user("/init", "shell"));
@@ -279,7 +279,9 @@ pub fn user(program: &str, arg: &str) -> Command {
 }
 
 /// Starts the program again whenever it crashes. Gives 0, `SLEEP` or `INSTALL` when it ends on
-/// purpose.
+/// purpose. It waits for every child of this process, because the first process gets all that lost
+/// their parent. So nothing else in the same process can wait for its own child, and the test of
+/// this function has a process of its own: `tests/restart.rs`.
 pub fn keep_running(program: impl Fn() -> Command) -> i32 {
     loop {
         match program().spawn() {
@@ -380,22 +382,4 @@ fn give_devices() {
 
 pub fn check(result: i32) -> io::Result<()> {
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_program_that_crashes_starts_again_until_it_ends_well() {
-        // It runs this test's own file: first with a wrong option, then only to list the tests.
-        let tries = std::cell::Cell::new(0);
-        keep_running(|| {
-            tries.set(tries.get() + 1);
-            let mut c = Command::new(std::env::current_exe().unwrap());
-            c.arg(if tries.get() == 1 { "--no-such-option" } else { "--list" }).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-            c
-        });
-        assert_eq!(tries.get(), 2);
-    }
 }

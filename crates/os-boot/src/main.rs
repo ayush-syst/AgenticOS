@@ -51,10 +51,10 @@ mod boot {
         read(&mut disk, 0, &mut first.0)?;
         let places = places(&first.0).ok_or(Status::VOLUME_CORRUPTED)?;
         let mut found = [None, None];
-        for (at, found) in places.iter().zip(&mut found) {
+        for (place, found) in places.iter().zip(&mut found) {
             let (mut head, mut tries) = (Sector([0; SECTOR]), Sector([0; SECTOR]));
-            if read(&mut disk, *at, &mut head.0).is_ok() && read(&mut disk, at + 1, &mut tries.0).is_ok() {
-                *found = KEY.and_then(|key| Head::read(&head.0, &key)).map(|h| (h, Tries::read(&tries.0)));
+            if read(&mut disk, place.start, &mut head.0).is_ok() && read(&mut disk, place.start + 1, &mut tries.0).is_ok() {
+                *found = KEY.and_then(|key| Head::read(&head.0, &key)).filter(|h| place.holds(h)).map(|h| (h, Tries::read(&tries.0)));
             }
         }
         give_files()?;
@@ -62,12 +62,12 @@ mod boot {
         for n in order([&found[0], &found[1]].map(|f| f.as_ref().map(|(h, t)| (h.version, *t)))).into_iter().flatten() {
             let Some((head, tries)) = &found[n] else { continue };
             // Somebody changed it, or the disk is damaged. Then the other place may still be good.
-            let Ok(Some(system)) = load(&mut disk, places[n] + (PAYLOAD / SECTOR) as u64, head) else { continue };
+            let Ok(Some(system)) = load(&mut disk, places[n].start + (PAYLOAD / SECTOR) as u64, head) else { continue };
             if !tries.good {
                 // It counts before the start. A disk that can't be written has no updates.
                 let next = Sector(Tries { count: tries.count.saturating_add(1), good: false }.sector());
                 let id = disk.media().media_id();
-                let _ = disk.write_blocks(id, places[n] + 1, &next.0).and_then(|()| disk.flush_blocks());
+                let _ = disk.write_blocks(id, places[n].start + 1, &next.0).and_then(|()| disk.flush_blocks());
             }
             if let Err(e) = run(system, head, OPTIONS[n]) {
                 last = e;

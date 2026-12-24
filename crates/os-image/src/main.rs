@@ -165,6 +165,9 @@ impl Archive {
 /// second one is empty and waits for an update.
 fn disk(loader: &[u8], system: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
     const PLACE: usize = os_update::PLACE as usize;
+    if system.len() > PLACE {
+        return Err("The system is too large for its place.".into());
+    }
     let boot = (loader.len() * 21 / 20 + 4_000_000).next_multiple_of(1 << 20);
     let parts = [(0xEF, START, boot), (KIND, START + boot, PLACE), (KIND, START + boot + PLACE, PLACE)];
     let mut image = vec![0; START + boot + 2 * PLACE];
@@ -209,7 +212,9 @@ mod tests {
         assert_eq!((image[450], &image[510..512]), (0xEF, &[0x55, 0xAA][..]));
         // As the loader and the update do it.
         let sector = |at: u64| image[at as usize * BLOCK..][..BLOCK].try_into().unwrap();
-        let [one, two] = os_update::places(&sector(0)).unwrap();
+        let places = os_update::places(&sector(0)).unwrap();
+        assert_eq!(places.map(|p| p.size), [PLACE / BLOCK as u64; 2]);
+        let [one, two] = places.map(|p| p.start);
         let head = Head::read(&sector(one), &key.verifying_key().to_bytes()).unwrap();
         assert_eq!((head.version, head.kernel, head.files), (5, 3_000_000, 5));
         let mut check = os_update::Check::new();
@@ -217,7 +222,10 @@ mod tests {
         assert!(check.is(&head));
         assert_eq!(sector(two), [0; BLOCK]);
         assert_eq!((two as usize * BLOCK + PLACE as usize, two - one), (image.len(), PLACE / BLOCK as u64));
-        assert!(system(&key, 5, &vec![0; PLACE as usize], b"").is_err(), "too large");
+        let room = PLACE as usize - PAYLOAD;
+        assert!(system(&key, 5, &vec![0; room + 1], b"").is_err(), "too large");
+        assert!(places[0].holds(&Head::new(5, &vec![0; room], b"")), "it fits exactly");
+        assert!(disk(b"loader", &vec![0; PLACE as usize + 1]).is_err(), "too large");
 
         let end = one as usize * BLOCK;
         let fat = FileSystem::new(Cursor::new(&mut image[START..end]), FsOptions::new()).unwrap();

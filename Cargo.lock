@@ -2648,6 +2648,7 @@ dependencies = [
  "agent-core",
  "argon2",
  "chacha20poly1305",
+ "ed25519-dalek",
  "egui",
  "getrandom 0.4.4",
  "libc",

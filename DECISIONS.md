@@ -254,6 +254,23 @@ What it does not protect yet:
 - An update does not replace the loader.
 - Three starts that end at the password screen also count as "it does not work". Then the old version comes back. No data is lost.
 
+**The size of the places.** Until step 7, a new system disk had two places of 128 MB. Now they have 256 MB, because the ears and the voice need the room. A disk never changes its places by itself.
+
+| Situation | What happens |
+|---|---|
+| A new version fits into the place on this disk | It comes in as usual, also on an old disk with 128 MB |
+| It is too large | It is refused before one byte is written. The board says so in plain words |
+| Way out for an old system disk | Make a new one: run `scripts\appliance.ps1`. It writes `target\appliance\mascot-os.img` again. The user's data is on another disk, `disk\mascot.img`. It stays, with the same password |
+
+We do not make the places larger on an old disk. For that, the second place would have to move while the system runs from this disk, and a power cut in that moment could destroy both. A new system disk takes some minutes and has no such risk.
+
+What was wrong until step 9: the limit was a fixed number in the program, not the size on the real disk.
+
+- The version with 128 MB refused everything above its own fixed number. So it did not write past its place, but only because its number and the size on its disk were the same. It also gave a wrong reason: "nobody we trust made it".
+- The version with 256 MB did not know a disk with 128 MB at all. A small new version on such a disk could start, but nothing marked it as good. After three starts the old one would have come back.
+
+Now one function, `Place::holds`, compares the version with the place on the real disk. The loader, the update and the image builder's test use it. `install()` asks again itself, directly before it writes.
+
 ## 23. The appliance hears with our own code
 
 | Question | Decision | Why |
@@ -291,6 +308,33 @@ A real laptop needs more: other drivers, and the volume of its microphone. That 
 The faster core also helps the ears: they need about a third less time than before.
 
 What it can't do yet: other languages, and the volume. Turn the volume in Windows, or on the speaker.
+
+## 26. Why the tests on GitHub failed once (run 18), and the rule from it
+
+**What failed:** `ext4::tests::the_checking_tool_of_linux_finds_no_fault`, in the Linux job after the merge of pull request 7 (commit 31672a4). It said "the test machine must have e2fsck". That was not true. The tool was there.
+
+**The cause:** two tests in one process.
+
+1. All tests of `os-shell` ran as threads of one process.
+2. One of them tested `keep_running`, a part of our first process. The first process gets every program that lost its parent. So it waits for *every* child of its process (`waitpid(-1)`).
+3. At the same moment, the other test started `e2fsck` and waited for it. When `keep_running` was faster, it took the end of `e2fsck` away. Linux then told the other test "No child process".
+4. The test took every error for "the tool is missing", so its message was wrong.
+
+The change in pull request 7 had nothing to do with it. The fault was there since step 2, and each run could hit it.
+
+**The proof:** on six machines of GitHub, each test ran in many new processes, with the real error printed.
+
+| What ran | Failed |
+|---|---|
+| The `e2fsck` test alone | 0 of 2,400 |
+| Together with the test of `keep_running` | 72 of 2,400, each time "No child process" at the same line as in run 18 |
+| After the repair: all quick tests of `os-shell`, and the test of `keep_running` in its own process beside them | 0 of 2,400 |
+
+The failed run was also the only one of 18 on a machine at Amazon. That was chance: the 64 machines that we asked all had the tool, 10 of them at Amazon, and the 72 failures came on machines at Microsoft.
+
+**The repair:** the test of `keep_running` has its own file, `crates/os-shell/tests/restart.rs`, so it has its own process. The `e2fsck` test says "missing" only when Linux says that the file is not there. Every other error is shown as it is.
+
+**The appliance itself** was not hit. There, only `net.rs` waits for a child beside `keep_running`, and it takes the answer from the child's output, not from its end.
 
 ## Needs Ayush
 

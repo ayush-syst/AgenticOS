@@ -148,9 +148,10 @@ $built | Where-Object { $_.profile.test -and $_.target.kind -notcontains 'exampl
   ForEach-Object { Copy-Item $_.executable ('{0}\test-{1}-{2}' -f $inside, $_.target.name, $_.target.kind[0]) }
 New-Image tests-inside.img $now $first (Get-ChildItem $inside).FullName
 Run cargo test --locked -p os-shell --test boot --no-run
-# A newer system, and one that is ours but does not start.
+# A newer system, one that is ours but does not start, and one that is too large for the disks of before.
 New-Image newer.update ($now + 86400) "target\$linux\release\os-shell" @()
 New-Image broken.update ($now + 86401) scripts\appliance.ps1 @()
+New-Image large.update ($now + 86402) "target\$linux\release\os-shell" @("$out\ears", 'voice')
 
 # Both virtual machines run at the same time.
 $log = "$out\inside.log"

@@ -144,6 +144,14 @@ impl App {
 
     /// A newer system never comes in by itself.
     fn offer(&mut self, ui: &mut Ui, place: Rect) {
+        if self.too_large {
+            ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
+                card(ui, Color32::WHITE, LINE, |ui| {
+                    ui.label("There is a newer version of me, but it is too large for this system disk. I did not change anything, and your data is safe.");
+                    ui.label(soft("It needs a new system disk. The script scripts\\appliance.ps1 makes one, and your data stays."));
+                });
+            });
+        }
         let Some(made) = self.update.and_then(|v| chrono::DateTime::from_timestamp(v.into(), 0)) else { return };
         ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
             card(ui, Color32::WHITE, BLUE, |ui| {

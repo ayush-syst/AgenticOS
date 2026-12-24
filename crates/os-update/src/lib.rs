@@ -9,7 +9,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha512};
 
 pub const SECTOR: usize = 512;
-/// The size of one place.
+/// The size of one place on a new disk. Older disks have places of 128 MB, so whoever writes or
+/// starts a system asks the place on the real disk, see `Place::holds`.
 pub const PLACE: u64 = 256 << 20;
 pub const PAYLOAD: usize = 4096;
 /// The kind of our two places in the disk's list of partitions: "no file system".
@@ -86,8 +87,7 @@ impl Head {
         }
         VerifyingKey::from_bytes(key).ok()?.verify_strict(named, &signature).ok()?;
         let number = |at: usize| u32::from_le_bytes([named[at], named[at + 1], named[at + 2], named[at + 3]]);
-        let head = Head { version: number(16), kernel: number(20), files: number(24), hash: *named.last_chunk()? };
-        (head.size() <= PLACE - PAYLOAD as u64).then_some(head)
+        Some(Head { version: number(16), kernel: number(20), files: number(24), hash: *named.last_chunk()? })
     }
 
     /// Of the kernel and the files together.
@@ -151,18 +151,34 @@ pub fn order(places: [Option<(u32, Tries)>; 2]) -> [Option<usize>; 2] {
     [first, 1 - first].map(|n| places[n].map(|_| n))
 }
 
-/// Where the two places begin, in sectors, from the first sector of a disk. `None`: this is not a
-/// disk that our image builder made.
-pub fn places(first: &[u8; SECTOR]) -> Option<[u64; 2]> {
+/// A place for a system on a disk, in sectors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    pub start: u64,
+    pub size: u64,
+}
+
+impl Place {
+    /// Nothing larger may be written here, because the next place begins right behind this one.
+    pub fn holds(&self, head: &Head) -> bool {
+        PAYLOAD as u64 + head.size() <= self.size * SECTOR as u64
+    }
+}
+
+/// The two places, from the first sector of a disk. `None`: this is not a disk that our image
+/// builder made.
+pub fn places(first: &[u8; SECTOR]) -> Option<[Place; 2]> {
     if first[510..] != [0x55, 0xAA] {
         return None;
     }
     let number = |at: usize| u32::from_le_bytes([first[at], first[at + 1], first[at + 2], first[at + 3]]);
     let place = |n: usize| {
         let at = 446 + 16 * n;
-        (first[at + 4] == KIND && u64::from(number(at + 12)) * SECTOR as u64 == PLACE).then(|| number(at + 8).into())
+        (first[at + 4] == KIND).then(|| Place { start: number(at + 8).into(), size: number(at + 12).into() })
     };
-    Some([place(1)?, place(2)?])
+    let (one, two) = (place(1)?, place(2)?);
+    let apart = one.start > 0 && one.size > 0 && two.size > 0 && one.start + one.size <= two.start;
+    apart.then_some([one, two])
 }
 
 #[cfg(test)]
@@ -195,9 +211,17 @@ mod tests {
         };
         assert!(is(&[b"ker", b"nelfiles"]));
         assert!(!is(&[b"kernel", b"filez"]) && !is(&[b"kernel"]) && !is(&[]));
-        // Signed, but it does not fit.
-        let large = Head { kernel: u32::MAX, ..head };
-        assert_eq!(Head::read(&signed(&large, &ours), &key), None);
+    }
+
+    #[test]
+    fn a_place_holds_only_what_fits() {
+        for mb in [128, 256] {
+            let place = Place { start: 10_000, size: mb << 11 };
+            let room = (mb << 20) as u32 - PAYLOAD as u32;
+            let head = |kernel, files| Head { version: 5, kernel, files, hash: [0; 64] };
+            assert!(place.holds(&head(room, 0)) && place.holds(&head(room - 7, 7)), "{mb} MB");
+            assert!(!place.holds(&head(room, 1)) && !place.holds(&head(u32::MAX, u32::MAX)), "{mb} MB");
+        }
     }
 
     #[test]
@@ -225,14 +249,22 @@ mod tests {
         let mut first = [0u8; SECTOR];
         first[510..].copy_from_slice(&[0x55, 0xAA]);
         assert_eq!(places(&first), None);
-        for (n, start) in [(1, 10_000u32), (2, 200_000)] {
-            let at = 446 + 16 * n;
-            first[at + 4] = KIND;
-            first[at + 8..at + 12].copy_from_slice(&start.to_le_bytes());
-            first[at + 12..at + 16].copy_from_slice(&((PLACE / SECTOR as u64) as u32).to_le_bytes());
+        let mut set = |mb: u32| {
+            for (n, start) in [(1, 10_000), (2, 10_000 + (mb << 11))] {
+                let at = 446 + 16 * n;
+                first[at + 4] = KIND;
+                first[at + 8..at + 12].copy_from_slice(&u32::to_le_bytes(start));
+                first[at + 12..at + 16].copy_from_slice(&(mb << 11).to_le_bytes());
+            }
+            first
+        };
+        // The size is what the disk says, and not what new disks have.
+        for mb in [128, 256] {
+            let size = u64::from(mb) << 11;
+            assert_eq!(places(&set(mb)), Some([Place { start: 10_000, size }, Place { start: 10_000 + size, size }]));
         }
-        assert_eq!(places(&first), Some([10_000, 200_000]));
-        for (at, value) in [(466, 0x07), (482, 0x83), (474, 1), (510, 0)] {
+        // Another kind, the first one reaches into the second one, one of size 0, or no list at all.
+        for (at, value) in [(466, 0x07), (482, 0x83), (474, 1), (476, 0), (492, 0), (510, 0)] {
             let mut other = first;
             other[at] = value;
             assert_eq!(places(&other), None, "byte {at}");

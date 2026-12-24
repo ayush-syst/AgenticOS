@@ -203,9 +203,12 @@ mod tests {
     #[test]
     fn the_checking_tool_of_linux_finds_no_fault() {
         let tool = |file: &std::path::Path| Command::new("e2fsck").args(["-f", "-n"]).arg(file).output();
-        if tool("no-such-file".as_ref()).is_err() {
-            assert!(std::env::var_os("CI").is_none() || cfg!(windows), "the test machine must have e2fsck");
-            return;
+        match tool("no-such-file".as_ref()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                assert!(std::env::var_os("CI").is_none() || cfg!(windows), "the test machine must have e2fsck");
+                return;
+            }
+            other => drop(other.expect("e2fsck is there, but it can't run")),
         }
         let file = std::env::temp_dir().join(format!("mascot-ext4-{}", std::process::id()));
         let mb = 1 << 20;

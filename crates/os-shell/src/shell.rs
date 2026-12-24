@@ -79,7 +79,9 @@ impl Page for Board {
 
     fn battery(&mut self, now: Option<Battery>) {
         self.app.battery = now;
-        self.app.update = fs::read_to_string(update::OFFER).ok().and_then(|t| t.parse().ok());
+        let offer = fs::read_to_string(update::OFFER).unwrap_or_default();
+        self.app.update = offer.parse().ok();
+        self.app.too_large = offer == update::TOO_LARGE;
     }
 }
 
