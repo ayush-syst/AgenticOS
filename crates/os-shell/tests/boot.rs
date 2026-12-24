@@ -10,6 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "kernel/mod.rs"]
+mod our_kernel;
+
 type Color = [u8; 3];
 const SKY: Color = [0xdf, 0xea, 0xf4];
 const BODY: Color = [0x2b, 0x5d, 0x8c];
@@ -22,6 +25,10 @@ const SAD: Color = [0xe8, 0x5d, 0x4a];
 const PASSWORD: &str = "three red buses";
 /// Words that must not come out of the machine: the password, and what the user writes.
 const PRIVATE: [&str; 5] = [PASSWORD, "Test Shop", "note.txt", "buy milk", "wallet"];
+
+/// So long a test waits before it says that the machine hangs. A slow computer is no error: with a
+/// weak charger, the firmware alone once took more than 40 seconds.
+const HANGS: Duration = Duration::from_secs(300);
 
 /// On battery, Windows slows down programs in the background, and the start takes up to eight times
 /// longer. This asks for full speed, only for this one program (DECISIONS.md, 30).
@@ -120,15 +127,15 @@ impl Vm {
         let stream = loop {
             match TcpStream::connect(("127.0.0.1", port)) {
                 Ok(s) => break s,
-                Err(e) if start.elapsed().as_secs() > 20 => panic!("QEMU does not answer: {e}"),
+                Err(e) if start.elapsed() > HANGS => panic!("QEMU does not answer: {e}"),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         };
         // A QEMU that hangs is a failure, and not an endless test.
-        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        stream.set_read_timeout(Some(HANGS)).unwrap();
         let pictures = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("boot").join(name);
         std::fs::create_dir_all(&pictures).unwrap();
-        let mut vm = Vm { qemu, commands: BufReader::new(stream), serial, pictures, read: 0, patience: Duration::from_secs(40) };
+        let mut vm = Vm { qemu, commands: BufReader::new(stream), serial, pictures, read: 0, patience: HANGS };
         vm.tell("qmp_capabilities", json!({}));
         vm
     }
@@ -325,7 +332,7 @@ impl Vm {
         let end = loop {
             match self.qemu.try_wait().unwrap() {
                 Some(end) => break end,
-                None if start.elapsed().as_secs() > 60 => panic!("it does not turn off. Serial line:\n{}", self.serial()),
+                None if start.elapsed() > HANGS => panic!("it does not turn off. Serial line:\n{}", self.serial()),
                 None => std::thread::sleep(Duration::from_millis(100)),
             }
         };
@@ -665,13 +672,17 @@ fn sleep(vm: &mut Vm) {
     let before = vm.serial().matches("sleeping").count();
     vm.tell("send-key", json!({"keys": [{"type": "qcode", "data": "sleep"}]}));
     vm.until("sleep", |vm| vm.serial().matches("sleeping").count() == before + 1);
-    std::thread::sleep(Duration::from_secs(1));
-    // A computer that is awake draws the arrow of the mouse at the new place.
-    let still = vm.screen().dots;
-    let to = |axis, value| json!({"type": "abs", "data": {"axis": axis, "value": value}});
-    vm.tell("input-send-event", json!({"events": [to("x", 3000 + 2000 * before), to("y", 3000)]}));
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(vm.screen().dots == still, "it is awake");
+    // It says so a moment before it really sleeps, and on a busy computer this moment is long. A
+    // computer that is awake draws the arrow of the mouse at the new place, each time.
+    let mut place = 3000 + 2000 * before;
+    vm.until("a picture that stays", |vm| {
+        let still = vm.screen().dots;
+        place += 900;
+        let to = |axis, value| json!({"type": "abs", "data": {"axis": axis, "value": value}});
+        vm.tell("input-send-event", json!({"events": [to("x", place), to("y", 3000)]}));
+        std::thread::sleep(Duration::from_secs(2));
+        vm.screen().dots == still
+    });
     assert_eq!(vm.serial().matches("awake").count(), before, "{}", vm.serial());
 }
 
@@ -1154,8 +1165,6 @@ fn it_plans_inside_the_virtual_machine() {
     // A clear command does not wait for the model.
     vm.write("How much battery and storage do I have");
     vm.state("Done");
-    // The model gives up after 3 minutes, and the task ends with it.
-    vm.patience = Duration::from_secs(200);
 
     // 1. A free request becomes a step, and the step is done.
     vm.write("could you jot down a few words about tea in a file called tea.txt");

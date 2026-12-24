@@ -439,6 +439,19 @@ Until now the appliance understood only clear commands. Now a free request goes 
 
 **What did not work:** a list of steps with a "say" step. The model only repeated the question. And the helper threads of our code wait busily, because that is much faster. So they exist only while the model works. If not, an idle system would use whole processors.
 
+## 32. Our own kernel grows beside Linux
+
+Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kernel is the lowest program. It shares out the memory, the time and the rights. The plan with its milestones is in `SPEC.md`.
+
+| Question | Decision | Why |
+|---|---|---|
+| Our own, or one that exists (Redox, seL4)? | Our own | Ayush wants a system that is ours. Redox would again be a large system by others, and seL4 is written in C. The price: we have to build everything step by step, and for a long time it can do less |
+| Is all of it ours then? | The kernel is. It still uses a few small Rust packages by others: one for the talk with the firmware, and one with the shapes of the letters | We say so, as with all other parts |
+| When does it replace Linux? | Only when it can do the same. Until then, both images exist | The appliance keeps working the whole time |
+| How does it start? | Like Linux does: our loader checks the signature and starts it as a program of the firmware (UEFI) | The loader and the signed updates stay as they are. Rust's parts for this kind of program are here already, so nothing is downloaded |
+| What if it makes a mistake? | It says what happened, on the screen and on the serial line, and starts again after 10 seconds | A kernel can't go on after a fault. But it must not stand still without a word |
+| How do we test this? | A second image, only for the tests, breaks the rules on purpose: it changes its own code, runs data, uses up its stack | A wall counts only when somebody has run against it |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

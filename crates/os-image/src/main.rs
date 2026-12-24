@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let [out, key, version, loader, kernel, drivers, init, more @ ..] = &args[..] else {
-        return Err("Use: os-image key KEY-FILE\n or: os-image OUT.img|OUT.update KEY-FILE VERSION LOADER.efi KERNEL DRIVERS-FOLDER INIT [MORE-FILES-OR-FOLDERS ...]".into());
+        return Err("Use: os-image key KEY-FILE\n or: os-image OUT.img|OUT.update KEY-FILE VERSION LOADER.efi KERNEL DRIVERS-FOLDER|- INIT [MORE-FILES-OR-FOLDERS ...]".into());
     };
     if !may_write(Path::new(out)) {
         return Err(format!("{out} is not a normal file.").into());
@@ -100,6 +100,9 @@ fn may_write(out: &Path) -> bool {
 
 /// The drivers we want and what they need, in the order in which the kernel can take them.
 fn load_order(folder: &Path) -> Result<Drivers, Box<dyn Error>> {
+    if folder == Path::new("-") {
+        return Ok(vec![]); // our own kernel
+    }
     let list = fs::read_to_string(folder.join("modules.dep"))?;
     let mut out: Drivers = vec![];
     for wanted in DRIVERS {

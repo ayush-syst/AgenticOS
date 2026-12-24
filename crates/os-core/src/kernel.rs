@@ -1,0 +1,330 @@
+//! What our kernel does after it has the computer for itself.
+use crate::cpu::{self, Alone, Moment, in8, in16, in32, out8, out16};
+use crate::start::{ALL, Found, KERNEL, MOST, Tables};
+use core::cell::OnceCell;
+use core::fmt::{self, Write};
+use core::panic::PanicInfo;
+use core::slice::{from_raw_parts, from_raw_parts_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
+use os_core::acpi::{self, BUTTON, CLOCK, Power};
+use os_core::draw::Screen;
+use os_core::maps::{COLLECT, DEVICE, NO_RUN, WRITE, look, map};
+use os_core::pages::{PAGE, Pages};
+use uefi::Status;
+use uefi::runtime::ResetType;
+
+/// The memory of the screen, and the processor's own timer.
+const SCREEN: u64 = 0xFFFF_FE00_0000_0000;
+pub const DEVICES: u64 = 0xFFFF_FD00_0000_0000;
+
+const BACK: [u8; 3] = [14, 24, 38];
+const LIGHT: [u8; 3] = [235, 242, 250];
+
+static FOUND: Alone<OnceCell<Found>> = Alone(OnceCell::new());
+static TIME: Alone<OnceCell<Time>> = Alone(OnceCell::new());
+
+/// The serial line. Whoever starts us in a virtual machine can read along.
+pub struct Serial;
+
+const LINE: u16 = 0x3F8;
+
+impl Serial {
+    fn start() {
+        // SAFETY: these ports belong to the serial line. 115200 signs in a second, no interrupts.
+        for (port, value) in [(1, 0), (3, 0x80), (0, 1), (1, 0), (3, 3), (2, 7), (4, 3)] {
+            unsafe { out8(LINE + port, value) }
+        }
+    }
+}
+
+impl Write for Serial {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for b in text.bytes() {
+            // SAFETY: the same. A computer without this line gives 0xFF, so we never wait for ever.
+            unsafe {
+                while in8(LINE + 5) & 0x20 == 0 {}
+                out8(LINE, b);
+            }
+        }
+        Ok(())
+    }
+}
+
+macro_rules! say {
+    ($($what:tt)*) => {{
+        use core::fmt::Write;
+        let _ = writeln!($crate::kernel::Serial, $($what)*);
+    }};
+}
+#[cfg(feature = "tries")]
+pub(crate) use say;
+
+/// A short text. What does not fit is left out.
+struct Text([u8; 200], usize);
+
+impl Write for Text {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for c in text.chars() {
+            let mut b = [0; 4];
+            let c = c.encode_utf8(&mut b).as_bytes();
+            self.0.get_mut(self.1..self.1 + c.len()).ok_or(fmt::Error)?.copy_from_slice(c);
+            self.1 += c.len();
+        }
+        Ok(())
+    }
+}
+
+fn write(screen: &mut Screen, at: (usize, usize), size: usize, what: fmt::Arguments) {
+    let mut text = Text([0; 200], 0);
+    let _ = text.write_fmt(what);
+    screen.text(at, size, LIGHT, str::from_utf8(&text.0[..text.1]).unwrap_or_default());
+}
+
+/// The processor's counter, as a clock.
+struct Time {
+    start: u64,
+    second: u64,
+    power: Option<Power>,
+}
+
+/// The firmware's slow clock and the processor's counter at the same moment. Something may stop us
+/// between the two, so the closest of some tries counts.
+fn both(clock: u16) -> (u64, u64) {
+    let one = |_| {
+        let before = cpu::count();
+        // SAFETY: it only reads a clock.
+        let slow = unsafe { in32(clock) };
+        (cpu::count() - before, (u64::from(slow), before))
+    };
+    (0..16).map(one).min().map(|(_, both)| both).unwrap_or_default()
+}
+
+impl Time {
+    fn start(power: Option<Power>) -> Time {
+        let start = cpu::count();
+        // Without the firmware's clock we can only guess.
+        let mut second = 2_000_000_000;
+        let mut steps = 0;
+        if let Some(p) = &power {
+            let passed = |from: u64, to: u64| to.wrapping_sub(from) & u64::from(p.clock_end);
+            let mut both_ends = (0, 0);
+            steps = cpu::measure(|| {
+                let (slow, fast) = both(p.clock);
+                both_ends = loop {
+                    let now = both(p.clock);
+                    if passed(slow, now.0) >= u64::from(CLOCK / 20) {
+                        break (passed(slow, now.0), now.1 - fast);
+                    }
+                };
+            });
+            second = both_ends.1 * u64::from(CLOCK) / both_ends.0;
+            steps = (u64::from(steps) * u64::from(CLOCK) / both_ends.0) as u32;
+        }
+        cpu::wake_every(if steps == 0 { 10_000_000 } else { steps / 10 });
+        Time { start, second: second.max(1), power }
+    }
+}
+
+/// Thousandths of a second since the start.
+pub fn now() -> u64 {
+    TIME.0.get().map_or(0, |t| (u128::from(cpu::count() - t.start) * 1000 / u128::from(t.second)) as u64)
+}
+
+/// Thousandths of a second on the firmware's clock since `last`. It starts again after 4 seconds.
+#[cfg(feature = "tries")]
+pub fn slow_clock(last: &mut u64) -> f64 {
+    let Some(p) = TIME.0.get().and_then(|t| t.power.as_ref()) else { return 0.0 };
+    let (now, before) = (both(p.clock).0, *last);
+    *last = now;
+    (now.wrapping_sub(before) & u64::from(p.clock_end)) as f64 * 1000.0 / f64::from(CLOCK)
+}
+
+/// # Safety
+/// Only one part of the kernel may use the screen at the same time.
+unsafe fn screen() -> Option<Screen<'static>> {
+    let s = FOUND.0.get()?.screen?;
+    // SAFETY: `run` has mapped all of it.
+    let dots = unsafe { from_raw_parts_mut(SCREEN as *mut u32, s.size / 4) };
+    Some(Screen { dots, width: s.width, height: s.height, line: s.line, red_first: s.red_first })
+}
+
+pub extern "sysv64" fn run(found: *const Found) -> ! {
+    // SAFETY: `start` gives a good one. The memory under it is free only after this copy.
+    let mut found = unsafe { *found };
+    cpu::start();
+    Serial::start();
+    say!("\nMascotOS core {}", env!("CARGO_PKG_VERSION"));
+    // SAFETY: the list lies there, and only we use it.
+    let bits = unsafe { from_raw_parts_mut((ALL + found.pages.0) as *mut u64, found.pages.1) };
+    let mut pages = Pages::again(bits);
+    prepare(&mut found, &mut pages).expect("no memory for our own tables");
+    let found = *FOUND.0.get_or_init(|| found);
+    let mb = found.memory >> 20;
+    say!("memory: {mb} MB, {} pages of it are free", pages.free());
+    say!("files: {} KB", found.files.1.div_ceil(1024));
+    let power = found.lists.and_then(|at| {
+        acpi::find(at, b"FACP", |at, size| {
+            let whole = at < MOST && (at / PAGE as u64..=(at + size as u64) / PAGE as u64).all(|n| place(found.root, &mut pages, ALL + n * PAGE as u64).is_some());
+            // SAFETY: this memory is there, and nobody writes to it.
+            if whole { unsafe { from_raw_parts((ALL + at) as *const u8, size) } } else { &[] }
+        })
+        .and_then(Power::read)
+    });
+    let time = TIME.0.get_or_init(|| Time::start(power));
+    if let Some(p) = &time.power {
+        listen(p);
+    }
+    // SAFETY: nobody else draws.
+    let mut screen = unsafe { screen() };
+    let what = screen.as_mut().map(|s| picture(s, mb));
+    say!("screen: {}", if what.is_some() { "ready" } else { "none" });
+    #[cfg(feature = "tries")]
+    crate::tries::run(found.root, &mut pages);
+    say!("ready");
+    let mut shown = u64::MAX;
+    loop {
+        if time.power.as_ref().is_some_and(pressed) {
+            say!("the power button: I turn off");
+            leave(ResetType::SHUTDOWN);
+        }
+        let second = now() / 1000;
+        if let (Some(s), Some((at, size)), true) = (&mut screen, what, second != shown) {
+            shown = second;
+            s.area([at.0, at.1, 30 * 8 * size, 8 * size], BACK);
+            write(s, at, size, format_args!("Awake for {second} s"));
+        }
+        cpu::sleep();
+    }
+}
+
+/// Our own addresses for the screen and the timer. The old addresses of the firmware go away, and
+/// its memory becomes free.
+fn prepare(found: &mut Found, pages: &mut Pages) -> Result<(), &'static str> {
+    let root = found.root;
+    let mut t = Tables { pages, offset: ALL };
+    if let Some(s) = &found.screen {
+        let inside = s.at % PAGE as u64;
+        if inside != 0 {
+            found.screen = None;
+        } else {
+            for at in (0..s.size as u64).step_by(PAGE) {
+                map(&mut t, root, SCREEN + at, s.at + at, PAGE, WRITE | NO_RUN | COLLECT)?;
+            }
+        }
+    }
+    if let Some(at) = cpu::timer_at() {
+        map(&mut t, root, DEVICES, at, PAGE, WRITE | NO_RUN | DEVICE)?;
+    }
+    // SAFETY: we run at our own addresses. Only the firmware needs the old ones, see `leave`.
+    unsafe { (*((ALL + root) as *mut u64)) = 0 };
+    cpu::use_tables(root);
+    for (from, to) in found.later {
+        (from..to).step_by(PAGE).for_each(|at| t.pages.give(at as usize / PAGE));
+    }
+    Ok(())
+}
+
+/// The place in the memory that this address means.
+pub fn place(root: u64, pages: &mut Pages, address: u64) -> Option<u64> {
+    look(&Tables { pages, offset: ALL }, root, address).map(|(at, _)| at)
+}
+
+/// Shows who we are. Gives the place for the clock and the size of its letters.
+fn picture(s: &mut Screen, mb: u64) -> ((usize, usize), usize) {
+    let (width, height) = (s.width, s.height);
+    let size = (width / 480).clamp(1, 6);
+    s.fill(BACK);
+    s.mascot((width / 2, height * 2 / 5), height / 5);
+    let left = |letters: usize, size: usize| (width / 2).saturating_sub(letters * 4 * size);
+    let y = height * 7 / 10;
+    write(s, (left(8, 2 * size), y), 2 * size, format_args!("MascotOS"));
+    let line = |n: usize| y + (14 + 12 * n) * 2 * size;
+    write(s, (left(36, size), line(0)), size, format_args!("Our own kernel {}, {mb} MB memory", env!("CARGO_PKG_VERSION")));
+    ((left(14, size), line(1)), size)
+}
+
+/// The firmware gives us the power button.
+fn listen(p: &Power) {
+    // SAFETY: the firmware's own list says that these ports are for this.
+    unsafe {
+        if p.ours.0 != 0 && in16(p.control) & 1 == 0 {
+            out8(p.ours.0, p.ours.1);
+            let from = now();
+            while in16(p.control) & 1 == 0 && now() < from + 3000 {}
+        }
+        out16(p.happened, BUTTON);
+        out16(p.wanted, BUTTON);
+    }
+}
+
+fn pressed(p: &Power) -> bool {
+    // SAFETY: the same.
+    unsafe { in16(p.happened) & BUTTON != 0 }
+}
+
+/// Turns the computer off, or starts it again.
+fn leave(how: ResetType) -> ! {
+    if let Some(found) = FOUND.0.get() {
+        // SAFETY: the firmware works at its old addresses, so it gets them back. We never go on after
+        // this. The upper half of all addresses has the same tables, but forbids to run anything.
+        unsafe {
+            let root = (ALL + found.root) as *mut u64;
+            *root = *root.add(256) & !NO_RUN;
+            cpu::use_tables(found.root);
+            (found.reset)(how, Status::SUCCESS, 0, core::ptr::null());
+        }
+    }
+    if how == ResetType::COLD { restart() } else { cpu::stop() }
+}
+
+/// Without the firmware.
+fn restart() -> ! {
+    // SAFETY: on every computer with PCI, this port starts it again.
+    unsafe { out8(0xCF9, 6) };
+    cpu::stop()
+}
+
+/// The processor could not go on.
+pub fn fault(m: &Moment) -> ! {
+    let what = match m.number {
+        0 => "division by zero",
+        6 => "a command that does not exist",
+        8 => "a fault while handling a fault",
+        13 => "something that is not allowed",
+        14 if m.error & 16 != 0 => "running what is not a program",
+        14 if m.error & 1 == 0 => "an address without memory",
+        14 if m.error & 2 != 0 => "writing where it is not allowed",
+        14 => "reading where it is not allowed",
+        _ => "an unknown fault",
+    };
+    let (at, wanted) = (m.at.wrapping_sub(KERNEL), if m.number == 14 { cpu::wanted() } else { 0 });
+    broken(format_args!("{what} (number {}, error {:x}, at {at:x}, address {wanted:x})", m.number, m.error))
+}
+
+#[panic_handler]
+fn panicked(info: &PanicInfo) -> ! {
+    match info.location() {
+        Some(l) => broken(format_args!("{} ({}:{})", info.message(), l.file(), l.line())),
+        None => broken(format_args!("{}", info.message())),
+    }
+}
+
+/// Says what happened, waits so that somebody can read it, and starts again.
+fn broken(what: fmt::Arguments) -> ! {
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Ordering::Relaxed) {
+        restart(); // even this went wrong
+    }
+    say!("\nFAULT: {what}");
+    // SAFETY: whoever used the screen before never goes on.
+    if let Some(s) = &mut unsafe { screen() } {
+        let size = (s.width / 480).clamp(1, 6);
+        s.fill([110, 20, 30]);
+        write(s, (20 * size, 20 * size), size, format_args!("MascotOS made a mistake.\nThe computer starts again in 10 seconds.\n\n{what}"));
+    }
+    let from = now();
+    while TIME.0.get().is_some() && now() < from + 10_000 {
+        core::hint::spin_loop();
+    }
+    leave(ResetType::COLD)
+}
