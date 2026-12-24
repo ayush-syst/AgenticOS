@@ -50,6 +50,17 @@ impl Limit {
     pub fn new(pages: usize) -> Rc<Limit> {
         Rc::new(Limit { pages, used: Cell::new(0) })
     }
+
+    /// Also things that are no memory cost some, because the kernel has to keep them.
+    pub fn take(&self, pages: usize) -> Answer<()> {
+        let used = self.used.get().checked_add(pages).filter(|used| *used <= self.pages).ok_or(error::MEMORY)?;
+        self.used.set(used);
+        Ok(())
+    }
+
+    fn give(&self, pages: usize) {
+        self.used.set(self.used.get() - pages);
+    }
 }
 
 /// Some memory. Whoever has a handle can put it at an address of a program. A page exists only when
@@ -83,20 +94,25 @@ impl Memory {
         if let Some(place) = pages.get(&number) {
             return Some(*place);
         }
-        if self.limit.used.get() >= self.limit.pages {
+        self.limit.take(1).ok()?;
+        let Some(place) = memory::page() else {
+            self.limit.give(1);
             return None;
-        }
-        let place = memory::page()?;
-        self.limit.used.set(self.limit.used.get() + 1);
+        };
         pages.insert(number, place);
         Some(place)
+    }
+
+    /// The numbers of the pages that somebody can have used. A memory can be much larger than that.
+    fn used(&self, from: u64, to: u64) -> Vec<u64> {
+        if self.fixed.is_some() { (from..to).collect() } else { self.pages.borrow().range(from..to).map(|(n, _)| *n).collect() }
     }
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
         let pages = self.pages.get_mut();
-        self.limit.used.set(self.limit.used.get() - pages.len());
+        self.limit.give(pages.len());
         pages.values().for_each(|place| memory::give(*place));
     }
 }
@@ -104,6 +120,13 @@ impl Drop for Memory {
 pub struct Message {
     pub bytes: Vec<u8>,
     pub handles: Vec<Handle>,
+}
+
+impl Message {
+    /// What it costs. Also an empty one can carry things.
+    fn pages(&self) -> usize {
+        self.bytes.len() / PAGE + 1
+    }
 }
 
 /// Both together: no channel takes more messages than this.
@@ -116,15 +139,18 @@ pub struct Side {
     bytes: Cell<usize>,
     other: RefCell<Weak<Side>>,
     pub waiting: Waiting,
+    /// Who made the channel pays for what is in it.
+    limit: Rc<Limit>,
 }
 
 impl Side {
-    pub fn pair() -> [Rc<Side>; 2] {
-        let one = || Rc::new(Side { inbox: RefCell::default(), bytes: Cell::new(0), other: RefCell::default(), waiting: Waiting::default() });
+    pub fn pair(limit: &Rc<Limit>) -> Answer<[Rc<Side>; 2]> {
+        limit.take(2)?;
+        let one = || Rc::new(Side { inbox: RefCell::default(), bytes: Cell::new(0), other: RefCell::default(), waiting: Waiting::default(), limit: limit.clone() });
         let both = [one(), one()];
         *both[0].other.borrow_mut() = Rc::downgrade(&both[1]);
         *both[1].other.borrow_mut() = Rc::downgrade(&both[0]);
-        both
+        Ok(both)
     }
 
     fn room(&self) -> bool {
@@ -147,11 +173,16 @@ impl Side {
         if other.room() { Ok(()) } else { Err(error::FULL) }
     }
 
-    pub fn send(&self, m: Message) {
-        let Some(other) = self.other.borrow().upgrade() else { return };
+    /// Gives the message back if it does not go.
+    pub fn send(&self, m: Message) -> Result<(), (i64, Message)> {
+        let Some(other) = self.other.borrow().upgrade() else { return Err((error::CLOSED, m)) };
+        if let Err(e) = other.limit.take(m.pages()) {
+            return Err((e, m));
+        }
         other.bytes.set(other.bytes.get() + m.bytes.len());
         other.inbox.borrow_mut().push_back(m);
         other.waiting.news();
+        Ok(())
     }
 
     /// The size of the next message.
@@ -166,6 +197,7 @@ impl Side {
     pub fn receive(&self) -> Option<Message> {
         let m = self.inbox.borrow_mut().pop_front()?;
         self.bytes.set(self.bytes.get() - m.bytes.len());
+        self.limit.give(m.pages());
         // Now there is room again.
         if let Some(other) = self.other.borrow().upgrade() {
             other.waiting.news();
@@ -179,7 +211,29 @@ impl Drop for Side {
         if let Some(other) = self.other.get_mut().upgrade() {
             other.waiting.news();
         }
+        let inbox = take(self.inbox.get_mut());
+        self.limit.give(1 + inbox.iter().map(Message::pages).sum::<usize>());
+        throw_away(inbox.into_iter().flat_map(|m| m.handles));
     }
+}
+
+/// What is in here goes away, one after the other.
+static OLD: Alone<RefCell<Vec<Handle>>> = Alone(RefCell::new(Vec::new()));
+static BUSY: Alone<Cell<bool>> = Alone(Cell::new(false));
+
+/// A channel can lie in a channel that lies in a channel, and so on. Without this list, our stack
+/// would have to be as long as this chain.
+fn throw_away(handles: impl Iterator<Item = Handle>) {
+    OLD.0.borrow_mut().extend(handles);
+    if BUSY.0.replace(true) {
+        return; // whoever began this goes on with ours
+    }
+    loop {
+        let next = OLD.0.borrow_mut().pop();
+        let Some(one) = next else { break };
+        drop(one);
+    }
+    BUSY.0.set(false);
 }
 
 #[derive(Default)]
@@ -242,6 +296,10 @@ impl Handle {
 
 const MOST_HANDLES: usize = 4096;
 const MOST_AREAS: usize = 8192;
+/// What an area costs: its place in our lists, and tables for the processor.
+const AREA: usize = 2;
+/// What a program costs before it has anything.
+pub const PROGRAM: usize = 8;
 
 /// The handles of one program. A number has the place in the list below, and above how often this
 /// place was used before. So an old number does not mean something new.
@@ -272,6 +330,15 @@ impl Handles {
 
     pub fn get(&mut self, number: u64) -> Answer<&Handle> {
         self.place(number)?.1.as_ref().ok_or(error::HANDLE)
+    }
+
+    /// Puts handles back that were just removed.
+    pub fn again(&mut self, numbers: &[u32], handles: Vec<Handle>) {
+        for (number, handle) in numbers.iter().zip(handles) {
+            if let Some(one) = self.0.get_mut((number & 0x1FFF) as usize - 1) {
+                *one = (number >> 13, Some(handle));
+            }
+        }
     }
 
     pub fn remove(&mut self, number: u64) -> Answer<Handle> {
@@ -308,11 +375,20 @@ pub struct Program {
     pub ended: Cell<Ended>,
     pub threads: Cell<usize>,
     pub waiting: Waiting,
+    /// Who made it pays a little for it.
+    maker: Rc<Limit>,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.maker.give(PROGRAM);
+    }
 }
 
 impl Program {
-    pub fn new(name: String, limit: usize) -> Answer<Rc<Program>> {
+    pub fn new(name: String, limit: usize, maker: &Rc<Limit>) -> Answer<Rc<Program>> {
         let space = Space::new().ok_or(error::MEMORY)?;
+        maker.take(PROGRAM)?;
         Ok(Rc::new(Program {
             name,
             space: RefCell::new(Some(space)),
@@ -322,6 +398,7 @@ impl Program {
             ended: Cell::default(),
             threads: Cell::new(0),
             waiting: Waiting::default(),
+            maker: maker.clone(),
         }))
     }
 
@@ -362,6 +439,7 @@ impl Program {
         if areas.range(..end).next_back().is_some_and(|(from, a)| from + a.size > address) {
             return Err(error::ADDRESS);
         }
+        self.limit.take(AREA)?;
         areas.insert(address, Area { size, memory: memory.clone(), offset, rights, most });
         Ok(address)
     }
@@ -383,6 +461,7 @@ impl Program {
         }
         for cut in [from, to] {
             if let Some((start, area)) = areas.range_mut(..cut).next_back().filter(|(start, a)| **start + a.size > cut) {
+                self.limit.take(AREA)?;
                 let mut rest = area.clone();
                 area.size = cut - start;
                 rest.offset += area.size;
@@ -396,10 +475,14 @@ impl Program {
         for start in all {
             let Some(area) = areas.get_mut(&start) else { continue };
             // The pages come again with the new rights when somebody uses them.
-            (start..start + area.size).step_by(PAGE).for_each(|at| space.unmap(at));
+            let first = area.offset / page;
+            area.memory.used(first, first + area.size / page).into_iter().for_each(|n| space.unmap(start + (n - first) * page));
             match rights {
                 Some(new) => area.rights = new,
-                None => _ = areas.remove(&start),
+                None => {
+                    areas.remove(&start);
+                    self.limit.give(AREA);
+                }
             }
         }
         Ok(())
@@ -461,6 +544,7 @@ impl Program {
         let handles = take(&mut *self.handles.borrow_mut());
         drop(handles);
         let areas = take(&mut *self.areas.borrow_mut());
+        self.limit.give(AREA * areas.len());
         drop(self.space.borrow_mut().take());
         drop(areas);
         self.waiting.news();

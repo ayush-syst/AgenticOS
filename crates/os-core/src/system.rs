@@ -2,7 +2,7 @@
 //! waits: it does what a program asked for, and then goes on with this program or with another.
 use crate::cpu::{self, Alone, CALL, Fpu, Moment, USER_CODE, USER_DATA};
 use crate::kernel::{Desk, broken, leave, nanos, say, wake_at};
-use crate::programs::{Answer, Handle, Memory, Message, Missing, Pause, Program, Side, Thing, Thread, woken};
+use crate::programs::{Answer, Handle, Limit, Memory, Message, Missing, Pause, Program, Side, Thing, Thread, woken};
 use crate::{calls, memory};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -83,7 +83,7 @@ impl System {
     fn first(&mut self, file: &[u8], files: &[u8], files_at: u64) -> Result<(), &'static str> {
         const FULL: &str = "there is not enough memory";
         const WRONG: &str = "it is no program";
-        let p = Program::new("first".into(), usize::MAX).map_err(|_| FULL)?;
+        let p = Program::new("first".into(), usize::MAX, &Limit::new(usize::MAX)).map_err(|_| FULL)?;
         let size = image::size(file).ok_or(WRONG)?;
         let mut whole = vec![0; size.all];
         image::spread(file, &mut whole, PROGRAM).ok_or(WRONG)?;
@@ -100,9 +100,9 @@ impl System {
         let top = PROGRAM - PAGE as u64;
         put(&Memory::new(STACK, &p.limit), 0, top - STACK, STACK, right::READ | right::WRITE)?;
         // Its first message has all that there is: the serial line, and our signed files.
-        let [here, there] = Side::pair();
+        let [here, there] = Side::pair(&p.limit).map_err(|_| FULL)?;
         let files = Handle { thing: Thing::Memory(Memory::fixed(files_at, files.len() as u64)), rights: right::READ | right::COPY | right::GIVE };
-        here.send(Message { bytes: vec![], handles: vec![Handle::new(Thing::Log), files] });
+        here.send(Message { bytes: vec![], handles: vec![Handle::new(Thing::Log), files] }).map_err(|_| FULL)?;
         let number = p.handles.borrow_mut().add(Handle::new(Thing::Channel(there)));
         self.thread(&p, PROGRAM + size.first as u64, top, number.into(), 0).map_err(|_| FULL)?;
         self.first = Some(p);

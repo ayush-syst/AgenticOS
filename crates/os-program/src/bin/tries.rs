@@ -43,6 +43,7 @@ fn main(from: Handle) {
         ("waiting", waiting),
         ("an endless loop", endless),
         ("too much memory", too_much),
+        ("things that cost the kernel", costs),
         ("rights of memory", rights_of_memory),
         ("wrong calls", wrong_calls),
         ("threads and decimal numbers", threads),
@@ -135,6 +136,38 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
             "ask for memory" => {
                 let all: Vec<_> = (0..100_000).map_while(|_| memory(PAGE).ok()).collect();
                 end(u64::from(all.len() > 4000 && all.len() < 4100))
+            }
+            "nest channels" => {
+                // Each channel lies in the next one. Then all of it goes away at once.
+                let mut inner = channel().unwrap();
+                let mut count = 0u64;
+                loop {
+                    let Ok(outer) = channel() else { break };
+                    let [a, b] = inner;
+                    if send(&outer[0], b"", vec![a, b]).is_err() {
+                        break;
+                    }
+                    inner = outer;
+                    count += 1;
+                }
+                end(count)
+            }
+            "fill channels" => {
+                let mut all = vec![];
+                while let Ok(both) = channel() {
+                    while send(&both[0], &[0; MESSAGE], vec![]).is_ok() {}
+                    all.push(both);
+                }
+                end(all.len() as u64)
+            }
+            "a gigantic memory" => {
+                let m = memory(1 << 45).unwrap();
+                let at = map(&m, 1 << 45, right::READ | right::WRITE).unwrap();
+                at.add(1 << 44).write_volatile(1);
+                raw(call::PROTECT, &[0, at as u64, 1 << 45, right::READ.into()]).unwrap();
+                assert_eq!(at.add(1 << 44).read_volatile(), 1);
+                raw(call::UNMAP, &[0, at as u64, 1 << 45]).unwrap();
+                end(3)
             }
             "read only" => {
                 let m = given.remove(0);
@@ -335,6 +368,19 @@ fn too_much(me: &[u8]) {
     drop(other);
 }
 
+/// Everything that a program makes counts towards its limit, and nothing can hurt the kernel.
+fn costs(me: &[u8]) {
+    let run = |role, limit| ended(&child(me, role, limit, vec![]).0).unwrap();
+    let small = run("nest channels", 8 * MB);
+    assert!(small.why == why::DONE && (100..2048).contains(&small.code), "{small:x?}");
+    let deep = run("nest channels", 64 * MB);
+    assert!(deep.why == why::DONE && deep.code > 4000, "{deep:x?}");
+    let full = run("fill channels", 8 * MB);
+    assert!(full.why == why::DONE && (1..100).contains(&full.code), "{full:x?}");
+    let large = run("a gigantic memory", 8 * MB);
+    assert_eq!((large.why, large.code), (why::DONE, 3), "{large:x?}");
+}
+
 fn rights_of_memory(me: &[u8]) {
     let m = memory(PAGE).unwrap();
     let at = map(&m, PAGE, right::READ | right::WRITE).unwrap();
@@ -447,7 +493,7 @@ fn threads(_: &[u8]) {
 fn all_comes_back(me: &[u8]) {
     let free = || raw(call::FREE, &[log().into()]).unwrap();
     let round = || {
-        for role in ["a bit of everything", "end with 7", "read the kernel", "take memory"] {
+        for role in ["a bit of everything", "end with 7", "read the kernel", "take memory", "nest channels", "fill channels"] {
             let _ = how(me, role);
         }
         let (p, _side) = child(me, "loop", 8 * MB, vec![]);

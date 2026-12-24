@@ -154,7 +154,7 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
         call::CHANNEL => {
             enough()?;
             me.handles.borrow().room(2)?;
-            let both = Side::pair().map(|side| me.handles.borrow_mut().add(Handle::new(Thing::Channel(side))));
+            let both = Side::pair(&me.limit)?.map(|side| me.handles.borrow_mut().add(Handle::new(Thing::Channel(side))));
             me.write(a, bytes(&both)).map(|()| 0)
         }
         call::SEND => {
@@ -168,8 +168,11 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             me.read(b, &mut text)?;
             me.read(d, bytes_mut(&mut numbers))?;
             let handles = gifts(me, &numbers, a)?;
-            to.send(Message { bytes: text, handles });
-            Ok(0)
+            to.send(Message { bytes: text, handles }).map(|()| 0).map_err(|(e, m)| {
+                // It did not go, so the handles are still ours, under the same numbers.
+                me.handles.borrow_mut().again(&numbers, m.handles);
+                e
+            })
         }
         call::RECEIVE => {
             let from = channel(me, a, right::READ)?;
@@ -192,7 +195,7 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             let mut name = vec![0; b.min(64) as usize];
             me.read(a, &mut name)?;
             let pages = usize::try_from(c / PAGE as u64).unwrap_or(usize::MAX);
-            add(me, Thing::Program(Program::new(String::from_utf8_lossy(&name).into(), pages.min(me.limit.pages))?))
+            add(me, Thing::Program(Program::new(String::from_utf8_lossy(&name).into(), pages.min(me.limit.pages), &me.limit)?))
         }
         call::NOW => Ok(nanos()),
         call::SAY => {

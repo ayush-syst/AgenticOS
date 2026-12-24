@@ -31,6 +31,7 @@ A small desktop agent you talk to. It plans, does real work, asks before anythin
 | `crates/os-shell` | The appliance: the first process, the screen, the keyboard and the mouse |
 | `crates/os-boot` | The appliance's loader, started by the computer's firmware |
 | `crates/os-core` | Our own kernel (Phase 2). It will replace Linux in the appliance |
+| `crates/os-program` | Programs for our own kernel, and what they need to talk to it |
 | `crates/os-image` | Builds the appliance's disk image, as a normal file |
 
 ## Build and test
