@@ -29,6 +29,7 @@ fn main(from: Handle) {
         return role(core::str::from_utf8(&m.bytes).unwrap_or_default(), &from, m.handles);
     }
     let files = m.handles.remove(0);
+    FILES.store(files.0, core::sync::atomic::Ordering::Relaxed);
     let size = raw(call::SIZE, &[files.0.into()]).unwrap() as usize;
     let at = map(&files, size, right::READ).unwrap();
     // SAFETY: the kernel put the files there, and nobody can change them.
@@ -57,6 +58,20 @@ fn main(from: Handle) {
 }
 
 os_program::program!(main);
+
+/// The handle of all files, for a role that starts others.
+static FILES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Uses the next page of this memory, and says if that worked.
+fn touch(at: u64) -> bool {
+    raw(call::WAKE, &[at, 0]).is_ok()
+}
+
+/// Sleeps for ever, and needs no stack.
+extern "efiapi" fn rests() -> ! {
+    // SAFETY: it only waits, for nothing.
+    unsafe { asm!("mov eax, 11", "xor edi, edi", "xor esi, esi", "mov rdx, -1", "syscall", "ud2", options(noreturn)) }
+}
 
 /// Starts this program again with a role. Gives the program and our side of its channel.
 fn child(me: &[u8], role: &str, limit: usize, mut more: Vec<Handle>) -> (Handle, Handle) {
@@ -159,6 +174,59 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                     all.push(both);
                 }
                 end(all.len() as u64)
+            }
+            "walk" => {
+                // Always only one page, but each time far away. The kernel needs new tables for that.
+                for n in 0..100_000u64 {
+                    let m = memory(PAGE).unwrap();
+                    let at = (1 << 40) + (n << 30);
+                    if raw(call::MAP, &[0, m.0.into(), 0, at, PAGE as u64, right::READ.into()]).is_err() || !touch(at) {
+                        end(n);
+                    }
+                    raw(call::UNMAP, &[0, at, PAGE as u64]).unwrap();
+                }
+            }
+            "many threads" => {
+                let count = (0..1000).take_while(|_| raw(call::THREAD, &[rests as *const () as u64, 0x1000, 0, 0]).is_ok()).count();
+                end(count as u64)
+            }
+            "count memory" => {
+                // The first part goes back, so that there is room for the answer.
+                let some = memory(64 * PAGE).unwrap();
+                let first = map(&some, 64 * PAGE, right::READ).unwrap();
+                assert!((0..64).all(|n| touch((first as usize + n * PAGE) as u64)));
+                let m = memory(64 * MB).unwrap();
+                let at = map(&m, 64 * MB, right::READ).unwrap() as usize;
+                let count = (0..64 * MB / PAGE).take_while(|n| touch((at + n * PAGE) as u64)).count() as u64;
+                raw(call::UNMAP, &[0, first as u64, 64 * PAGE as u64]).unwrap();
+                drop(some);
+                send(from, &count.to_le_bytes(), vec![]).unwrap();
+                let _ = receive(from);
+            }
+            "start another" => {
+                let size = raw(call::SIZE, &[given[0].0.into()]).unwrap() as usize;
+                let files = core::slice::from_raw_parts(map(&given[0], size, right::READ).unwrap(), size);
+                let me = os_core::archive::file(files, "init").unwrap();
+                let (_p, side) = child(me, "count memory", 8 * MB, vec![]);
+                let count = receive(&side).unwrap().bytes;
+                end(u64::from_le_bytes(count.try_into().unwrap()))
+            }
+            "a ring" => {
+                let m = memory(MB).unwrap();
+                let at = map(&m, MB, right::READ | right::WRITE).unwrap();
+                (0..MB).step_by(PAGE).for_each(|n| at.add(n).write_volatile(1));
+                let ([a, b], [c, d]) = (channel().unwrap(), channel().unwrap());
+                let copy = b.copy(right::ALL).unwrap();
+                let into = |to: &Handle, what: [&Handle; 2]| {
+                    let numbers = what.map(|h| h.0);
+                    raw(call::SEND, &[to.0.into(), 0, 0, numbers.as_ptr() as u64, 2])
+                };
+                assert_eq!(into(&a, [&b, &m]), Err(error::HANDLE), "into itself");
+                assert_eq!(into(&a, [&copy, &m]), Err(error::HANDLE), "a copy");
+                send(&c, b"", vec![copy]).unwrap();
+                assert_eq!(into(&a, [&d, &m]), Err(error::HANDLE), "over a detour");
+                assert_eq!(into(&c, [&a, &m]), Ok(0), "and this is no ring");
+                end(3)
             }
             "a gigantic memory" => {
                 let m = memory(1 << 45).unwrap();
@@ -308,10 +376,6 @@ fn messages(me: &[u8]) {
     assert_eq!(look(&b).err(), Some(error::CLOSED));
     let [a, b] = channel().unwrap();
     assert_eq!((0..100).take_while(|_| send(&a, &large, vec![]).is_ok()).count(), 4, "large ones count, too");
-    // A channel can't go into itself: nobody could ever take it out.
-    assert_eq!(raw(call::SEND, &[a.0.into(), 0, 0, &raw const a.0 as u64, 1]), Err(error::FULL));
-    look(&b).unwrap();
-    assert_eq!(raw(call::SEND, &[a.0.into(), 0, 0, &raw const a.0 as u64, 1]), Err(error::HANDLE));
     // Too little room: the message stays, and the sizes say how much it needs.
     let mut sizes = [0u64; 2];
     assert_eq!(raw(call::RECEIVE, &[b.0.into(), 0, 0, 0, 0, sizes.as_mut_ptr() as u64]), Err(error::SMALL));
@@ -374,11 +438,36 @@ fn costs(me: &[u8]) {
     let small = run("nest channels", 8 * MB);
     assert!(small.why == why::DONE && (100..2048).contains(&small.code), "{small:x?}");
     let deep = run("nest channels", 64 * MB);
-    assert!(deep.why == why::DONE && deep.code > 4000, "{deep:x?}");
+    assert!(deep.why == why::DONE && (300..1000).contains(&deep.code), "{deep:x?}");
     let full = run("fill channels", 8 * MB);
     assert!(full.why == why::DONE && (1..100).contains(&full.code), "{full:x?}");
     let large = run("a gigantic memory", 8 * MB);
     assert_eq!((large.why, large.code), (why::DONE, 3), "{large:x?}");
+    let walk = run("walk", 8 * MB);
+    assert!(walk.why == why::DONE && (100..2048).contains(&walk.code), "{walk:x?}");
+    let many = run("many threads", 2 * MB);
+    assert!(many.why == why::DONE && (100..500).contains(&many.code), "{many:x?}");
+    let ring = run("a ring", 8 * MB);
+    assert_eq!((ring.why, ring.code), (why::DONE, 3), "{ring:x?}");
+    // What a program's own programs use counts for it, too.
+    let files = Handle(FILES.load(core::sync::atomic::Ordering::Relaxed));
+    let copy = files.copy(right::READ | right::GIVE).unwrap();
+    files.into_number();
+    let both = ended(&child(me, "start another", 6 * MB, vec![copy]).0).unwrap();
+    assert!(both.why == why::DONE && (500..1536).contains(&both.code), "{both:x?}");
+    // A program that can't start: we keep what we wanted to give.
+    let event = Handle(raw(call::EVENT, &[]).unwrap() as u32);
+    let p = Handle(raw(call::PROGRAM, &[0x1_0000_0000, 0, 0]).unwrap() as u32);
+    for _ in 0..2 {
+        assert_eq!(raw(call::START, &[p.0.into(), 0x1000, 0x1000, event.0.into()]), Err(error::MEMORY));
+    }
+    raw(call::SET, &[event.0.into(), 1]).unwrap();
+    // A name can't look like a line of the kernel.
+    let [here, there] = channel().unwrap();
+    let log = Handle(log());
+    send(&here, b"read nothing", vec![log.copy(right::ALL).unwrap()]).unwrap();
+    log.into_number();
+    assert_eq!(ended(&start("a name\nFORGED", me, 8 * MB, there).unwrap()).unwrap().why, why::FAULT);
 }
 
 fn rights_of_memory(me: &[u8]) {
@@ -493,7 +582,7 @@ fn threads(_: &[u8]) {
 fn all_comes_back(me: &[u8]) {
     let free = || raw(call::FREE, &[log().into()]).unwrap();
     let round = || {
-        for role in ["a bit of everything", "end with 7", "read the kernel", "take memory", "nest channels", "fill channels"] {
+        for role in ["a bit of everything", "end with 7", "read the kernel", "take memory", "nest channels", "fill channels", "walk", "many threads", "a ring"] {
             let _ = how(me, role);
         }
         let (p, _side) = child(me, "loop", 8 * MB, vec![]);

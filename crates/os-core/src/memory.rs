@@ -96,6 +96,11 @@ impl Space {
         with(|t, _| t.pages.free() > 8 && map(t, self.0, address, place, PAGE, may).is_ok())
     }
 
+    /// So many new tables `map` needs for this address.
+    pub fn missing(&self, address: u64) -> usize {
+        with(|t, _| maps::missing(t, self.0, address))
+    }
+
     pub fn unmap(&self, address: u64) {
         if with(|t, _| unmap(t, self.0, address)).is_some() {
             CHANGED.store(true, Ordering::Relaxed);

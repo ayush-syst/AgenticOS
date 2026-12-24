@@ -52,19 +52,18 @@ fn enough() -> Answer<()> {
 fn add(me: &Program, thing: Thing) -> Answer {
     enough()?;
     let mut all = me.handles.borrow_mut();
-    all.room(1)?;
+    all.room(1, &me.limit)?;
     Ok(all.add(Handle::new(thing)).into())
 }
 
 /// Takes handles away from a program, to give them to somebody else. All of them, or none.
-fn gifts(me: &Program, numbers: &[u32], channel: u64) -> Answer<Vec<Handle>> {
+fn gifts(me: &Program, numbers: &[u32]) -> Answer<Vec<Handle>> {
     let mut all = me.handles.borrow_mut();
     for (n, number) in numbers.iter().enumerate() {
         if all.get(u64::from(*number))?.rights & right::GIVE == 0 {
             return Err(error::RIGHT);
         }
-        // Nobody could ever receive a channel that lies in itself.
-        if numbers[..n].contains(number) || u64::from(*number) == channel {
+        if numbers[..n].contains(number) {
             return Err(error::HANDLE);
         }
     }
@@ -128,7 +127,7 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             if h.rights & right::COPY == 0 || u64::from(h.rights) & b != b {
                 return Err(error::RIGHT);
             }
-            all.room(1)?;
+            all.room(1, &me.limit)?;
             Ok(all.add(Handle { rights: b as u32, ..h }).into())
         }
         call::MEMORY => {
@@ -153,7 +152,7 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
         }
         call::CHANNEL => {
             enough()?;
-            me.handles.borrow().room(2)?;
+            me.handles.borrow_mut().room(2, &me.limit)?;
             let both = Side::pair(&me.limit)?.map(|side| me.handles.borrow_mut().add(Handle::new(Thing::Channel(side))));
             me.write(a, bytes(&both)).map(|()| 0)
         }
@@ -167,7 +166,7 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             let (mut text, mut numbers) = (vec![0; c as usize], vec![0u32; e as usize]);
             me.read(b, &mut text)?;
             me.read(d, bytes_mut(&mut numbers))?;
-            let handles = gifts(me, &numbers, a)?;
+            let handles = gifts(me, &numbers)?;
             to.send(Message { bytes: text, handles }).map(|()| 0).map_err(|(e, m)| {
                 // It did not go, so the handles are still ours, under the same numbers.
                 me.handles.borrow_mut().again(&numbers, m.handles);
@@ -181,7 +180,7 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             if size as u64 > c || count as u64 > e {
                 return Err(error::SMALL);
             }
-            me.handles.borrow().room(count)?;
+            me.handles.borrow_mut().room(count, &me.limit)?;
             // First see if all fits. A message that comes out must not get lost.
             me.write(d, bytes(&vec![0u32; count]))?;
             me.write(b, &vec![0; size])?;
@@ -195,7 +194,9 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             let mut name = vec![0; b.min(64) as usize];
             me.read(a, &mut name)?;
             let pages = usize::try_from(c / PAGE as u64).unwrap_or(usize::MAX);
-            add(me, Thing::Program(Program::new(String::from_utf8_lossy(&name).into(), pages.min(me.limit.pages), &me.limit)?))
+            // The kernel prints the name, so it must not begin a new line.
+            let name = String::from_utf8_lossy(&name).replace(|c: char| c.is_control(), " ");
+            add(me, Thing::Program(Program::new(name, pages, &me.limit)?))
         }
         call::NOW => Ok(nanos()),
         call::SAY => {
@@ -289,12 +290,16 @@ fn start(s: &mut System, me: &Rc<Program>, number: u64, first: u64, stack: u64, 
     if first >= END || stack >= END {
         return Err(error::ADDRESS);
     }
-    let gift = if gift == 0 {
+    let there = if gift == 0 {
         0
     } else {
-        // A program that has a handle to itself would never go away completely.
-        let one = gifts(me, &[gift as u32], number)?.pop().ok_or(error::HANDLE)?;
+        let one = gifts(me, &[gift as u32])?.pop().ok_or(error::HANDLE)?;
         p.handles.borrow_mut().add(one)
     };
-    s.thread(&p, first, stack, gift.into(), 0)
+    s.thread(&p, first, stack, there.into(), 0).inspect_err(|_| {
+        // It did not start, so the handle is still ours.
+        if let Ok(one) = p.handles.borrow_mut().remove(there.into()) {
+            me.handles.borrow_mut().again(&[gift as u32], vec![one]);
+        }
+    })
 }

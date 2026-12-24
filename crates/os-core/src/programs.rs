@@ -3,14 +3,14 @@ use crate::cpu::{Alone, Fpu, Moment};
 use crate::memory::{self, Space};
 use crate::start::ALL;
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::mem::take;
 use core::ptr::copy_nonoverlapping;
-use os_core::abi::{END, Ended, error, news, right};
+use os_core::abi::{END, Ended, error, news, right, why};
 use os_core::maps::{NO_RUN, USER, WRITE};
 use os_core::pages::PAGE;
 
@@ -40,26 +40,45 @@ pub fn woken() -> Vec<u32> {
     take(&mut *WOKEN.0.borrow_mut())
 }
 
-/// How much memory a program may use.
+/// How much memory a program may use. What it uses also counts for the program that made it.
 pub struct Limit {
     pub pages: usize,
     used: Cell<usize>,
+    above: Option<Rc<Limit>>,
 }
+
+/// So many programs can have made each other, one below the other.
+const DEEPEST: usize = 64;
 
 impl Limit {
     pub fn new(pages: usize) -> Rc<Limit> {
-        Rc::new(Limit { pages, used: Cell::new(0) })
+        Rc::new(Limit { pages, used: Cell::new(0), above: None })
+    }
+
+    /// A limit for a new program.
+    fn below(self: &Rc<Limit>, pages: usize) -> Answer<Rc<Limit>> {
+        if self.all().count() >= DEEPEST {
+            return Err(error::MEMORY);
+        }
+        Ok(Rc::new(Limit { pages: pages.min(self.pages), used: Cell::new(0), above: Some(self.clone()) }))
+    }
+
+    /// This one and all above it.
+    fn all(&self) -> impl Iterator<Item = &Limit> {
+        core::iter::successors(Some(self), |l| l.above.as_deref())
     }
 
     /// Also things that are no memory cost some, because the kernel has to keep them.
     pub fn take(&self, pages: usize) -> Answer<()> {
-        let used = self.used.get().checked_add(pages).filter(|used| *used <= self.pages).ok_or(error::MEMORY)?;
-        self.used.set(used);
+        if self.all().any(|l| l.used.get().checked_add(pages).is_none_or(|used| used > l.pages)) {
+            return Err(error::MEMORY);
+        }
+        self.all().for_each(|l| l.used.set(l.used.get() + pages));
         Ok(())
     }
 
-    fn give(&self, pages: usize) {
-        self.used.set(self.used.get() - pages);
+    pub fn give(&self, pages: usize) {
+        self.all().for_each(|l| l.used.set(l.used.get() - pages));
     }
 }
 
@@ -176,6 +195,9 @@ impl Side {
     /// Gives the message back if it does not go.
     pub fn send(&self, m: Message) -> Result<(), (i64, Message)> {
         let Some(other) = self.other.borrow().upgrade() else { return Err((error::CLOSED, m)) };
+        if let Err(e) = apart(&m.handles, &other) {
+            return Err((e, m));
+        }
         if let Err(e) = other.limit.take(m.pages()) {
             return Err((e, m));
         }
@@ -215,6 +237,34 @@ impl Drop for Side {
         self.limit.give(1 + inbox.iter().map(Message::pages).sum::<usize>());
         throw_away(inbox.into_iter().flat_map(|m| m.handles));
     }
+}
+
+/// The kernel looks at so many handles that lie in channels that lie in channels.
+const MOST_INSIDE: usize = 1000;
+
+/// A channel must not lie in itself, also not over a detour: nobody could take it out, and it would
+/// stay for ever, with all that lies beside it. So `to` must not be in what goes into it.
+fn apart(what: &[Handle], to: &Rc<Side>) -> Answer<()> {
+    let side = |h: &Handle| if let Thing::Channel(c) = &h.thing { Some(c.clone()) } else { None };
+    let mut open: Vec<Rc<Side>> = what.iter().filter_map(side).collect();
+    let mut seen = BTreeSet::new();
+    let mut count = 0;
+    while let Some(one) = open.pop() {
+        if Rc::ptr_eq(&one, to) {
+            return Err(error::HANDLE);
+        }
+        if !seen.insert(Rc::as_ptr(&one)) {
+            continue;
+        }
+        for h in one.inbox.borrow().iter().flat_map(|m| &m.handles) {
+            count += 1;
+            if count > MOST_INSIDE {
+                return Err(error::MEMORY);
+            }
+            open.extend(side(h));
+        }
+    }
+    Ok(())
 }
 
 /// What is in here goes away, one after the other.
@@ -299,17 +349,26 @@ const MOST_AREAS: usize = 8192;
 /// What an area costs: its place in our lists, and tables for the processor.
 const AREA: usize = 2;
 /// What a program costs before it has anything.
-pub const PROGRAM: usize = 8;
+const PROGRAM: usize = 8;
+/// So many handles cost a page, with the small things that they mean.
+const HANDLES: usize = 16;
 
 /// The handles of one program. A number has the place in the list below, and above how often this
 /// place was used before. So an old number does not mean something new.
 #[derive(Default)]
-pub struct Handles(Vec<(u32, Option<Handle>)>);
+pub struct Handles(Vec<(u32, Option<Handle>)>, /** So many pages it has paid. */ usize);
 
 impl Handles {
-    pub fn room(&self, count: usize) -> Answer<()> {
-        let used = self.0.iter().filter(|(_, h)| h.is_some()).count();
-        if used + count > MOST_HANDLES { Err(error::MEMORY) } else { Ok(()) }
+    /// Before `add`: may so many more come in?
+    pub fn room(&mut self, count: usize, limit: &Limit) -> Answer<()> {
+        let all = self.0.iter().filter(|(_, h)| h.is_some()).count() + count;
+        if all > MOST_HANDLES {
+            return Err(error::MEMORY);
+        }
+        let more = (all / HANDLES).saturating_sub(self.1);
+        limit.take(more)?;
+        self.1 += more;
+        Ok(())
     }
 
     pub fn add(&mut self, h: Handle) -> u32 {
@@ -374,6 +433,8 @@ pub struct Program {
     pub limit: Rc<Limit>,
     pub ended: Cell<Ended>,
     pub threads: Cell<usize>,
+    /// So many tables its addresses need. They stay until it ends.
+    tables: Cell<usize>,
     pub waiting: Waiting,
     /// Who made it pays a little for it.
     maker: Rc<Limit>,
@@ -381,12 +442,15 @@ pub struct Program {
 
 impl Drop for Program {
     fn drop(&mut self) {
+        // Perhaps nobody ever started it.
+        self.end(Ended { why: why::STOPPED, ..Default::default() });
         self.maker.give(PROGRAM);
     }
 }
 
 impl Program {
     pub fn new(name: String, limit: usize, maker: &Rc<Limit>) -> Answer<Rc<Program>> {
+        let limit = maker.below(limit)?;
         let space = Space::new().ok_or(error::MEMORY)?;
         maker.take(PROGRAM)?;
         Ok(Rc::new(Program {
@@ -394,9 +458,10 @@ impl Program {
             space: RefCell::new(Some(space)),
             areas: RefCell::default(),
             handles: RefCell::default(),
-            limit: Limit::new(limit),
+            limit,
             ended: Cell::default(),
             threads: Cell::new(0),
+            tables: Cell::new(0),
             waiting: Waiting::default(),
             maker: maker.clone(),
         }))
@@ -501,9 +566,13 @@ impl Program {
         let space = space.as_ref().ok_or(Missing::Address)?;
         if space.look(start).is_none() {
             let may = USER | if area.rights & right::WRITE != 0 { WRITE } else { 0 } | if area.rights & right::RUN != 0 { 0 } else { NO_RUN };
+            let tables = space.missing(start);
+            self.limit.take(tables).map_err(|_| Missing::Memory)?;
             if !space.map(start, place, may) {
+                self.limit.give(tables);
                 return Err(Missing::Memory);
             }
+            self.tables.set(self.tables.get() + tables);
         }
         Ok(place + (address - start))
     }
@@ -542,6 +611,7 @@ impl Program {
         }
         self.ended.set(how);
         let handles = take(&mut *self.handles.borrow_mut());
+        self.limit.give(handles.1 + self.tables.take());
         drop(handles);
         let areas = take(&mut *self.areas.borrow_mut());
         self.limit.give(AREA * areas.len());

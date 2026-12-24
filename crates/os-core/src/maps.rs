@@ -63,6 +63,20 @@ pub fn map(m: &mut impl Memory, root: u64, address: u64, place: u64, size: usize
     Ok(())
 }
 
+/// How many new tables `map` needs for a small page at this address.
+pub fn missing(m: &impl Memory, root: u64, address: u64) -> usize {
+    let mut at = root;
+    for step in (1..4).rev() {
+        // SAFETY: `at` is a table of ours.
+        let found = unsafe { (*m.table(at))[entry(address, step)] };
+        if found & PRESENT == 0 {
+            return step as usize;
+        }
+        at = found & PLACE;
+    }
+    0
+}
+
 /// This address means nothing any more. Says which place it meant.
 pub fn unmap(m: &mut impl Memory, root: u64, address: u64) -> Option<u64> {
     let mut at = root;
@@ -142,7 +156,12 @@ mod tests {
         let m = &mut few(20);
         assert_eq!(m.empty(), Some(4096));
         let root = 4096;
-        map(m, root, 0x40_0000, 0x7000, PAGE, USER).unwrap();
+        for (address, tables) in [(0x40_0000, 3), (0x40_1000, 0), (0x60_0000, 1), (0x4000_0000, 2)] {
+            let before = m.1;
+            assert_eq!(missing(m, root, address), tables);
+            map(m, root, address, 0x7000, PAGE, USER).unwrap();
+            assert_eq!(m.1 - before, tables, "{address:x}");
+        }
         map(m, root, 0x7FFF_0000_0000, 0x8000, PAGE, USER).unwrap();
         assert_eq!(unmap(m, root, 0x40_0000), Some(0x7000));
         assert_eq!((unmap(m, root, 0x40_0000), look(m, root, 0x40_0000)), (None, None));

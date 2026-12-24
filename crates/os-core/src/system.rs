@@ -113,6 +113,7 @@ impl System {
         if p.threads.get() >= MOST_THREADS || !memory::enough() {
             return Err(error::MEMORY);
         }
+        p.limit.take(1)?; // for what the kernel keeps about it
         // Room for one address below the stack's end, as after a call.
         let mut moment = Moment { at: first, part: USER_CODE.into(), flags: 0x202, stack: (stack & !15) - 8, stack_part: USER_DATA.into(), ..Default::default() };
         moment.registers[9] = gift;
@@ -159,6 +160,7 @@ impl System {
             self.loaded = 0;
         }
         t.program.threads.set(t.program.threads.get() - 1);
+        t.program.limit.give(1);
         if t.program.threads.get() == 0 {
             self.end(&t.program, Ended { why: why::DONE, ..Default::default() });
         }
@@ -179,7 +181,7 @@ impl System {
             }
             stays
         });
-        p.threads.set(0);
+        p.limit.give(p.threads.take());
         p.end(how);
         if self.first.as_ref().is_some_and(|first| Rc::ptr_eq(first, p)) {
             if how.why == why::DONE && how.code == 0 {

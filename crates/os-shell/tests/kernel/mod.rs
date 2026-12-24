@@ -145,6 +145,7 @@ fn programs_are_apart() {
     vm.until("the end of the tests inside", |vm| ["PROGRAMS: all passed", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
     let all = vm.ends();
     assert!(all.contains("PROGRAMS: all passed") && !all.contains("FAULT: "), "{all}");
+    assert!(all.contains("a name FORGED made a mistake") && !all.contains("\nFORGED"), "{all}");
     let count = all.matches("first: TEST ").count();
     assert!(count >= 11, "{count}");
     println!("inside our own kernel: {count} tests passed");
