@@ -1,0 +1,23 @@
+[package]
+name = "agent-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mascotd"
+path = "src/main.rs"
+
+[dependencies]
+policy-engine.workspace = true
+storage.workspace = true
+wallet-service.workspace = true
+worker-adapters.workspace = true
+tool-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

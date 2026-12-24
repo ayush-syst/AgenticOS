@@ -1,0 +1,79 @@
+# Decisions
+
+Each entry says what was decided and why. The newest rules win.
+
+## 1. Our Rust manager is in charge. Claude Code is not the brain.
+
+Ayush set this rule on 24 December 2026.
+
+| Part | Who does it |
+|---|---|
+| Router, planner interface, policy, approvals, wallet limits, memory, tools, audit log, verifier | **Our Rust code** |
+| Simple commands ("open Chrome", "delete this file", "pay", "order a pizza", "battery?") | **Our Rust code, with no AI model at all** |
+| Everyday planning of free text, choosing the next step on a web page, writing a summary | A **cheap or local model** behind our adapter |
+| Hard coding tasks | **Claude Code or Codex**, as workers only |
+
+What follows from this:
+
+- The router tries our own rules first. It asks a model only when no rule fits.
+- A model or worker only returns text. Our code reads that text as data, checks it against a fixed list of steps, and sends every step through the policy engine.
+- If Claude Code is missing, everything except coding still works.
+- If no model is connected, every simple command still works. For anything else the agent says what is missing.
+- Tests hold these promises. See "The manager is in charge" in `crates/agent-core/tests/acceptance.rs`.
+
+## 2. A tool cannot run without a permit
+
+Every tool takes a `Permit`. Only the policy engine can make one, for one exact action. Code that skips the policy does not compile. What the user approved is exactly what runs.
+
+## 3. Coding workers are boxed in
+
+- Claude Code runs with `--restricted`: it gets file tools only, inside the chosen folder. It has no shell, no web and none of Ayush's connectors.
+- Our code runs the project's tests, not the worker. New code runs on a copy of the project, at Windows "low integrity". It cannot change Ayush's files, the wallet, the rules or the log. It cannot read the agent's own data.
+- **Known gap:** that new code can still read Ayush's other files and use the internet. The approval card says so. A stronger box is Phase 1 work.
+- **Known gap:** Claude Code itself runs as a normal program of Ayush's. We rely on its own `--restricted` mode to keep it in the folder.
+
+## 4. The model adapter
+
+One adapter speaks the common "chat completions" format. The same code works with a local model (Ollama) and with cheap cloud models such as DeepSeek. Tests use a mock model server that speaks this format, so they run the real adapter.
+
+- A model on this computer needs no approval, because nothing leaves.
+- A cloud model needs a key. The first use asks. Private data asks every time. Card numbers, passwords and keys are never sent.
+
+## 5. Research uses open sources
+
+The research skill searches Wikipedia through its public interface and saves a copy of each source. It does not scrape search engines. Without a model, the summary is made of the sources' own opening lines, and it says so.
+
+## 6. Payments always ask in Phase 0
+
+The spec says "approval above a threshold" and also "dangerous actions always ask". So the threshold exists and starts at ₹0. Every payment asks until Ayush raises it. Hard limits cannot be lifted by a yes.
+
+## 7. Deleting means the Recycle Bin
+
+## 8. Sending and publishing make a draft
+
+The agent has no email or posting account yet, and creating one needs Ayush. After a yes it saves a draft and offers to open the mail app. It says "not sent".
+
+## 9. Chrome uses its own profile
+
+The agent opens Chrome with a separate profile, so it never touches Ayush's own tabs, logins or history. It never types passwords and never solves CAPTCHAs. It stops and says so.
+
+## 10. Storage is encrypted files
+
+Windows encrypts them for Ayush's Windows account (DPAPI). There is no database, because the data is small. The log is a chain: each line carries the fingerprint of the line before it, so a changed or removed line shows up.
+
+## 11. The window is Rust (egui)
+
+It is one small program with no web engine inside, and it can later draw straight to a screen without Windows. The cost is a plainer look and weaker support for complex scripts.
+
+## 12. Voice is offline
+
+Push-to-talk and the speaking voice use the speech engines already in Windows. No sound leaves the computer. The cost is that it hears less well than cloud speech.
+
+## 13. Our own installer
+
+It installs for one user, needs no admin rights and needs no extra tools. It is not signed, because signing needs a paid certificate in a legal name.
+
+## Needs Ayush
+
+- **License.** This is a legal choice, so none is set. Until then nobody else may reuse the code.
+- **Final name.** "Mascot OS" is a placeholder.
