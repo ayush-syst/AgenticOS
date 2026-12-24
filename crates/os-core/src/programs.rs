@@ -9,6 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::mem::take;
+use core::ops::Range;
 use core::ptr::copy_nonoverlapping;
 use os_core::abi::{END, Ended, error, news, right, why};
 use os_core::maps::{NO_RUN, USER, WRITE};
@@ -451,6 +452,8 @@ pub struct Program {
     pub limit: Rc<Limit>,
     pub ended: Cell<Ended>,
     pub threads: Cell<usize>,
+    /// Whose calls are for us, and where all others go. See `abi::call::HELPER`.
+    pub helper: Cell<Option<(Range<u64>, u64)>>,
     /// So many billionths of a second it had the processor.
     pub ran: Cell<u64>,
     /// So many tables its addresses need. They stay until it ends.
@@ -481,6 +484,7 @@ impl Program {
             limit,
             ended: Cell::default(),
             threads: Cell::new(0),
+            helper: Cell::new(None),
             ran: Cell::new(0),
             tables: Cell::new(0),
             waiting: Waiting::default(),
@@ -659,6 +663,8 @@ pub struct Thread {
     pub fpu: Box<Fpu>,
     /// The address of its own data.
     pub own: u64,
+    /// The end of its helper's stack, or 0. See `abi::call::HELPER`.
+    pub helper: u64,
     /// `None`: it can run. With the time when it goes on in any case.
     pub pause: Option<(Pause, u64)>,
 }

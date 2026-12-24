@@ -327,7 +327,16 @@ impl Vm {
     }
 
     /// It turns off cleanly. Gives the whole serial text.
-    fn ends(mut self) -> String {
+    fn ends(self) -> String {
+        let serial = self.stops();
+        for private in PRIVATE {
+            assert!(!serial.contains(private), "the serial line shows what the user wrote:\n{serial}");
+        }
+        serial
+    }
+
+    /// The same, when the serial line holds only names of tests.
+    fn stops(mut self) -> String {
         let start = Instant::now();
         let end = loop {
             match self.qemu.try_wait().unwrap() {
@@ -339,9 +348,6 @@ impl Vm {
         let serial = self.serial();
         assert!(end.success(), "{end}\n{serial}");
         assert!(!serial.contains("(step 4)"), "the disk was not closed:\n{serial}");
-        for private in PRIVATE {
-            assert!(!serial.contains(private), "the serial line shows what the user wrote:\n{serial}");
-        }
         serial
     }
 

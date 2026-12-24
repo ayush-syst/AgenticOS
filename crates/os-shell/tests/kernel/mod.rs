@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 2, milestones 1 to 3 (SPEC.md): our own kernel, without Linux.
+//! The acceptance tests of Phase 2, milestones 1 to 4 (SPEC.md): our own kernel, without Linux.
 //! `MASCOT_CORE` is the real image. `MASCOT_TRIES` has the same kernel, but it also does things that
 //! no kernel should do. The option "opt/try" of QEMU says which one.
 use super::*;
@@ -196,4 +196,21 @@ fn drivers_come_back() {
         let there = &disk[sector * 512..][..64 * 512];
         assert!(there.iter().enumerate().all(|(i, b)| *b == (i / 7) as u8 ^ n), "sector {sector}");
     }
+}
+
+/// Milestone 4. The programs inside are the same files as in the test with Linux.
+#[test]
+#[ignore = "needs QEMU"]
+fn our_own_programs_run() {
+    let vm = machine("MASCOT_OURS", "ours", "512", &[], as_usual);
+    let all = vm.stops();
+    assert!(all.contains("INSIDE: all passed") && !all.contains("FAULT: "), "{all}");
+    for name in ["linux", "policy_engine", "storage", "wallet_service"] {
+        let rest = all.split_once(&format!("INSIDE: test-{name}")).unwrap_or_else(|| panic!("no {name} in {all}")).1;
+        let result = rest.lines().find(|l| l.contains("test result: ")).unwrap();
+        assert!(result.contains("test result: ok. ") && !result.contains(" 0 passed"), "{name}: {result}");
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let there = all.split_once("the date is ").unwrap().1.lines().next().unwrap().trim().parse::<u64>().unwrap();
+    assert!(now.abs_diff(there) < 3600, "{there} is not {now}");
 }

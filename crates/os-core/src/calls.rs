@@ -85,6 +85,11 @@ pub fn run(s: &mut System) -> Option<Answer> {
             return None;
         }
         call::END_THREAD => {
+            if a != 0 && a.is_multiple_of(4) && me.write(a, &[0; 4]).is_ok()
+                && let Ok(place) = me.place(a, right::READ)
+            {
+                s.wake(place, u64::MAX);
+            }
             s.end_thread(id);
             return None;
         }
@@ -109,6 +114,17 @@ pub fn run(s: &mut System) -> Option<Answer> {
             let thread = s.threads.get_mut(&id)?;
             thread.own = a;
             crate::cpu::own_data(a);
+            Ok(0)
+        }
+        call::HELPER => match a.checked_add(b) {
+            Some(end) if end <= END && c < END => {
+                me.helper.set(Some((a..end, c)));
+                Ok(0)
+            }
+            _ => Err(error::ADDRESS),
+        },
+        call::HELPER_STACK if a < END => {
+            s.threads.get_mut(&id)?.helper = a;
             Ok(0)
         }
         _ => simple(&me, what, [a, b, c, d, e, f]),

@@ -2,7 +2,7 @@
 //! drivers have in common.
 use crate::machine::{Device, Machine, Pci};
 use crate::picture::Form;
-use crate::{Answer, Handle, Message, channel, disk, end, input, log_copy, look, now, pack, picture, receive, say, send, start, unpack, wait};
+use crate::{Answer, Handle, Message, channel, disk, end, files, input, log_copy, look, now, pack, picture, receive, say, send, start, unpack, wait};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -20,6 +20,8 @@ pub trait Service {
         None
     }
     fn gone(&mut self, _who: &Handle) {}
+    /// A new client, and what it may do here.
+    fn comes(&mut self, _who: &Handle, _may: &str) {}
 }
 
 /// So many programs can use one driver.
@@ -55,13 +57,14 @@ pub fn serve(control: &Handle, s: &mut impl Service) -> Answer<()> {
         }
         if all[0].got != 0 {
             let mut new = look(control)?;
-            let (Some((program, _)), Some(client)) = (unpack::<1>(&new.bytes), new.handles.pop()) else { continue };
+            let (Some((program, may)), Some(client)) = (unpack::<1>(&new.bytes), new.handles.pop()) else { continue };
             if let Some(at) = programs.iter().position(|p| *p == program[0]) {
                 s.gone(&clients[at]);
                 clients.remove(at);
                 programs.remove(at);
             }
             if clients.len() < MOST_CLIENTS {
+                s.comes(&client, core::str::from_utf8(may).unwrap_or_default());
                 clients.push(client);
                 programs.push(program[0]);
             }
@@ -78,6 +81,7 @@ pub fn drive(name: &str, control: &Handle, m: Message) -> ! {
         "disk" => unpack(numbers).map(|(n, _)| disk::run(control, [next(), next(), next()], n)),
         "mouse" => unpack(numbers).map(|(n, _)| input::mouse(control, [next(), next(), next()], n)),
         "keys" => Some(input::keys(control, next(), next())),
+        "files" => unpack(numbers).map(|(n, _)| files::run(control, n)),
         "screen" => unpack(numbers).map(|(n, _)| picture::run(control, &next(), n)),
         _ => None,
     };
@@ -97,7 +101,7 @@ fn with_name(name: &str, more: &[u64]) -> Vec<u8> {
     all
 }
 
-/// It gets this much memory at most.
+/// It gets this much memory at most, beside what the files need.
 const LIMIT: usize = 16 << 20;
 /// It ran so long: then it was no mistake at the start.
 const LONG: u64 = 10_000_000_000;
@@ -110,6 +114,7 @@ struct Driver {
     things: Vec<Handle>,
     numbers: Vec<u64>,
     device: Option<Device>,
+    limit: usize,
     /// The program, and the channel for new clients.
     runs: Option<(Handle, Handle)>,
     /// When it started, and how often it ended soon after that.
@@ -125,16 +130,21 @@ pub struct Manager<'a> {
     me: &'a [u8],
     drivers: Vec<Driver>,
     /// Programs that may ask for a driver by its name, and for which ones.
-    clients: Vec<(Handle, &'a [&'a str])>,
+    clients: Vec<(Handle, Vec<String>)>,
     /// For tests: a client also gets the driver's program.
     pub open: bool,
 }
 
 impl<'a> Manager<'a> {
     /// Looks for all devices, and starts their drivers.
-    pub fn new(machine: Handle, screen: Option<(Handle, Form)>, me: &'a [u8]) -> Manager<'a> {
+    /// `files`: so much memory there is for files, and the time of the start in billionths since 1970.
+    pub fn new(machine: Handle, files: Option<[u64; 2]>, screen: Option<(Handle, Form)>, me: &'a [u8]) -> Manager<'a> {
         let machine = Machine(machine);
         let mut m = Manager { pci: Pci::new(&machine).ok(), me, drivers: vec![], clients: vec![], open: false };
+        if let Some(files) = files {
+            m.add("files", vec![], files.to_vec(), None);
+            m.drivers[0].limit += files[0] as usize * 5 / 4;
+        }
         if let Some((memory, form)) = screen {
             m.add("screen", vec![memory], form.to_vec(), None);
         }
@@ -158,12 +168,13 @@ impl<'a> Manager<'a> {
 
     fn add(&mut self, name: &'static str, things: Vec<Handle>, numbers: Vec<u64>, device: Option<Device>) {
         let n = self.drivers.iter().filter(|d| d.name == name).count();
-        self.drivers.push(Driver { name, whole: crate::format!("{name}{n}"), things, numbers, device, runs: None, since: 0, ends: 0, next: 0 });
+        self.drivers.push(Driver { name, whole: crate::format!("{name}{n}"), things, numbers, device, limit: LIMIT, runs: None, since: 0, ends: 0, next: 0 });
     }
 
-    /// `client` may ask for these drivers from now on.
-    pub fn serve(&mut self, client: Handle, may: &'a [&'a str]) {
-        self.clients.push((client, may));
+    /// `client` may ask for these drivers from now on. Behind the name there can be a blank and what it
+    /// may do there, such as "files0 /home=w /data=r".
+    pub fn serve(&mut self, client: Handle, may: &[&str]) {
+        self.clients.push((client, may.iter().map(|m| String::from(*m)).collect()));
     }
 
     fn start(&mut self, n: usize) -> Answer<()> {
@@ -179,7 +190,7 @@ impl<'a> Manager<'a> {
         }
         let [here, there] = channel()?;
         send(&here, &with_name(d.name, &d.numbers), things)?;
-        d.runs = Some((start(&d.whole, self.me, LIMIT, there)?, here));
+        d.runs = Some((start(&d.whole, self.me, d.limit, there)?, here));
         Ok(())
     }
 
@@ -224,7 +235,10 @@ impl<'a> Manager<'a> {
                     let (client, may) = &self.clients[n];
                     let answered = look(client).and_then(|m| {
                         let whole = name(&m.bytes);
-                        let things = if may.contains(&whole) { self.connect(whole, client) } else { Err(error::RIGHT) };
+                        let things = match may.iter().find(|m| m.split(' ').next() == Some(whole)) {
+                            Some(m) => self.connect(whole, m[whole.len()..].trim_start(), client),
+                            None => Err(error::RIGHT),
+                        };
                         send(client, &pack(&[things.as_ref().map_or_else(|e| *e as u64, |_| 0)]), things.unwrap_or_default())
                     });
                     if answered.is_err() {
@@ -236,11 +250,13 @@ impl<'a> Manager<'a> {
     }
 
     /// A new channel from this client to this driver. Error `EMPTY`: there is none, and there will be none.
-    fn connect(&self, whole: &str, client: &Handle) -> Answer<Vec<Handle>> {
+    fn connect(&self, whole: &str, may: &str, client: &Handle) -> Answer<Vec<Handle>> {
         let d = self.drivers.iter().find(|d| d.whole == whole).ok_or(error::EMPTY)?;
         let Some((program, control)) = &d.runs else { return Err(if d.next == NEVER { error::EMPTY } else { error::CLOSED }) };
         let [here, there] = channel()?;
-        send(control, &pack(&[client.0.into()]), vec![there])?;
+        let mut who = pack(&[client.0.into()]);
+        who.extend(may.as_bytes());
+        send(control, &who, vec![there])?;
         let mut all = vec![here];
         if self.open {
             all.push(copy(program)?);

@@ -479,6 +479,18 @@ Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kerne
 
 **Still open** (milestone 10): a device can write to any place of the memory, so an evil driver could use its device for that. SPEC.md says more.
 
+## 35. Programs for Linux run on our own kernel
+
+| Question | Decision | Why |
+|---|---|---|
+| Where do the calls to Linux go? | The kernel sends them to a helper in the same program. The helper does what Linux would do, with calls of our kernel | Our programs stay as they are. The kernel knows nothing about Linux, only that some calls go somewhere else |
+| How do we know that the helper is right? | The same test file runs on real Linux and on our kernel | So the tests can't be wrong in the same way as the helper |
+| Who has the files? | One "files" program. It gives each program only the folders on its list, for reading or also for changing | A program can't leave its folders, also not through a link or ".." |
+| Users and rights of files? | Kept and shown, but they decide nothing. The list of folders decides | One wall that is always there is better than two that nobody understands |
+| What does a wrong address do? | It ends the program, also inside of a Linux call. Real Linux would give an error | None of our programs needs that error |
+| New code while a program runs? | Not allowed | None of our programs needs it, and attackers do |
+| Which calls are there? | About 90 that our programs use. All others give "not known", and the log names them once | We add what we need, and no more |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

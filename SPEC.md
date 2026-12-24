@@ -338,6 +338,23 @@ Edge cases: no second disk, no mouse, no screen. A read or a write behind the en
 
 One wall is still missing: a device can write to any place of the memory by itself ("DMA"), and so a driver that is evil, and not only broken, can use its device for that. The processor has a part against this (IOMMU). Milestone 10 decides about it.
 
+#### Phase 2, milestone 4 — Our own programs run
+
+The programs of Phase 1 are built for Linux. They run on our kernel as they are. A helper lies in the same program and turns each Linux call into calls of our kernel. It has no more rights than its program. A "files" program keeps files in memory (milestone 5 puts them on the disk). Each program sees only the folders it was given.
+
+Acceptance tests, in the virtual machine:
+
+1. The same test files of the rules, the storage and the wallet that run on Linux run on our kernel, and all their tests pass.
+2. A test program with files, folders, links, threads, locks, sleep, time and random numbers passes on real Linux and on our kernel. So our kernel behaves like the real one there.
+3. A program can't see or change a folder that it was not given, also not through a link or "..". A folder can be given for reading only.
+4. Two programs with the same folder see each other's changes.
+5. A program that uses too much stack, uses a wrong address or calls "abort" ends, and only this program. Whoever started it learns why.
+6. The date is right.
+
+Edge cases: a Linux call that we don't know gives the usual error, and the log names it. A program that is damaged or not for Linux does not start. When the memory for files is full, writing gives "no space", and the files of before stay.
+
+Not here: programs that start other programs, and connections between programs. Milestone 6 needs them.
+
 ### Phase 3 — Product
 
 - Pilot users, pricing, support, legal/tax/payment setup before real money.

@@ -64,7 +64,8 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | 1. It starts, shows itself, keeps the time, and turns off with the power button | Done, in a virtual machine |
 | 2. Programs that can't touch each other, and only use what they were given | Done, in a virtual machine |
 | 3. Disk, keyboard, mouse and screen work through normal programs that come back after a mistake | Done, in a virtual machine |
-| 4 to 10. Our own programs, the encrypted disk, the Mascot, internet, updates, voice, security check | Not done |
+| 4. The rules, the wallet and the storage of Phase 1 run there, unchanged, with all their tests | Done, in a virtual machine |
+| 5 to 10. The encrypted disk, the Mascot, internet, updates, voice, security check | Not done |
 | 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
 
 You can't use it for anything yet: it shows the Mascot and a clock. MascotOS as you know it still runs on Linux, and it stays like that until our own kernel can do the same.

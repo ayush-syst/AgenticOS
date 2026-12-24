@@ -36,7 +36,7 @@ fn first(m: Message) {
     // SAFETY: the kernel put the files there, and nobody can change them.
     let files = unsafe { core::slice::from_raw_parts(at.0, at.1) };
     let Some(me) = os_core::archive::file(files, "init") else { return };
-    let mut manager = Manager::new(machine, given.next().zip(form), me);
+    let mut manager = Manager::new(machine, None, given.next().zip(form), me);
     loop {
         let desk = channel().and_then(|[here, there]| {
             send(&there, b"desk", vec![os_program::log_copy()?])?;
