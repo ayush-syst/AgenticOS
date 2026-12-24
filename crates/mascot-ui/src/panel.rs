@@ -10,15 +10,15 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use wallet_service::Outcome;
 
-const SKY: Color32 = Color32::from_rgb(0xdf, 0xea, 0xf4);
+pub const SKY: Color32 = Color32::from_rgb(0xdf, 0xea, 0xf4);
 const PAPER: Color32 = Color32::from_rgb(0xf6, 0xf9, 0xfc);
 const CARD: Color32 = Color32::WHITE;
 const INK: Color32 = Color32::from_rgb(0x12, 0x25, 0x3a);
 const SOFT: Color32 = Color32::from_rgb(0x56, 0x68, 0x7c);
 const LINE: Color32 = Color32::from_rgb(0xd9, 0xe2, 0xeb);
-const BLUE: Color32 = Color32::from_rgb(0x2b, 0x5d, 0x8c);
+pub const BLUE: Color32 = Color32::from_rgb(0x2b, 0x5d, 0x8c);
 const GREEN: Color32 = Color32::from_rgb(0x1d, 0x7a, 0x4b);
-const RED: Color32 = Color32::from_rgb(0xb5, 0x3a, 0x2a);
+pub const RED: Color32 = Color32::from_rgb(0xb5, 0x3a, 0x2a);
 const AMBER: Color32 = Color32::from_rgb(0xc9, 0x86, 0x00);
 const AMBER_PAPER: Color32 = Color32::from_rgb(0xff, 0xf5, 0xdf);
 
@@ -79,15 +79,15 @@ fn bold(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, FontFamily::Name("bold".into())))
 }
 
-fn soft(text: impl Into<String>) -> RichText {
+pub fn soft(text: impl Into<String>) -> RichText {
     RichText::new(text).color(SOFT).size(12.5)
 }
 
-fn strong_button(ui: &mut Ui, text: &str, color: Color32, enabled: bool) -> bool {
+pub fn strong_button(ui: &mut Ui, text: &str, color: Color32, enabled: bool) -> bool {
     ui.add_enabled(enabled, Button::new(RichText::new(text).color(Color32::WHITE)).fill(color)).clicked()
 }
 
-fn card(ui: &mut Ui, fill: Color32, line: Color32, add: impl FnOnce(&mut Ui)) {
+pub fn card(ui: &mut Ui, fill: Color32, line: Color32, add: impl FnOnce(&mut Ui)) {
     Frame::new().fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(10).inner_margin(12).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
@@ -114,6 +114,7 @@ fn pick(_: &str, _: &Path, _: bool) -> Option<PathBuf> {
 impl App {
     /// The appliance: the mascot on the left, its panel on the right, and nothing else.
     pub fn whole_screen(&mut self, ui: &mut Ui, snap: Option<&Snapshot>, mood: Mood) {
+        self.forgets = snap.is_some_and(|s| tool_runtime::system::in_memory_only(&s.home_folder));
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0.0, SKY);
         let (left, right) = all.split_left_right_at_x(all.right() - (all.width() * 0.5).clamp(430.0, 640.0));
@@ -122,7 +123,7 @@ impl App {
             if ui.button("Turn off").clicked() {
                 self.quit(ui.ctx());
             }
-            ui.label(soft("Early test version. I forget everything when I turn off."));
+            ui.label(soft(if self.forgets { "Early test version. I forget everything when I turn off." } else { "Early test version." }));
         });
         ui.scope_builder(UiBuilder::new().max_rect(right.shrink(12.0)), |ui| self.large(ui, snap, mood));
     }
@@ -515,7 +516,7 @@ impl App {
     // ---- Memory
 
     fn memory(&mut self, ui: &mut Ui, s: &Snapshot) {
-        let until = if self.full { " It is gone when I turn off." } else { "" };
+        let until = if self.forgets { " It is gone when I turn off." } else { "" };
         ui.label(format!("I keep this on this computer only, encrypted.{until} To add something, say \"Remember that ...\"."));
         if s.memory.is_empty() {
             ui.label(soft("Nothing yet."));
@@ -532,7 +533,7 @@ impl App {
             });
         }
         title(ui, "Your data");
-        // Without a disk there is no place to keep a copy.
+        // The appliance can't choose a folder yet, and its disk is the only place.
         if !self.full
             && ui.button("Save a readable copy of everything").clicked()
             && let Some(folder) = pick("Where should the copy go?", &s.home_folder, true)

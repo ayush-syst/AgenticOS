@@ -85,7 +85,7 @@ The agent opens Chrome with a separate profile, so it never touches Ayush's own 
 
 ## 10. Storage is encrypted files
 
-Windows encrypts them for Ayush's Windows account (DPAPI). For the appliance see entry 17. There is no database, because the data is small. The log is a chain: each line carries the fingerprint of the line before it, so a changed or removed line shows up.
+Windows encrypts them for Ayush's Windows account (DPAPI). For the appliance see entry 18. There is no database, because the data is small. The log is a chain: each line carries the fingerprint of the line before it, so a changed or removed line shows up.
 
 ## 11. The window is Rust (egui)
 
@@ -161,7 +161,7 @@ What we compared on 24 December 2026:
 | Part of the image | Whose |
 |---|---|
 | The loader that the firmware starts (`crates/os-boot`) | Ours, Rust |
-| The kernel and its few drivers for screen, keyboard, mouse and power button | Linux, taken unchanged from Alpine Linux 3.25 |
+| The kernel and its few drivers for screen, keyboard, mouse, power button and the data disk | Linux, taken unchanged from Alpine Linux 3.25 |
 | The first process, the drawing on the screen, the window, the manager, the wallet, the rules (`crates/os-shell` and the shared core) | Ours, Rust, one program |
 
 **Why the way out stays open.** Our program asks the kernel for simple things only: files, processes, the screen's memory and key presses. It is one file with no outside libraries. Asterinas understands the same calls, and our own kernel only has to offer this short list. So the kernel can be changed later without a new agent.
@@ -172,9 +172,28 @@ What we compared on 24 December 2026:
 
 What the appliance does not protect yet:
 
-- The data is encrypted with a key that is only in memory. Nothing is saved on a disk, so it forgets everything when it turns off.
 - The window and the service run as the same normal user, not as root. They are not walled off from each other.
-- The image is not signed.
+- The image is not signed. Somebody who can change the image file could make it steal the password.
+
+## 18. The appliance remembers on an encrypted disk
+
+**Ayush decided on 24 December 2026: a password at each start.** Without the password nobody can read the disk. If it is forgotten, the data is gone. A recovery code and a way to change the password can come later without writing the disk again.
+
+**The disk is a normal file for the virtual machine.** The appliance writes only to a disk that carries our mark, and only our script puts the mark on a new file. Every other disk is left alone, also when it is empty. That is a second lock behind the permanent rule in entry 1.
+
+| Question | Decision | Why |
+|---|---|---|
+| Who encrypts? | The kernel, the whole disk (dm-crypt, AES-XTS with 512 bits of key) | The user's own files are safe too, not only the agent's data. File names and sizes cannot be seen |
+| How does the password become a key? | Argon2id, 64 MB and 3 rounds for each guess. It opens a small box with two random keys (XChaCha20-Poly1305) | Guessing is slow and expensive. The keys stay the same when the password changes |
+| Who sees the password? | The password screen runs as the normal user and passes it on. Only the first process opens the disk | The agent never sees the password or the key of the disk. It only gets the key for its own files |
+| Which file system? | ext4, the usual one of Linux | It has a journal, so a power cut does no harm. Each write goes to the disk at once |
+| Who prepares a new disk? | Our own code, about 200 lines (`crates/os-shell/src/ext4.rs`) | The usual tool is a Linux program, and the image holds only ours. Linux' own checking tool tests the result on GitHub |
+
+What it does not protect:
+
+- It cannot tell when somebody changes the encrypted bytes, or puts back an older copy of the file. The agent's own files and the log do show changed bytes.
+- While the appliance runs, the keys are in its memory. Windows, or a program on this laptop, could read them there.
+- A short password can be guessed. The screen asks for at least 8 letters and recommends three or four words.
 
 ## Needs Ayush
 

@@ -1,6 +1,6 @@
 # What stays and what leaves
 
-This page is about the Windows app. **The appliance** (the system that starts by itself in a virtual machine) has no network and no microphone yet, so nothing leaves it. It keeps everything in memory only, and it forgets all of it when it turns off.
+This page is about the Windows app. **The appliance** (the system that starts by itself in a virtual machine) has no network and no microphone yet, so nothing leaves it. It keeps everything on its own disk, which is the file `disk\mascot.img` on this computer. The whole disk is encrypted with your password. Without the password nobody can read it, and nobody can help you if you forget it. From outside one can only see that it is a Mascot disk, how large it is and which parts were used. To delete everything, delete that file.
 
 **Stays on this computer:** your memory notes, rules, wallet, receipts, log and your voice. The planning model from Ollama also runs here, so free talk with it stays here too. The saved files are encrypted for your Windows account.
 

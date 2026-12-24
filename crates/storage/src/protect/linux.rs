@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 const NONCE: usize = 24;
 
-/// Encrypts with a key that lives in memory only, so nothing can be read after a restart.
-/// A disk with a lasting key is a later milestone.
+/// Encrypts with a key that is in memory while the computer is on. The appliance puts the lasting
+/// key of its data disk there. Without a disk it is a new one, and nothing can be read after a
+/// restart.
 pub fn encrypt(data: &[u8]) -> Result<Vec<u8>, String> {
     let nonce: [u8; NONCE] = random()?;
     let locked = cipher()?.encrypt(&XNonce::from(nonce), data).map_err(|_| "The encryption failed.")?;
@@ -31,7 +32,7 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(raw)
 }
 
-/// The key of this session. The first caller makes it. XDG_RUNTIME_DIR is Linux' own place for
+/// The key of this session. If there is none yet, the first caller makes it. XDG_RUNTIME_DIR is Linux' own place for
 /// such things: in memory, and closed to other users.
 fn key() -> Result<[u8; 32], String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set, so there is no safe place for the key.")?;

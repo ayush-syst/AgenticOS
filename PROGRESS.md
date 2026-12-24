@@ -3,7 +3,7 @@
 Last updated: 24 December 2026.
 
 - **Phase 0, the Windows app:** finished.
-- **Phase 1, the system that starts by itself:** the first step works in a virtual machine. More steps follow.
+- **Phase 1, the system that starts by itself:** it works in a virtual machine and remembers your things on an encrypted disk. More steps follow.
 
 ## Your laptop is safe: permanent rule
 
@@ -16,7 +16,7 @@ Last updated: 24 December 2026.
 
 ## Phase 1: it starts by itself
 
-There is now a small system that starts straight into the Mascot and its task board. There is no Windows in it, no login and no desktop. It runs inside **QEMU**, a program that plays a computer in a window. Your Windows does not change.
+There is now a small system that starts straight into the Mascot and its task board. There is no Windows in it and no desktop. It runs inside **QEMU**, a program that plays a computer in a window. Your Windows does not change.
 
 **Try it:** open the folder `C:\dev\AgenticOS` in a terminal and run this line. The first time takes some minutes.
 
@@ -24,7 +24,11 @@ There is now a small system that starts straight into the Mascot and its task bo
 powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1
 ```
 
-Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click **Turn off** or close the window.
+The first start asks you to **choose a password**. After that it asks for this password at each start. Write it down in a safe place: **if you forget it, nobody can open your data again.**
+
+Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click **Turn off**.
+
+**Where your data is:** in the file `C:\dev\AgenticOS\disk\mascot.img`. For the virtual machine it is a disk. For Windows it is a normal file. It can hold 1 GB, and it takes only the space that it needs. Everything in it is encrypted. Your laptop's real disk is not touched. To begin again with nothing, delete this file.
 
 **Be honest about what it is.** The Mascot, the manager, the wallet, the rules, the screen and the first program are ours. The kernel, the lowest part that talks to the hardware, is **Linux** for now. Other people wrote it. It is scaffolding, like the poles around a house that is being built. So this is **not yet "completely ours"**. [DECISIONS.md](DECISIONS.md), entry 17, says why, and how we get rid of it later.
 
@@ -32,13 +36,13 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 |---|---|
 | Starts straight into the Mascot | Wi-Fi and network cable |
 | Typed commands, mouse and keyboard | Sound and talking |
-| Test payments, limits and the wallet freeze | A disk. It forgets everything when it turns off |
-| Files: write, read, list, delete with a yes | Encrypted user data that stays |
-| Memory notes, rules and the log | Battery and sleep |
-| The power button turns it off cleanly | Updates |
-| After a crash, the window and the service start again | A web browser and coding workers |
-| | A planning model, so only clear commands work |
-| | A real laptop. Only the virtual machine is tested |
+| Test payments, limits and the wallet freeze | A recovery code, and a way to change the password |
+| Files: write, read, list, delete with a yes | Battery and sleep |
+| Memory notes, rules and the log | Updates |
+| It remembers all of this after it turns off, on an encrypted disk | A web browser and coding workers |
+| A power cut does not lose what was done before | A planning model, so only clear commands work |
+| The power button turns it off cleanly | A real laptop. Only the virtual machine is tested |
+| After a crash, the window and the service start again | |
 
 ## Who is in charge
 
@@ -103,6 +107,9 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - The real image passed a test that uses it like a person: it types, clicks Yes and No, and presses the power button. The same test also passed in a visible window. That is where I found and fixed a fault: with a visible window, QEMU hung at the start.
 - The tests of the shared core also pass inside it. Left out are the ones that need Windows, Chrome or a coding worker.
 - A code review found 3 real problems. They are fixed. The most important one: the program that builds the image now refuses to write to anything but a normal file, so it can never write to a disk. A security review found nothing more.
+- **The encrypted disk** passed its own tests: a new password, a wrong password, everything still there after a restart, a power cut, a damaged disk, and a disk that is not ours. The test also searched the disk file for the password, the notes and the log, and found no readable word.
+- These tests found two faults, and both are fixed. Letters that were typed very early or very fast got lost, so a right password could look wrong. And one disk file could be used by two virtual machines at the same time, which would damage it. Now the second start is refused.
+- The code review found one more: the power button did nothing while the disk was being opened. It is fixed.
 
 ## What was wrong with the voice
 
@@ -110,10 +117,11 @@ The fault was in the program, not in the way you speak. The speech engine of Win
 
 ## I need you for
 
-**A yes to put this step into the main version.** It waits in a pull request on GitHub. Nothing on your laptop changes when you say yes.
+Nothing right now.
 
 You already decided:
 
+- The system that starts by itself asks for a password at each start.
 - The project on GitHub stays public for now, so Muse can check it.
 - No license yet, so nobody may reuse the code.
 - The final name comes later. "Mascot OS" is a placeholder.

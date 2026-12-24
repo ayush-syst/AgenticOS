@@ -46,7 +46,7 @@ scripts\demo.ps1                 # the 7 acceptance tests in the real window, wi
 
 ### The appliance
 
-One script gets the base files (270 MB, checked by checksum), builds the image and starts it in QEMU. It installs nothing in Windows and never touches a real disk.
+One script gets the base files (270 MB, checked by checksum), builds the image and starts it in QEMU. It installs nothing in Windows and never touches a real disk. The user's data is on an encrypted disk for the virtual machine, which is the normal file `disk\mascot.img` (it holds up to 1 GB). The first start asks for a new password.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1        # build it and start it in a window

@@ -1,21 +1,116 @@
 //! The window on the appliance. It draws straight into the screen's memory and reads the
 //! keyboard and the mouse from the kernel. There is no desktop below it.
-use crate::keys::{Input, POWER};
+use crate::keys::{self, Input, POWER};
 use crate::paint::Canvas;
-use egui::{Color32, Context, Event, OutputCommand, RawInput, Rect, Shape, Stroke, Vec2, ViewportCommand, ViewportId, pos2, vec2};
+use egui::{Color32, Context, Event, OutputCommand, RawInput, Rect, Shape, Stroke, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
+use mascot_ui::lock::Lock;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 const SECOND: Duration = Duration::from_secs(1);
 
+/// What fills the screen.
+trait Page {
+    fn frame(&mut self, ui: &mut Ui);
+    /// The frame can be seen now.
+    fn shown(&mut self);
+    /// The power button was pressed.
+    fn power(&mut self, ctx: &Context);
+}
+
+/// The mascot and the task board.
+struct Board {
+    app: mascot_ui::App,
+    news: News,
+}
+
+impl Page for Board {
+    fn frame(&mut self, ui: &mut Ui) {
+        self.app.frame(ui);
+    }
+
+    fn shown(&mut self) {
+        if let Some(s) = self.app.snapshot() {
+            self.news.tell(s.tasks.iter().map(|t| (t.id, format!("{:?}", t.status))));
+        }
+    }
+
+    fn power(&mut self, ctx: &Context) {
+        self.app.quit(ctx);
+    }
+}
+
 pub fn run() -> Result<(), String> {
+    show(|ctx| Board { app: mascot_ui::App::new(ctx, true), news: News::default() })
+}
+
+/// The password screen. The first process is at the other end of `first`, and opens the disk.
+struct Password {
+    lock: Lock,
+    first: UnixStream,
+    answers: Receiver<String>,
+    told: bool,
+}
+
+impl Page for Password {
+    fn frame(&mut self, ui: &mut Ui) {
+        while let Ok(answer) = self.answers.try_recv() {
+            match &*answer {
+                "open" => {
+                    let _ = self.first.write_all(b"\n");
+                    self.power(ui.ctx());
+                }
+                "wrong" => self.lock.wrong(ui.ctx()),
+                trouble => self.lock.trouble(trouble),
+            }
+        }
+        if let Some(password) = self.lock.frame(ui)
+            && let Err(e) = self.first.write_all(format!("{password}\n").as_bytes())
+        {
+            self.lock.trouble(&e.to_string());
+        }
+    }
+
+    fn shown(&mut self) {
+        if !std::mem::replace(&mut self.told, true) {
+            println!("window: the password screen is on");
+        }
+    }
+
+    fn power(&mut self, ctx: &Context) {
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+}
+
+/// `new`: the user chooses a password for a new disk.
+pub fn password(new: bool) -> Result<(), String> {
+    // SAFETY: the first process gave us this socket in the place of the usual input, and nothing
+    // else here uses that.
+    let first = unsafe { UnixStream::from_raw_fd(0) };
+    let from = first.try_clone().map_err(|e| e.to_string())?;
+    show(|ctx| {
+        let (to, answers) = channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(from).lines().map_while(Result::ok) {
+                let _ = to.send(line);
+                ctx2.request_repaint();
+            }
+        });
+        Password { lock: Lock::new(ctx, new), first, answers, told: false }
+    })
+}
+
+fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<(), String> {
     let mut screen = Screen::open()?;
     // A screen with very small dots gets everything twice as large.
     let scale = (screen.height / 800).max(1) as f32;
@@ -34,20 +129,25 @@ pub fn run() -> Result<(), String> {
         }
     });
 
-    let mut app = mascot_ui::App::new(&ctx, true);
+    let mut page = make(&ctx);
     let mut devices = Devices::default();
-    let mut news = News::default();
     let start = Instant::now();
+    // The first picture comes when the keys work, so no letter is lost. Without a keyboard it
+    // comes anyway.
+    while !devices.keyboard() && start.elapsed() < 5 * SECOND {
+        devices.look();
+        std::thread::sleep(SECOND / 50);
+    }
     loop {
         let mut raw = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
             time: Some(start.elapsed().as_secs_f64()),
-            events: std::mem::take(&mut events),
+            events: keys::next(&mut events),
             ..Default::default()
         };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
         let mut out = ctx.run_ui(raw, |ui| {
-            app.frame(ui);
+            page.frame(ui);
             if input.seen {
                 arrow(ui.ctx(), &input);
             }
@@ -60,20 +160,21 @@ pub fn run() -> Result<(), String> {
         canvas.take_textures(&mut out.textures_delta);
         canvas.draw(&ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point);
         screen.show(&canvas).map_err(|e| format!("screen: {e}"))?;
-        if let Some(s) = app.snapshot() {
-            news.tell(s.tasks.iter().map(|t| (t.id, format!("{:?}", t.status))));
-        }
+        page.shown();
 
         let window = out.viewport_output.get(&ViewportId::ROOT);
         if window.is_some_and(|w| w.commands.contains(&ViewportCommand::Close)) {
             return Ok(());
         }
-        let due = Instant::now() + window.map_or(SECOND, |w| w.repaint_delay).min(Duration::from_secs(60));
+        let mut due = Instant::now();
+        if events.is_empty() {
+            due += window.map_or(SECOND, |w| w.repaint_delay).min(Duration::from_secs(60));
+        }
         loop {
             devices.look();
             let left = due.saturating_duration_since(Instant::now());
             if devices.wait(&woken, left.min(SECOND), &mut input, &mut events) {
-                app.quit(&ctx);
+                page.power(&ctx);
             }
             if waiting.load(Ordering::SeqCst) {
                 // First the byte, then the flag. The other way round, a call in between adds a
@@ -108,6 +209,8 @@ impl News {
     fn tell(&mut self, tasks: impl Iterator<Item = (u64, String)>) {
         if !std::mem::replace(&mut self.board, true) {
             println!("window: the board is on the screen");
+            self.tasks.extend(tasks); // from the time before, so they are not news
+            return;
         }
         for (id, status) in tasks {
             if self.tasks.get(&id) != Some(&status) {
@@ -179,6 +282,7 @@ struct Device {
     file: File,
     /// The largest place on each axis, for a device that names places.
     size: Vec2,
+    keyboard: bool,
 }
 
 #[derive(Default)]
@@ -188,9 +292,13 @@ struct Devices {
 }
 
 impl Devices {
+    fn keyboard(&self) -> bool {
+        self.list.iter().any(|d| d.keyboard)
+    }
+
     /// Looks for new ones, once a second.
     fn look(&mut self) {
-        if self.looked.is_some_and(|t| t.elapsed() < SECOND) {
+        if self.keyboard() && self.looked.is_some_and(|t| t.elapsed() < SECOND) {
             return;
         }
         self.looked = Some(Instant::now());
@@ -201,7 +309,8 @@ impl Devices {
             // Not ours yet: the first process hands it over soon.
             let Ok(file) = File::open(&path) else { continue };
             let size = vec2(largest(&file, 0), largest(&file, 1));
-            self.list.push(Device { path, file, size });
+            let keyboard = has_enter(&file);
+            self.list.push(Device { path, file, size, keyboard });
         }
     }
 
@@ -235,6 +344,15 @@ impl Devices {
         });
         power
     }
+}
+
+/// A keyboard has the Enter key. A mouse and the power button don't.
+fn has_enter(device: &File) -> bool {
+    const EVIOCGBIT_KEYS: u32 = 0x8060_4521;
+    let mut keys = [0u8; 96];
+    // SAFETY: the kernel writes 96 bytes, one bit for each key.
+    let good = unsafe { libc::ioctl(device.as_raw_fd(), EVIOCGBIT_KEYS as _, keys.as_mut_ptr()) } >= 0;
+    good && keys[28 / 8] >> (28 % 8) & 1 == 1
 }
 
 /// The largest place on an axis, or 0 when the device has no such axis.

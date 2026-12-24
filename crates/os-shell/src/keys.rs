@@ -155,6 +155,14 @@ impl Input {
     }
 }
 
+/// The events for the next picture. Enter can move the keyboard to another box, and that counts
+/// only from the picture after it. So what was typed after Enter waits.
+pub fn next(events: &mut Vec<Event>) -> Vec<Event> {
+    let enter = events.iter().position(|e| matches!(e, Event::Key { key: Key::Enter, pressed: true, .. }));
+    let rest = events.split_off(enter.map_or(events.len(), |n| n + 1));
+    std::mem::replace(events, rest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +210,28 @@ mod tests {
         i.take(KEY, 29, 1, Vec2::ZERO, &mut out);
         i.take(NOTE, 3, 0, Vec2::ZERO, &mut out);
         assert_eq!((i.modifiers(), out.last()), (Modifiers::NONE, Some(&Event::ModifiersChanged(Modifiers::NONE))));
+    }
+
+    /// A slow computer gets many keys at once.
+    #[test]
+    fn no_letter_is_lost_after_enter() {
+        let ctx = egui::Context::default();
+        let mut lock = mascot_ui::lock::Lock::new(&ctx, true);
+        let (mut i, mut events) = (Input::new(vec2(1280.0, 800.0)), vec![]);
+        let good = [35, 23, 57, 35, 23, 57, 35, 23, 28]; // "hi hi hi" and Enter
+        let other = [30, 28];
+        for code in good.iter().chain(&other).chain(&good).chain(&good).copied() {
+            i.take(KEY, code, 1, Vec2::ZERO, &mut events);
+            i.take(KEY, code, 0, Vec2::ZERO, &mut events);
+        }
+        let (mut got, mut first) = (None, true);
+        while !events.is_empty() {
+            let events = if std::mem::take(&mut first) { vec![] } else { next(&mut events) };
+            let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| got = got.take().or(lock.frame(ui)));
+            out.textures_delta.clear();
+        }
+        assert_eq!(got.as_deref(), Some("hi hi hi"));
     }
 
     #[test]
