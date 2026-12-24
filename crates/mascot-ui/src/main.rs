@@ -174,6 +174,7 @@ impl App {
     fn hear(&mut self) {
         let Some(result) = self.voice.heard.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         self.voice.heard = None;
+        self.stop_listening(); // it can end by itself while the button is still held
         match result {
             Err(e) => self.link.say(e),
             Ok(text) if text.is_empty() => self.link.say("I did not hear any words. Hold the button while you talk."),

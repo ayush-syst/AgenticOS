@@ -207,7 +207,7 @@ impl App {
         ui.horizontal(|ui| {
             let talk = ui.add_sized([58.0, 34.0], Button::new(if self.voice.held.is_some() { "..." } else { "Talk" }).sense(Sense::drag()));
             let talk = talk.on_hover_text("Hold this button and talk. Your voice stays on this computer.");
-            if talk.drag_started() || talk.is_pointer_button_down_on() {
+            if pressed(&talk) {
                 self.start_listening(ui.ctx());
             }
             if self.voice.held.is_some() && ui.input(|i| let_go(&i.pointer)) {
@@ -594,6 +594,11 @@ impl App {
 /// The small window must have room for the lamp's glow.
 const _: () = assert!(SMALL.y > 36.0 * 3.4);
 
+/// True once for each press.
+fn pressed(talk: &Response) -> bool {
+    talk.drag_started()
+}
+
 /// True when the user no longer holds the mouse button on our window. Nobody tells us about a
 /// "let go" outside the window, so leaving it counts too. Otherwise the microphone stays on.
 fn let_go(p: &PointerState) -> bool {
@@ -621,5 +626,21 @@ mod tests {
         assert!(after(Some(press(false))));
         // Windows does not tell us about a "let go" outside the window.
         assert!(after(Some(Event::PointerGone)));
+    }
+
+    #[test]
+    fn one_long_press_starts_the_microphone_once() {
+        let ctx = Context::default();
+        let at = pos2(20.0, 20.0);
+        let press = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+        let mut starts = vec![];
+        for events in [vec![Event::PointerMoved(at)], vec![], vec![press], vec![], vec![]] {
+            let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                let talk = ui.put(Rect::from_min_size(pos2(0.0, 0.0), vec2(58.0, 34.0)), Button::new("Talk").sense(Sense::drag()));
+                starts.push(pressed(&talk));
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(starts, [false, false, true, false, false]);
     }
 }
