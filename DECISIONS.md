@@ -402,6 +402,23 @@ Two other ideas were wrong: the machine did not stand still, and a file of its o
 
 **The repair:** the limit stays 2 seconds, but the test now looks at the work itself. The worker writes to a file 20 times a second, and the time of its last write counts. The service still saves the log before it answers, because a complete log is worth more than a quick answer.
 
+## 30. The tests with the real image are not slowed down by Windows
+
+**What failed:** on 24 December 2026, 2 and then 12 of the 13 boot tests on the laptop. "I waited too long", always while the loader reads the system. Earlier that evening, the same program had passed three times.
+
+**The cause:** the laptop was on battery. Then Windows saves energy and may slow down programs in the background. When it does that, Windows decides by itself: one of the three good runs was on battery, too. That is good for the user, but each test allows only 40 seconds for a step.
+
+**The proof,** measured in turns, minutes apart:
+
+| | As Windows likes | Not slowed down |
+|---|---|---|
+| A plain calculation without any virtual machine | 86 and 177 MB/s | 469 and 454 MB/s |
+| One virtual machine, until the board is on the screen | 23 and 40 seconds | 5.1 and 5.1 seconds |
+
+Other ideas were wrong: another program that uses the processor (the first tests failed before one was busy), and a machine that hangs (it only took longer).
+
+**The repair:** the test asks Windows for full speed for its own virtual machines. No setting of the laptop changes, and nothing stays after the test. The script that starts MascotOS for the user does not do that: its window is in front when somebody uses it, and Windows slows down what is in the background. We did not measure that case.
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

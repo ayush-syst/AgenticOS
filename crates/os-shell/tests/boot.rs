@@ -23,6 +23,21 @@ const PASSWORD: &str = "three red buses";
 /// Words that must not come out of the machine: the password, and what the user writes.
 const PRIVATE: [&str; 5] = [PASSWORD, "Test Shop", "note.txt", "buy milk", "wallet"];
 
+/// On battery, Windows slows down programs in the background, and the start takes up to eight times
+/// longer. This asks for full speed, only for this one program (DECISIONS.md, 30).
+#[cfg(windows)]
+fn at_full_speed(program: &Child) {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetProcessInformation(process: RawHandle, class: i32, value: *const [u32; 3], size: u32) -> i32;
+    }
+    // PROCESS_POWER_THROTTLING_STATE: version 1, about the speed (1), not slowed down (0).
+    // SAFETY: the handle is open as long as `program`, and the value has the size that is said.
+    let done = unsafe { SetProcessInformation(program.as_raw_handle(), 4, &[1, 1, 0], 12) };
+    assert!(done != 0, "{}", std::io::Error::last_os_error());
+}
+
 struct Screen {
     width: usize,
     dots: Vec<Color>,
@@ -88,6 +103,8 @@ impl Vm {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        #[cfg(windows)]
+        at_full_speed(&qemu);
         let serial: Arc<Mutex<String>> = Arc::default();
         let (mut from, to) = (BufReader::new(qemu.stdout.take().unwrap()), serial.clone());
         std::thread::spawn(move || {
