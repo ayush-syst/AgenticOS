@@ -4,7 +4,9 @@ use crate::planner;
 use crate::router::{Intent, WebStep, web_steps};
 use crate::task::{Halt, NO_MODEL, Res, Task, fail};
 use policy_engine::{Action, Payment, Worker, rupees};
+use regex_lite::Regex;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use storage::MemoryKind;
 use tool_runtime::browser::Chrome;
 use tool_runtime::{apps, files, shop, system, wiki};
@@ -250,9 +252,22 @@ fn percent(text: &str) -> String {
 /// A safe name for a file or folder.
 fn slug(text: &str) -> String {
     let safe: String = text.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
-    let words: Vec<_> = safe.split_whitespace().collect();
-    let name: String = words.join(" ").chars().take(50).collect();
-    if name.trim().is_empty() { "untitled".into() } else { name.trim().into() }
+    let mut name = String::new();
+    for word in safe.split_whitespace() {
+        if name.chars().count() + word.chars().count() > 40 {
+            break;
+        }
+        name = format!("{name} {word}");
+    }
+    if name.is_empty() { safe.split_whitespace().next().map_or("untitled".into(), |w| w.chars().take(40).collect()) } else { name.trim().into() }
+}
+
+/// "make a tiny tip calculator in Python, with tests" gives "tiny tip calculator".
+fn project_name(job: &str) -> String {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:make|build|create|code|write|program) (?:me )?(?:(?:a|an|the|this|my) )?(.+?)(?:[,.:;\n]| (?:in|with|that|which|using|for|and|where) |$)").unwrap()
+    });
+    slug(NAME.captures(job.trim()).and_then(|c| c.get(1)).map_or(job, |m| m.as_str()))
 }
 
 /// `name`, or `name 2`, `name 3` ... if it is taken.
@@ -299,7 +314,7 @@ fn make_project(t: &Task, worker: Option<Worker>, job: &str) -> Res<String> {
     }
     let job = t.need(job, &format!("What should {name} make?"), "")?;
     // Without a chosen folder, the project gets a new one of its own.
-    let folder = if t.folder_given { t.folder.clone() } else { free_name(&t.folder, &slug(&job), "") };
+    let folder = if t.folder_given { t.folder.clone() } else { free_name(&t.folder, &project_name(&job), "") };
     let permit = t.permit(Action::RunWorker { worker, folder: folder.clone(), job })?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("I can't create {}: {e}", folder.display()))?;
 
@@ -598,6 +613,15 @@ mod tests {
     fn names_are_safe_for_windows() {
         assert_eq!(slug("a/b\\c: d?.txt"), "a b c d txt");
         assert_eq!(slug("..\\..\\"), "untitled");
-        assert!(slug(&"long ".repeat(50)).len() <= 50);
+        assert!(slug(&"long ".repeat(50)).len() <= 40);
+        assert_eq!(slug(&"x".repeat(99)), "x".repeat(40));
+        assert_eq!(slug("notes about the history of the solar system and more"), "notes about the history of the solar");
+        for (job, name) in [
+            ("make a tiny tip calculator in Python, one module and one test file, in this folder", "tiny tip calculator"),
+            ("make me a website for my shop", "website"),
+            ("fix the login page", "fix the login page"),
+        ] {
+            assert_eq!(project_name(job), name);
+        }
     }
 }

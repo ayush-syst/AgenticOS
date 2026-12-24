@@ -36,10 +36,10 @@ pub fn find(text: &str, notes: &[String]) -> Vec<Found> {
     for m in DIGITS.find_iter(text) {
         let d: Vec<u32> = m.as_str().chars().filter_map(|c| c.to_digit(10)).collect();
         match d.len() {
-            13.. if luhn(&d) => add("card number", true, m.range()),
+            n if n >= 13 && luhn(&d) => add("card number", true, m.range()),
             12 if !m.as_str().starts_with('+') && !d.starts_with(&[9, 1]) => add("ID number", false, m.range()),
             10 if d[0] >= 6 => add("phone number", false, m.range()),
-            11 | 12 | 13 => add("phone number", false, m.range()),
+            11..=13 => add("phone number", false, m.range()),
             _ if m.as_str().starts_with('+') => add("phone number", false, m.range()),
             _ => {}
         }
@@ -79,7 +79,7 @@ pub fn hide_secrets(text: &str) -> String {
 /// The checksum every payment card number passes.
 fn luhn(d: &[u32]) -> bool {
     let sum: u32 = d.iter().rev().enumerate().map(|(i, &n)| if i % 2 == 1 { n * 2 - if n > 4 { 9 } else { 0 } } else { n }).sum();
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ One adapter speaks the common "chat completions" format. The same code works wit
 
 ## 5. Research uses open sources
 
-The research skill searches Wikipedia through its public interface and saves a copy of each source. It does not scrape search engines. Without a model, the summary is made of the sources' own opening lines, and it says so.
+The research skill searches Wikipedia through its public interface and saves a copy of each source. If Wikipedia says "too many requests", it waits as long as Wikipedia asks and tries again. It does not scrape search engines. Without a model, the summary is made of the sources' own opening lines, and it says so.
 
 ## 6. Payments always ask in Phase 0
 
@@ -71,7 +71,13 @@ Push-to-talk and the speaking voice use the speech engines already in Windows. N
 
 ## 13. Our own installer
 
-It installs for one user, needs no admin rights and needs no extra tools. It is not signed, because signing needs a paid certificate in a legal name.
+One file, `MascotSetup.exe`, is the window, the service, the installer and the uninstaller. It installs for one Windows user and needs no admin rights. It is not signed, because signing needs a paid certificate in a legal name. So Windows may show a blue warning the first time.
+
+Removing the Mascot always keeps Ayush's own files. It asks before it deletes the agent's memory, receipts and log.
+
+## 14. What this prototype does not protect against
+
+Another program that already runs in Ayush's own Windows account could press the buttons in our window or use the service, as it could with any other app. Workers are kept from this: they get no shell, and new code runs in the low-integrity box. A full fix needs our own OS (Phase 1 and 2).
 
 ## Needs Ayush
 

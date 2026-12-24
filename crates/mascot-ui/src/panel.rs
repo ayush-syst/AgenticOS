@@ -107,8 +107,14 @@ impl App {
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| {
                     ui.spinner();
-                    ui.label("Waking up...");
+                    if let Some(why) = &self.link.get().trouble {
+                        ui.add(Label::new(format!("I can't start. {why}")).wrap());
+                    }
                 });
+                ui.add_space(20.0);
+                if ui.button("Quit").clicked() {
+                    self.quit(ui.ctx());
+                }
                 return;
             };
             ui.horizontal(|ui| {
@@ -143,7 +149,7 @@ impl App {
             Mood::Offline => "Waking up...",
             Mood::Listening if self.voice.ready.load(Ordering::SeqCst) => "Listening. Let go when done.",
             Mood::Listening => "One moment...",
-            Mood::Asking => "I need an answer from you.",
+            Mood::Asking => "I need your answer.",
             Mood::Working => "Working on it.",
             Mood::Happy => "Done.",
             Mood::Sad => "That did not work.",
@@ -259,7 +265,7 @@ impl App {
             ui.label(soft(format!("You asked: {}", t.request)));
             ui.add(Label::new(bold(&q.title, 16.0)).wrap());
             if !q.detail.is_empty() {
-                ScrollArea::vertical().max_height(170.0).id_salt(q.id).show(ui, |ui| ui.label(&q.detail));
+                ScrollArea::vertical().max_height(300.0).id_salt(q.id).show(ui, |ui| ui.label(&q.detail));
             }
             match &q.kind {
                 QuestionKind::Approve { always } => {

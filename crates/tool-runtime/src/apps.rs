@@ -42,7 +42,7 @@ fn target(app: &str) -> Result<PathBuf, String> {
         return Ok(exe.into());
     }
     let menu = "Microsoft/Windows/Start Menu/Programs";
-    let roots = ["ProgramData", "APPDATA"].iter().filter_map(|v| std::env::var_os(v)).map(|r| Path::new(&r).join(menu));
+    let roots = ["ProgramData", "APPDATA"].iter().filter_map(std::env::var_os).map(|r| Path::new(&r).join(menu));
     let mut links = vec![];
     roots.for_each(|r| find_links(&r, &mut links));
     let name = |p: &PathBuf| p.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();

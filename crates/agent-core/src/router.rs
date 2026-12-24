@@ -42,7 +42,12 @@ pub enum Route {
 type Make = fn(&Captures) -> Option<Route>;
 
 fn part(c: &Captures, i: usize) -> String {
-    c.get(i).map_or("", |m| m.as_str()).trim().trim_matches(['"', '\'', '“', '”']).trim().to_string()
+    let text = c.get(i).map_or("", |m| m.as_str()).trim();
+    // Quotes around all of it only mark the text. Quotes inside belong to it.
+    let inside = [('"', '"'), ('\'', '\''), ('“', '”')].iter().find_map(|(open, close)| {
+        text.strip_prefix(*open)?.strip_suffix(*close).filter(|t| !t.contains([*open, *close]))
+    });
+    inside.unwrap_or(text).trim().to_string()
 }
 
 fn go(i: Intent) -> Option<Route> {
@@ -89,7 +94,7 @@ static RULES: LazyLock<Vec<(Regex, Make)>> = LazyLock::new(|| {
         }),
         (r"^send (?:this |a |an |the )?(?:message|e-?mail|mail|text)(?: to (.+))?$", |c| go(Intent::SendMessage { to: part(c, 1), text: String::new() })),
         (r"^(?:publish|post|tweet)(?: (?:this|a|the|my))?(?: (?:post|article|message|text|update))?(?: (?:on|to) ([^:]+?))?(?: ?: ?(.+))?$", |c| {
-            go(Intent::Publish { place: part(c, 1), text: part(c, 2) })
+            go(Intent::Publish { place: part(c, 1).trim_end_matches(['.', '!', '?']).into(), text: part(c, 2) })
         }),
         (r"^(?:open|start|launch|use) (?:google )?(?:chrome|edge|(?:the |my )?browser)\b,?(?: (?:and|to|then) )?(.*)$", |c| {
             go(Intent::WebTask { goal: part(c, 1).trim_start_matches(',').trim().into() })
@@ -117,14 +122,17 @@ pub fn route(text: &str) -> Route {
         Regex::new(r"(?i)^((hey |ok |okay )?mascot[, ]+|please |kindly |(can|could|would|will) you (please )?|i want you to |now )+").unwrap()
     });
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").unwrap());
-    let text = SPACES.replace_all(text.trim(), " ");
+    let raw = POLITE.replace(text.trim(), "");
+    let text = SPACES.replace_all(&raw, " ");
     let text = POLITE.replace(&text, "");
     let text = text.trim_end_matches(['.', '!', '?', ' ']);
     let text = text.strip_suffix(" please").unwrap_or(text).trim_end_matches(',');
 
     for (rule, make) in RULES.iter() {
         if let Some(r) = rule.captures(text).and_then(|c| make(&c)) {
-            return r;
+            // The user's own message, post, file or note stays exactly as it was written.
+            let own = matches!(&r, Route::Do(Intent::SendMessage { .. } | Intent::Publish { .. } | Intent::WriteFile { .. } | Intent::Remember { .. }));
+            return if own { rule.captures(&raw).and_then(|c| make(&c)).unwrap_or(r) } else { r };
         }
     }
     about_system(text).or_else(|| app(text)).map_or(Route::Unknown, Route::Do)
@@ -167,13 +175,17 @@ pub fn web_steps(goal: &str) -> (Vec<WebStep>, Option<String>) {
     static CLICK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(r#"(?is)^(?:click|press|tap)(?: on)? (?:the )?["“]?(.+?)["”]?(?: button| link)?({NEXT}.*)$"#)).unwrap()
     });
+    static READ: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:tell me |show me |read (?:me )?|see )?(?:what (?:it|the page|that page|the site) says|what is (?:on it|on the page|there)|it|the page)(?: to me)?$").unwrap()
+    });
     let mut steps = vec![];
     let mut rest = goal.trim().to_string();
     loop {
         while let Some(r) = [",", ";", "and ", "then "].iter().find_map(|w| rest.strip_prefix(w)) {
             rest = r.trim().into();
         }
-        if rest.is_empty() {
+        // The end of every web task shows what the page says.
+        if rest.is_empty() || READ.is_match(&rest) {
             return (steps, None);
         }
         let (step, left) = if let Some(c) = GO.captures(&rest) {
@@ -219,7 +231,7 @@ mod tests {
             ("Pay for this test item.", pay("this test item", "", None)),
             ("Delete this file.", DeleteFile { path: s("") }),
             ("delete the file C:\\a b\\c.txt", DeleteFile { path: s("C:\\a b\\c.txt") }),
-            ("Send this message to asha@example.org: lunch at one?", SendMessage { to: s("asha@example.org"), text: s("lunch at one") }),
+            ("Send this message to asha@example.org: lunch at one?", SendMessage { to: s("asha@example.org"), text: s("lunch at one?") }),
             ("email Ravi saying I am late", SendMessage { to: s("Ravi"), text: s("I am late") }),
             ("Publish this post on my blog: Hello world", Publish { place: s("my blog"), text: s("Hello world") }),
             ("publish this", Publish { place: s(""), text: s("") }),
@@ -250,8 +262,32 @@ mod tests {
     }
 
     #[test]
+    fn the_users_own_text_is_never_changed() {
+        for text in [
+            "Really?!  Two  spaces.", "Line one\nLine two...", "call me please", "He said \"hi\"", "\"Yes\" or \"no\"?", "1 < 2 & so on;", "अच्छा, धन्यवाद!",
+        ] {
+            let texts = [
+                (format!("Send this message to asha@example.org: {text}"), SendMessage { to: "asha@example.org".into(), text: text.into() }),
+                (format!("Please publish this post on my blog: {text}"), Publish { place: "my blog".into(), text: text.into() }),
+                (format!("Write a file called a.txt saying {text}"), WriteFile { path: "a.txt".into(), content: text.into() }),
+                (format!("Remember that {text}"), Remember { text: text.into() }),
+            ];
+            for (say, want) in texts {
+                assert_eq!(route(&say), Route::Do(want), "{say}");
+            }
+        }
+        // Quotes around all of it only mark the text.
+        assert_eq!(route("email Ravi saying \"see you\""), Route::Do(SendMessage { to: "Ravi".into(), text: "see you".into() }));
+        assert_eq!(route("Publish this post on my blog."), Route::Do(Publish { place: "my blog".into(), text: String::new() }));
+    }
+
+    #[test]
     fn web_steps_are_split_and_the_rest_is_handed_back() {
         let s = |t: &str| t.to_string();
+        for read in ["and tell me what it says", "and read the page", "then read it to me"] {
+            let (steps, left) = web_steps(&format!("go to example.com {read}"));
+            assert_eq!((steps.len(), left), (1, None), "{read}");
+        }
         let (steps, left) = web_steps("go to http://127.0.0.1:80/, type \"Asha\" into Name and click Join");
         assert_eq!(left, None);
         assert_eq!(steps, [

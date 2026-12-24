@@ -20,7 +20,7 @@ const MAX_COPY: u64 = 300_000_000;
 const RULES: &str = "Work only in the current folder. You have no shell and no internet. \
 Also write automated tests. The manager runs them, not you, with exactly one of these from the top folder, without installing anything: \
 `npm test` (use only node:test), `python -m unittest`, or `cargo test`. Keep it small and working. \
-End with two short sentences for a person who is not a programmer: what you made, and how to open it.";
+End with two short sentences for a person who is not a programmer: what you made, and how to open it. Do not write about the tests there.";
 
 /// Where the worker's program is, if it is installed.
 pub fn find(worker: Worker) -> Option<PathBuf> {

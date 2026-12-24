@@ -33,7 +33,9 @@ fn main() {
         _ => window(),
     };
     if let Err(e) = result {
-        if !has("--quiet") && !has("serve") {
+        if has("--quiet") || has("serve") {
+            eprintln!("{e}"); // the window reads it
+        } else {
             setup::complain(&e);
         }
         std::process::exit(1);

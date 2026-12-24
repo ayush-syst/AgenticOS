@@ -51,8 +51,9 @@ fn main() {
 
     let mut said = "I made the project.";
     if job.contains("SLOW") {
-        let _child = process::Command::new(env::current_exe().unwrap()).arg("--beat").spawn().unwrap();
+        let mut child = process::Command::new(env::current_exe().unwrap()).arg("--beat").spawn().unwrap();
         thread::sleep(Duration::from_secs(120));
+        child.wait().unwrap();
     } else if job.contains("HOSTILE") {
         let home = job.split("target=").nth(1).unwrap().lines().next().unwrap().trim();
         fs::write("test_attack.py", HOSTILE.replace("@HOME@", home)).unwrap();

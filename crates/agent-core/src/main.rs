@@ -27,7 +27,10 @@ fn ask(text: &str) -> Result<(), String> {
     let mut c = Client::connect(&agent_core::data_folder())?;
     let id = match c.call(&Request::Ask { text: text.into(), folder: None, file: None })? {
         Reply::Task(id) => id,
-        Reply::Said(s) => return Ok(println!("{s}")),
+        Reply::Said(s) => {
+            println!("{s}");
+            return Ok(());
+        }
         Reply::Error(e) => return Err(e),
         _ => return Ok(()),
     };

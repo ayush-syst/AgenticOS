@@ -2,7 +2,9 @@
 use agent_core::client::Client;
 use agent_core::protocol::{Reply, Request, Snapshot};
 use eframe::egui::Context;
+use std::io::Read;
 use std::os::windows::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -10,6 +12,8 @@ use std::time::{Duration, Instant};
 pub struct Shared {
     pub snap: Option<Snapshot>,
     pub online: bool,
+    /// Why the service does not start.
+    pub trouble: Option<String>,
     /// A short message at the bottom, with its time.
     pub toast: Option<(String, Instant)>,
     pub last_task: Option<u64>,
@@ -37,6 +41,7 @@ impl Link {
     /// Starts the service if needed, then waits for news from it for ever.
     fn follow(&self) {
         let home = agent_core::data_folder();
+        let mut service: Option<Child> = None;
         loop {
             if let Ok(mut c) = Client::connect(&home) {
                 let mut since = 0;
@@ -46,6 +51,7 @@ impl Link {
                         let mut me = self.get();
                         me.snap = Some(*s);
                         me.online = true;
+                        me.trouble = None;
                         drop(me);
                         self.ctx.request_repaint();
                     }
@@ -56,8 +62,20 @@ impl Link {
                 self.ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
             }
             self.ctx.request_repaint();
-            start_service();
-            std::thread::sleep(Duration::from_millis(400));
+            // Start it once, then again only when it ended.
+            match service.as_mut().map(Child::try_wait) {
+                Some(Ok(None)) => {}
+                ended => {
+                    if let (Some(Ok(Some(_))), Some(mut err)) = (ended, service.take().and_then(|c| c.stderr)) {
+                        let mut why = String::new();
+                        let _ = err.read_to_string(&mut why);
+                        self.get().trouble = Some(why.trim().to_string()).filter(|w| !w.is_empty());
+                        std::thread::sleep(Duration::from_secs(2)); // do not hammer
+                    }
+                    service = start_service();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
     }
 
@@ -81,7 +99,7 @@ impl Link {
     }
 }
 
-fn start_service() {
-    let Ok(exe) = std::env::current_exe() else { return };
-    let _ = std::process::Command::new(exe).arg("serve").creation_flags(crate::setup::CREATE_NO_WINDOW).spawn();
+fn start_service() -> Option<Child> {
+    let mut c = Command::new(std::env::current_exe().ok()?);
+    c.arg("serve").creation_flags(crate::setup::CREATE_NO_WINDOW).stderr(Stdio::piped()).spawn().ok()
 }
