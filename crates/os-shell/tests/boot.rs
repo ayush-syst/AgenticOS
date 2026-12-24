@@ -668,13 +668,17 @@ fn sleep(vm: &mut Vm) {
     let before = vm.serial().matches("sleeping").count();
     vm.tell("send-key", json!({"keys": [{"type": "qcode", "data": "sleep"}]}));
     vm.until("sleep", |vm| vm.serial().matches("sleeping").count() == before + 1);
-    std::thread::sleep(Duration::from_secs(1));
-    // A computer that is awake draws the arrow of the mouse at the new place.
-    let still = vm.screen().dots;
-    let to = |axis, value| json!({"type": "abs", "data": {"axis": axis, "value": value}});
-    vm.tell("input-send-event", json!({"events": [to("x", 3000 + 2000 * before), to("y", 3000)]}));
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(vm.screen().dots == still, "it is awake");
+    // It says so a moment before it really sleeps, and on a busy computer this moment is long. A
+    // computer that is awake draws the arrow of the mouse at the new place, each time.
+    let mut place = 3000 + 2000 * before;
+    vm.until("a picture that stays", |vm| {
+        let still = vm.screen().dots;
+        place += 900;
+        let to = |axis, value| json!({"type": "abs", "data": {"axis": axis, "value": value}});
+        vm.tell("input-send-event", json!({"events": [to("x", place), to("y", 3000)]}));
+        std::thread::sleep(Duration::from_secs(2));
+        vm.screen().dots == still
+    });
     assert_eq!(vm.serial().matches("awake").count(), before, "{}", vm.serial());
 }
 
