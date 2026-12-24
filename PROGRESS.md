@@ -131,7 +131,7 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 
 - **The wall** passed its test inside the system. A program with the rights of the service tried to open every microphone, speaker, keyboard and the screen, and to look into the window. The kernel refused all of it. The window could open them, so the test is a real one.
 
-- **Two old faults** are fixed. One test on GitHub failed once, because two tests disturbed each other. And a new version that is too large for an old system disk is now refused with a clear text, before anything is written.
+- **Three old faults** are fixed. One test on GitHub failed once, because two tests disturbed each other. Another one failed later, because Windows sometimes gives out a connection number that is still blocked. Our program now asks for another one. And a new version that is too large for an old system disk is now refused with a clear text, before anything is written.
 
 ## What was wrong with the voice
 

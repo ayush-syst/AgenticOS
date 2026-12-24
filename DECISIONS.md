@@ -366,6 +366,24 @@ What it does not protect:
 - A fault in the kernel could break the wall.
 - The service can use the network. It needs that for research.
 
+## 28. Why the tests on GitHub failed again (run 29)
+
+**What failed:** `a_page_from_the_home_network_is_never_shown_to_a_cloud_model`, in the Windows job after the merge of pull request 12 (commit 997a6b1). The test could not connect to the agent's service: "Only one usage of each socket address is normally permitted" (error 10048). The wall in that pull request had nothing to do with it. The fault was there since Phase 0.
+
+**The cause:** each connection needs a port number on its own side, and Windows chooses it. After the end, this port stays blocked for the same partner for about two minutes. The tests ask the service 40 times a second, each time with a new connection. When Windows reaches the end of its ports, it starts again at the first one, 49152. If exactly that port is still blocked for the same service, Windows does not take the next one. It refuses.
+
+**The proof:** the acceptance tests ran many times on machines of GitHub. At each refusal, the program asked which port Windows had chosen, and listed everything on it.
+
+| What ran | Result |
+|---|---|
+| Before | 14 of 288 runs failed |
+| The 10 refusals that were looked at closely | Each time the port was 49152, 49153 or 49154, and each time it was still blocked for the same service |
+| With the repair | 12 refusals in 192 runs, and no run failed because of them |
+
+Three other ideas were wrong, and the measurements showed it: all ports used up (only about 10,000 of 16,184 were), any port that is still blocked (Windows avoids those, except at the start of its range), and a port that belongs to another waiting server.
+
+**The repair:** at this error, and only at this one, `client.rs` asks for another port, at most ten times. The connection was never made and nothing was sent, so nothing can happen twice. The window uses the same code, so a click can't fail because of this either.
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.
