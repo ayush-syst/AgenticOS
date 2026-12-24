@@ -1,0 +1,198 @@
+# Agentic OS — Claude Code Build Spec
+
+Working name: **Mascot OS** (placeholder only; Ayush chooses final name later)
+Owner: Ayush Yadav
+Date: 24 December 2026
+
+## 1. The dream
+
+Build a lean, very fast, user-friendly agentic operating system for laptops.
+
+Final destination:
+- A new operating system, ultimately ours and written in Rust.
+- Not Windows, not Linux, not macOS in the final product.
+- Very little traditional GUI. The main interface is a mascot-like agent on the desktop.
+- The user speaks or writes naturally. The agent plans and does real work.
+- The agent can run Claude, ChatGPT/Codex and other AIs as workers. Example: “Run Claude and make this project for me.”
+- The agent has a wallet. The user funds it, sets limits, and the agent can pay for approved things.
+- Fast, calm, trustworthy. The user always sees what the agent is doing, what it spent, and can stop it.
+- Later: phone companion/second platform sharing the same agent, memory, permissions and wallet policy.
+- Voice agents have their own identity: own email address and own phone number for calls/messages, clearly disclosed as an AI agent where required.
+- Skills system: reusable, tested, permissioned abilities. “Perfect skills” is the ambition; never claim literal perfection. Every skill declares tools, permissions, cost, failure modes and tests.
+- Hardware pendrive/dongle: a USB device that can give the agent mouse/keyboard control of a host computer (HID) and/or boot/carry the agent environment. This is a later hardware track; do not buy/build hardware in Phase 0. Design Phase 0 tool APIs so a future dongle can plug into the same policy/audit system.
+
+## 2. Honest build order — do not skip this
+
+Do **not** start with a from-scratch kernel and drivers for all laptops. That is years of work before the mascot can do one useful task. Wi-Fi, GPU, audio, trackpad, sleep, battery, browser, TLS, filesystems and app compatibility are the hard parts.
+
+Build in this order:
+
+### Phase 0 — Agent brain prototype on Ayush's current Windows laptop
+
+Prove the experience first. This is not the final OS and must never be marketed as the final OS. It creates the reusable Rust brain that later moves into the bootable system.
+
+Deliver:
+- Rust core service/daemon.
+- Small floating mascot window, always available, minimal GUI.
+- Text input first; push-to-talk voice input if feasible without paid accounts.
+- Task planner: goal → steps → tools → checks → result.
+- Visible task board: running, waiting for approval, done, failed, cost/time.
+- Tool layer with permissions:
+  - Files: read/write only in user-approved folders first.
+  - Apps/processes: launch approved apps/commands.
+  - Browser/web: search/open/read; form submission and posting need approval.
+  - Coding workers: run Claude Code and Codex in a chosen project folder; capture output, files changed, tests, cost/time if available.
+  - ChatGPT/other AI workers: use official APIs/CLIs/browser only where terms allow; never scrape or bypass login protections.
+  - System info: battery, storage, network, running tasks.
+- Approval gates for dangerous actions: delete, overwrite, send, publish, install, change settings, pay, share private data, run unknown code.
+- Audit log/receipts for every task: request, plan, tools used, approvals, files changed, money spent, result.
+- Memory: user preferences, projects, people, recurring tasks. Local-first, export/delete controls.
+- Wallet in **test mode only**:
+  - Prepaid test balance.
+  - Per-task, per-day and per-merchant limits.
+  - Merchant/domain allowlist.
+  - Approval above threshold.
+  - Receipt for every payment attempt.
+  - Kill switch.
+  - Model never sees raw keys, card numbers or wallet secrets.
+- Safety: webpages/files/emails/tool output are untrusted and cannot instruct the agent to ignore policy.
+- Installer/uninstaller for Windows, no admin rights unless truly required and explained.
+- Demo script and screenshots/video from the real prototype.
+
+Phase 0 acceptance tests — Ayush can do these by speaking/typing:
+1. “Run Claude and make this small project in this folder.” Claude Code runs, files appear, tests run, receipt shows what changed.
+2. “Research this topic and make a summary file.” Sources are saved, summary file is created, no private data leaves without approval.
+3. “Pay for this test item.” Test wallet pays under limit, blocks above limit, asks approval, receipt is recorded.
+4. “Delete this file / send this message / publish this.” Agent stops and asks first.
+5. “Stop.” Running task stops quickly and safely.
+6. “Open Chrome and do this.” Chrome/browser opens, the requested web task is completed, or the exact blocker is shown.
+7. “Order a pizza for me.” Test mode first: find options, confirm item, address and total, ask approval before paying, then show receipt/status. Real ordering only after Ayush explicitly approves accounts, address, wallet limits and payment method.
+
+### Phase 1 — Bootable agent appliance
+
+Move the same Rust agent shell into a bootable, minimal environment for QEMU and one reference laptop.
+
+Rules:
+- Evaluate bases honestly: Redox fork, other Rust OS bases, and temporary minimal Linux driver scaffolding.
+- If Linux or Redox is used, label it clearly as scaffolding/base. Do not claim “completely ours” until it is true.
+- Target one reference machine first. Do not promise all laptops.
+- Boot straight to mascot + task board. Almost no desktop.
+- Required: UEFI boot, display, keyboard/trackpad, storage, Wi-Fi/Ethernet, audio in/out, battery/power, sleep/resume if possible, secure updates, encrypted user data.
+- Browser capability: start with a controlled web view/research tool; full browser compatibility is a later milestone.
+- Keep Windows prototype and appliance sharing the same Rust agent core, policy engine, wallet policy and audit format.
+
+### Phase 2 — Our Rust OS
+
+Grow into Ayush's own Rust operating system.
+
+- Rust microkernel or similarly small trusted core.
+- Capability-based permissions: apps/agents/drivers get only named powers.
+- Drivers/services in isolated processes where feasible.
+- One reference laptop daily-driver quality before broad hardware support.
+- Native agent runtime, wallet policy service, identity, updates, recovery.
+- Compatibility layers only where they serve real user tasks; do not chase Windows/macOS app parity first.
+- Security review, reproducible builds, signed updates, recovery image.
+
+### Phase 3 — Product
+
+- Pilot users, pricing, support, legal/tax/payment setup before real money.
+- Hardware partnerships or a reference laptop if drivers remain the bottleneck.
+- App/tool marketplace only after permissions and payments are trustworthy.
+
+## 3. Agent brain: model strategy
+
+Do **not** train a new foundation model first. That is a separate, extremely expensive company. The brain we own is the system around models:
+
+- **Router:** chooses the cheapest/fastest model that can do the job.
+- **Local small model:** instant simple commands, private/offline tasks, wake/routing, summaries. Candidate class: Qwen/Gemma/Granite small tool-calling models, chosen by tests on Ayush's laptop.
+- **Cheap cloud model:** everyday planning/tool use. DeepSeek Flash-class API is a candidate because it is built for agents/tool calls and low cost; verify current price, privacy, data region and terms before use.
+- **Strong workers:** Claude Code for coding, Codex/ChatGPT for other work, specialist APIs for search, voice, payments, email, calls.
+- **Skills:** tested recipes for pizza ordering, research, coding, files, calendar, shopping, etc.
+- **Memory:** Ayush's preferences, address rules, projects, people, past receipts. Local-first.
+- **Policy engine:** permissions, approvals, wallet limits, kill switch. This is ours and must not depend on any model behaving well.
+- **Verifier:** checks result before saying done: file exists, tests pass, order receipt exists, payment amount matches.
+
+Later, after real usage data, fine-tune or distill a small own model for routing/skills. Own foundation model only if revenue/users justify it.
+
+## 4. Architecture
+
+Keep the brain portable across Windows prototype, appliance and final OS.
+
+- `agent-core` (Rust): tasks, planner interface, memory, policy checks, audit.
+- `tool-runtime` (Rust): files, processes, browser, coding workers, system info.
+- `policy-engine` (Rust): permissions, approvals, spending limits, allowlists, kill switch.
+- `wallet-service` (Rust, isolated): test payments first; later payment-provider adapters. Secrets stay here, never in prompts.
+- `mascot-ui`: minimal floating UI. Rust preferred; use the smallest reliable Windows UI approach for Phase 0 and document the tradeoff.
+- `worker-adapters`: Claude Code, Codex, ChatGPT/API models, local models later.
+- `voice`: push-to-talk, speech-to-text, text-to-speech. Local where feasible; cloud only with clear consent and cost display.
+- `storage`: local encrypted database/files, export/delete, backups.
+- `os-shell`: later bootable shell reusing the same core.
+- `kernel`: later Rust OS work, separate from Phase 0.
+
+Data rules:
+- Local-first. Cloud/model calls show provider, purpose and estimated cost where possible.
+- No hidden telemetry.
+- Secrets in OS credential store or isolated wallet service, never in logs/prompts/repo.
+- Every external action has a receipt.
+
+## 5. Wallet rules
+
+The wallet is a policy machine, not a bag of money handed to a model.
+
+- Prepaid balance only at first.
+- Hard limits: per payment, per task, per day, per merchant/domain.
+- Approval above Ayush's threshold.
+- Allowlist first; new merchants need approval.
+- Receipts: who, what, why, amount, task, approval, result.
+- Kill switch stops new payments immediately.
+- Test mode/sandbox until legal, tax, KYC/payment-provider and fraud controls are ready.
+- Consider x402/machine-payment protocols and virtual-card/prepaid-wallet providers later; verify current terms and India availability before choosing.
+- Never store card numbers in the agent, prompts, logs or repo.
+
+## 6. Security and trust
+
+- Prompt injection: web/file/email/tool content cannot override user/policy instructions.
+- Least privilege by default. New folders/apps/domains need permission.
+- Dangerous actions always ask first in Phase 0.
+- Sandboxing for code execution where feasible; clear warnings where not.
+- Signed updates later; no silent self-modification of policy/wallet code.
+- Audit log is append-only from the agent's point of view.
+- Privacy page must say exactly what leaves the computer.
+
+## 7. Validation
+
+Do not judge by likes.
+
+Continue bigger only with costly signals:
+- People install the prototype.
+- They use it again in week 2.
+- They trust it with real tasks.
+- They fund the wallet or pay/deposit for the agent layer.
+
+Kernel work earns more time after the agent experience is proven, unless Ayush explicitly chooses a long-term research build knowing the cost.
+
+## 8. What not to build yet
+
+- Drivers for all laptops.
+- Windows/macOS app compatibility.
+- A full traditional desktop.
+- Real-money wallet.
+- Own AI model.
+- Crypto token.
+- Marketplace.
+- Claims that a Windows/Linux/Redox prototype is already the final OS.
+
+## 9. Builder instructions for Claude Code
+
+Ayush is non-technical. Do not ask him technical questions.
+
+- Inspect the workspace first. Preserve existing work. Do not delete or undo anything.
+- Build Phase 0 autonomously until the acceptance tests pass or a true blocker is documented.
+- Make sensible technical decisions yourself, document them in `DECISIONS.md`, and keep `PROGRESS.md` updated in very simple words.
+- Test everything. Fix errors. Continue other work when blocked.
+- Only stop to ask Ayush about money, accounts/passwords, legal/company details, final product name, publishing, or destructive actions.
+- Do not wipe, dual-boot or repartition Ayush's laptop. Phase 0 runs on Windows. OS experiments use QEMU/VM only.
+- Do not use real money. Wallet is test mode only.
+- Do not publish, post, upload, buy or create accounts without Ayush's explicit go-ahead.
+- Explain progress simply: what works, what does not, what Ayush should click next.
+- Do not stop at a plan or demo. Deliver working code with tests and a demo Ayush can run.
