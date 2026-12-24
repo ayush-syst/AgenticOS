@@ -21,7 +21,7 @@ use uefi_raw::protocol::media::LoadFile2Protocol;
 pub const ALL: u64 = 0xFFFF_8000_0000_0000;
 /// The kernel's own stack ends here. Below it there is no page, so a stack that is too long is an
 /// error, and not a change of something else.
-const STACK: u64 = 0xFFFF_FF00_0000_0000;
+pub const STACK: u64 = 0xFFFF_FF00_0000_0000;
 const STACK_PAGES: u64 = 16;
 /// The kernel's code and data.
 pub const KERNEL: u64 = 0xFFFF_FFFF_8000_0000;
@@ -64,6 +64,10 @@ pub struct Tables<'a, 'b> {
 
 // SAFETY: `pages` gives every page only once, and all memory is at `offset`.
 unsafe impl Memory for Tables<'_, '_> {
+    fn give(&mut self, at: u64) {
+        self.pages.give(at as usize / PAGE);
+    }
+
     fn table(&self, at: u64) -> *mut Table {
         (at + self.offset) as *mut Table
     }

@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 2, milestone 1 (SPEC.md): our own kernel, without Linux.
+//! The acceptance tests of Phase 2, milestones 1 and 2 (SPEC.md): our own kernel, without Linux.
 //! `MASCOT_CORE` is the real image. `MASCOT_TRIES` has the same kernel, but it also does things that
 //! no kernel should do. The option "opt/try" of QEMU says which one.
 use super::*;
@@ -32,6 +32,7 @@ fn our_own_kernel_starts_shows_itself_and_turns_off() {
     vm.says("ready");
     let all = vm.serial();
     assert!(all.contains("MascotOS core ") && all.contains("screen: ready") && !all.contains("Linux"), "{all}");
+    vm.says("first: the first program runs");
     assert!((1000..=1024).contains(&number(&vm, "memory: ")), "{all}");
     vm.until("the mascot", |vm| vm.screen().count([43, 94, 140]) > 2000);
     vm.picture("start");
@@ -50,7 +51,9 @@ fn every_page_is_given_once() {
     let free = number(&vm, " MB, ");
     // 256 MB have 65,536 pages. Most of them have to be free.
     assert!((60_000..65_536).contains(&free), "{free}");
-    assert_eq!((number(&vm, "round 1: "), number(&vm, "round 2: ")), (free, free));
+    let rounds = [number(&vm, "round 1: "), number(&vm, "round 2: ")];
+    // The kernel itself took a few before the try.
+    assert!(rounds[0] == rounds[1] && (free - 20..=free).contains(&rounds[0]), "{free} {rounds:?}");
 }
 
 #[test]
@@ -132,4 +135,18 @@ fn a_changed_kernel_is_not_started() {
     assert!(!vm.serial().contains("MascotOS core"), "{}", vm.serial());
     drop(vm);
     std::fs::remove_file(changed).unwrap();
+}
+
+/// Milestone 2. The tests themselves are in `os-program/src/bin/tries.rs` and run inside.
+#[test]
+#[ignore = "needs QEMU"]
+fn programs_are_apart() {
+    let mut vm = machine("MASCOT_TRIES", "programs", "256", &[], as_usual);
+    vm.until("the end of the tests inside", |vm| ["PROGRAMS: all passed", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
+    let all = vm.ends();
+    assert!(all.contains("PROGRAMS: all passed") && !all.contains("FAULT: "), "{all}");
+    assert!(all.contains("a name FORGED made a mistake") && !all.contains("\nFORGED"), "{all}");
+    let count = all.matches("first: TEST ").count();
+    assert!(count >= 11, "{count}");
+    println!("inside our own kernel: {count} tests passed");
 }

@@ -1,8 +1,10 @@
 //! The parts of our own kernel that only calculate. They are also tested on a normal computer.
 #![cfg_attr(not(test), no_std)]
+pub mod abi;
 pub mod acpi;
 pub mod archive;
 pub mod draw;
+pub mod heap;
 pub mod image;
 pub mod maps;
 pub mod pages;

@@ -2659,6 +2659,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-program"
+version = "0.1.0"
+dependencies = [
+ "os-core",
+]
+
+[[package]]
 name = "os-shell"
 version = "0.1.0"
 dependencies = [

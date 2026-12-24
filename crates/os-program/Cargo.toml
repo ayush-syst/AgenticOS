@@ -1,0 +1,11 @@
+[package]
+name = "os-program"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+os-core = { path = "../os-core" }
+
+[lints]
+workspace = true

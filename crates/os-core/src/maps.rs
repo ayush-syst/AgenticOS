@@ -22,6 +22,8 @@ pub type Table = [u64; 512];
 /// `table` gives a pointer to the table at this place, and `empty` gives the place of an empty table
 /// that nobody else has.
 pub unsafe trait Memory {
+    /// Nobody uses this table any more.
+    fn give(&mut self, at: u64);
     fn table(&self, at: u64) -> *mut Table;
     fn empty(&mut self) -> Option<u64>;
 }
@@ -61,6 +63,53 @@ pub fn map(m: &mut impl Memory, root: u64, address: u64, place: u64, size: usize
     Ok(())
 }
 
+/// How many new tables `map` needs for a small page at this address.
+pub fn missing(m: &impl Memory, root: u64, address: u64) -> usize {
+    let mut at = root;
+    for step in (1..4).rev() {
+        // SAFETY: `at` is a table of ours.
+        let found = unsafe { (*m.table(at))[entry(address, step)] };
+        if found & PRESENT == 0 {
+            return step as usize;
+        }
+        at = found & PLACE;
+    }
+    0
+}
+
+/// This address means nothing any more. Says which place it meant.
+pub fn unmap(m: &mut impl Memory, root: u64, address: u64) -> Option<u64> {
+    let mut at = root;
+    for step in (0..4).rev() {
+        // SAFETY: `at` is a table of ours.
+        let found = unsafe { &mut (*m.table(at))[entry(address, step)] };
+        if *found & PRESENT == 0 || *found & LARGE != 0 && step > 0 {
+            return None;
+        }
+        at = *found & PLACE;
+        if step == 0 {
+            *found = 0;
+        }
+    }
+    Some(at)
+}
+
+/// Gives back all tables for the lower half of all addresses, and the first table. The pages
+/// themselves belong to somebody else.
+pub fn give_all(m: &mut impl Memory, root: u64) {
+    fn below(m: &mut impl Memory, at: u64, step: u32, count: usize) {
+        for n in 0..if step == 0 { 0 } else { count } {
+            // SAFETY: `at` is a table of ours.
+            let found = unsafe { (*m.table(at))[n] };
+            if found & PRESENT != 0 && found & LARGE == 0 {
+                below(m, found & PLACE, step - 1, 512);
+            }
+        }
+        m.give(at);
+    }
+    below(m, root, 3, 256);
+}
+
 /// What an address means, and what may be done there.
 pub fn look(m: &impl Memory, root: u64, address: u64) -> Option<(u64, u64)> {
     let (mut at, mut may) = (root, WRITE | USER);
@@ -85,10 +134,14 @@ mod tests {
     use super::*;
 
     /// Table 0 is at place 0, table 1 at place 4096, and so on.
-    struct Few(Vec<Box<Table>>, usize);
+    struct Few(Vec<Box<Table>>, usize, Vec<u64>);
 
     // SAFETY: every table lies in its own box.
     unsafe impl Memory for Few {
+        fn give(&mut self, at: u64) {
+            assert!(!self.2.contains(&at));
+            self.2.push(at);
+        }
         fn table(&self, at: u64) -> *mut Table {
             (&raw const *self.0[at as usize / PAGE]).cast_mut()
         }
@@ -98,8 +151,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn everything_comes_back() {
+        let m = &mut few(20);
+        assert_eq!(m.empty(), Some(4096));
+        let root = 4096;
+        for (address, tables) in [(0x40_0000, 3), (0x40_1000, 0), (0x60_0000, 1), (0x4000_0000, 2)] {
+            let before = m.1;
+            assert_eq!(missing(m, root, address), tables);
+            map(m, root, address, 0x7000, PAGE, USER).unwrap();
+            assert_eq!(m.1 - before, tables, "{address:x}");
+        }
+        map(m, root, 0x7FFF_0000_0000, 0x8000, PAGE, USER).unwrap();
+        assert_eq!(unmap(m, root, 0x40_0000), Some(0x7000));
+        assert_eq!((unmap(m, root, 0x40_0000), look(m, root, 0x40_0000)), (None, None));
+        assert!(look(m, root, 0x7FFF_0000_0000).is_some());
+        map(m, root, 0x40_0000, 0x9000, PAGE, USER).unwrap();
+        give_all(m, root);
+        assert_eq!(m.2.len(), m.1, "each table once");
+    }
+
     fn few(count: usize) -> Few {
-        Few((0..count).map(|_| Box::new([0; 512])).collect(), 0)
+        Few((0..count).map(|_| Box::new([0; 512])).collect(), 0, vec![])
     }
 
     #[test]

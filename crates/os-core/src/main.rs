@@ -3,11 +3,22 @@
 #![cfg_attr(target_os = "uefi", no_main, no_std)]
 
 #[cfg(target_os = "uefi")]
+extern crate alloc;
+
+#[cfg(target_os = "uefi")]
+mod calls;
+#[cfg(target_os = "uefi")]
 mod cpu;
 #[cfg(target_os = "uefi")]
 mod kernel;
 #[cfg(target_os = "uefi")]
+mod memory;
+#[cfg(target_os = "uefi")]
+mod programs;
+#[cfg(target_os = "uefi")]
 mod start;
+#[cfg(target_os = "uefi")]
+mod system;
 #[cfg(all(target_os = "uefi", feature = "tries"))]
 mod tries;
 

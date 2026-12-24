@@ -303,6 +303,23 @@ Acceptance tests, with an image that has no Linux in it:
 
 Edge cases: a small and a large memory (128 MB and 3 GB). A changed kernel is not started. No screen: the serial line still works.
 
+#### Phase 2, milestone 2 — Programs apart
+
+A program starts with nothing. It can only use what somebody gave it: a "handle", which is a number for one thing and for what may be done with it. The kernel knows memory, programs, threads, channels for messages, and events. It knows no files, no network and no users.
+
+Acceptance tests, in the virtual machine:
+
+1. The kernel starts the first program from our signed files. This program starts others.
+2. A program that reads or writes the kernel's memory, changes its own code, runs data, uses a port or a forbidden command is ended. The one who started it learns why. All others go on.
+3. Two programs use the same address, and each finds its own data there.
+4. Without a handle, nothing works: wrong and old numbers give an error. A handle can be copied with fewer rights, never with more.
+5. Messages carry bytes and handles. They come in the right order. Whoever waits for a message sleeps. If the other side is gone, the one who waits learns it. A full channel gives an error and does not take more memory.
+6. A program in an endless loop does not stop the others.
+7. A program that wants more memory than its limit gets an error or is ended. The others have what they had.
+8. After a program has ended, all of its memory is free again, to the last page.
+
+Edge cases: each call with wrong addresses, with huge numbers and with handles of the wrong kind. Registers for decimal numbers stay right when programs take turns.
+
 ### Phase 3 — Product
 
 - Pilot users, pricing, support, legal/tax/payment setup before real money.

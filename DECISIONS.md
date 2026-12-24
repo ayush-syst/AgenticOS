@@ -452,6 +452,20 @@ Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kerne
 | What if it makes a mistake? | It says what happened, on the screen and on the serial line, and starts again after 10 seconds | A kernel can't go on after a fault. But it must not stand still without a word |
 | How do we test this? | A second image, only for the tests, breaks the rules on purpose: it changes its own code, runs data, uses up its stack | A wall counts only when somebody has run against it |
 
+## 33. How programs live on our own kernel
+
+| Question | Decision | Why |
+|---|---|---|
+| What may a program do? | Only what it has a handle for. A handle is a number for one thing, with rights such as "read" or "give away". A new program gets one handle from its starter, and nothing else | There is no list of users and files that a program could search for a hole. What it was not given does not exist for it |
+| How do programs talk? | Through channels. A message carries bytes and handles, and does not wait for the other side | One program can serve many others and never has to trust that they answer |
+| Can rights grow? | No. A copy has the same rights or fewer. This also counts for memory that is already in use | Otherwise "read only" would mean nothing |
+| Who pays for memory? | The program that made something, and also the program that made this program. Channels, messages, threads, handles and tables cost a little, too | Else a program could fill the whole computer with things that the kernel keeps for it |
+| Which file format do our own programs have? | The same as our loader and our kernel (PE, from Rust's target for UEFI) | It is here already, so nothing is downloaded. These programs can be moved to any address |
+| How do our big programs run later, unchanged? | They are Linux programs. A small helper will lie in the same program and turn each Linux call into calls of our kernel (milestone 4) | The kernel stays small. The helper has no more rights than its program, so nobody has to trust it |
+| One processor or several? | One for now. Milestone 9 brings the others | Much simpler, and so fewer mistakes |
+
+**What we know is still open** (milestone 10): programs always lie at the same addresses, which helps an attacker. There is no protection yet against reading the kernel's memory through faults of the processor itself (Meltdown and its relatives).
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.
