@@ -63,12 +63,13 @@ impl Rig {
         *self.model.as_ref().unwrap().calls.lock().unwrap()
     }
 
-    /// Uses the Claude Code that is installed on this computer.
+    /// Uses the Claude Code that is installed on this computer, and the real Wikipedia.
     pub fn real() -> Rig {
-        Rig::start(vec![])
+        Rig::start(vec![("MASCOT_WIKI".into(), "https://en.wikipedia.org/w/api.php".into())])
     }
 
-    fn start(mut env: Vec<(String, String)>) -> Rig {
+    fn start(extra: Vec<(String, String)>) -> Rig {
+        let mut env = vec![];
         let home = tempfile::tempdir().unwrap();
         let work = home.path().join("work");
         std::fs::create_dir(&work).unwrap();
@@ -77,8 +78,10 @@ impl Rig {
             ("MASCOT_FOLDER".into(), work.display().to_string()),
             ("MASCOT_HEADLESS".into(), "1".into()),
             ("MASCOT_NO_LOCAL_MODEL".into(), "1".into()),
+            ("MASCOT_WIKI".into(), wiki()),
             ("FAKE_CLAUDE_LOG".into(), home.path().join("fake-calls.txt").display().to_string()),
         ]);
+        env.extend(extra); // the last one counts
         let mut rig = Rig { home, work, env, service: None, model: None };
         rig.start_service();
         rig
@@ -249,13 +252,31 @@ fn serve(answer: impl Fn(&str, &str) -> (&'static str, String) + Send + Sync + '
                     }
                     let (kind, body) = answer(&head, &String::from_utf8_lossy(&raw[end + 4..]));
                     let len = body.len();
-                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}");
+                    let status = if kind == "busy" { "429 Too Many Requests\r\nRetry-After: 1" } else { "200 OK" };
+                    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}");
                     return;
                 }
             });
         }
     });
     url
+}
+
+/// Stands in for Wikipedia. The first answer is "too many requests", as the real one sometimes does.
+fn wiki() -> String {
+    let asked = Mutex::new(0);
+    serve(move |_, _| {
+        *asked.lock().unwrap() += 1;
+        if *asked.lock().unwrap() == 1 {
+            return ("busy", "Too many requests".into());
+        }
+        let page = |n: u32, title: &str| {
+            let url = format!("https://en.wikipedia.org/wiki/{}", title.replace(' ', "_"));
+            serde_json::json!({"index": n, "title": title, "fullurl": url, "extract": format!("A {title} happens when the Moon covers the Sun. It is rare.")})
+        };
+        let pages = serde_json::json!({"7": page(2, "Total eclipse"), "9": page(1, "Solar eclipse"), "11": page(3, "Lunar eclipse")});
+        ("application/json", serde_json::json!({"query": {"pages": pages}}).to_string())
+    })
 }
 
 /// A tiny bakery website on this computer.

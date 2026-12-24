@@ -25,13 +25,13 @@ pub fn serve() -> Result<(), String> {
     vault.save("session", &(port, &*token))?;
 
     for s in listener.incoming().flatten() {
-        let (agent, token) = (agent.clone(), token.clone());
-        std::thread::spawn(move || talk(&agent, &token, s));
+        let (agent, token, vault) = (agent.clone(), token.clone(), vault.clone());
+        std::thread::spawn(move || talk(&agent, &token, &vault, s));
     }
     Ok(())
 }
 
-fn talk(agent: &Arc<Agent>, token: &str, stream: TcpStream) -> Option<()> {
+fn talk(agent: &Arc<Agent>, token: &str, vault: &storage::Vault, stream: TcpStream) -> Option<()> {
     let mut r = BufReader::new(stream);
     r.get_ref().set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let hello: Hello = serde_json::from_str(&line(&mut r)?).ok()?;
@@ -42,8 +42,12 @@ fn talk(agent: &Arc<Agent>, token: &str, stream: TcpStream) -> Option<()> {
     r.get_ref().set_read_timeout(None).ok()?;
     loop {
         let request = serde_json::from_str::<Request>(&line(&mut r)?);
+        let quits = matches!(request, Ok(Request::Shutdown));
         let ends = matches!(request, Ok(Request::Shutdown | Request::DeleteAllData));
         let reply = request.map_or_else(|e| Reply::Error(format!("I did not understand: {e}")), |q| agent.handle(q));
+        if quits {
+            let _ = vault.save("session", &(0, "")); // see `ended_on_purpose`
+        }
         let mut raw = serde_json::to_vec(&reply).ok()?;
         raw.push(b'\n');
         r.get_mut().write_all(&raw).ok()?;

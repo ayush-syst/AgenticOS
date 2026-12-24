@@ -62,6 +62,22 @@ fn find_links(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Opens a link from the task board after the user clicked it: a folder, a document or a new
+/// mail. It never starts a program or a script.
+pub fn open_link(address: &str) -> Result<(), String> {
+    let path = Path::new(address);
+    let document = path.extension().is_some_and(|e| ["html", "txt", "md"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    if !(address.starts_with("mailto:") || path.is_dir() || (document && path.is_file())) {
+        return Err(format!("I can't open {address}."));
+    }
+    let is_text = path.extension().is_some_and(|e| !e.eq_ignore_ascii_case("html")) && path.is_file();
+    let quoted = wide(format!("\"{address}\""));
+    let (file, args) = if is_text { (wide("notepad.exe"), quoted.as_ptr()) } else { (wide(address), null()) };
+    // SAFETY: all strings end with 0 and live through the call.
+    let code = unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), file.as_ptr(), args, null(), SW_SHOWNORMAL) } as isize;
+    if code > 32 { Ok(()) } else { Err(format!("Windows could not open {address} (code {code}).")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +87,19 @@ mod tests {
         assert_eq!(target("calculator").unwrap(), Path::new("calc.exe"));
         for bad in ["", "..\\evil.exe", "http://x", "cmd /c del", "a.bat", "no such app 123"] {
             assert!(target(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn links_never_start_a_program() {
+        let t = tempfile::tempdir().unwrap();
+        for bad in ["a.exe", "a.bat", "a.lnk", "a.js", "a.url", "a.htm.exe"] {
+            let f = t.path().join(bad);
+            std::fs::write(&f, "x").unwrap();
+            assert!(open_link(f.to_str().unwrap()).is_err(), "{bad}");
+        }
+        for bad in ["https://example.com", "file:///C:/Windows/System32/calc.exe", "ms-settings:", "", "missing.html"] {
+            assert!(open_link(bad).is_err(), "{bad}");
         }
     }
 }

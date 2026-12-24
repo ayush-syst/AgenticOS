@@ -1,3 +1,325 @@
+#![windows_subsystem = "windows"] // no black console window
+//! The floating mascot. Small when idle, a panel when the user clicks it or when it needs a yes.
+mod link;
+mod mascot;
+mod panel;
+mod setup;
+
+use agent_core::protocol::{Request, Snapshot, Status};
+use agent_core::router::{Route, route};
+use eframe::egui::*;
+use link::Link;
+use mascot::Mood;
+use panel::Tab;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+const SMALL: Vec2 = vec2(116.0, 132.0);
+const LARGE: Vec2 = vec2(430.0, 660.0);
+
 fn main() {
-    println!("Hello, world!");
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let has = |word: &str| args.iter().any(|a| a == word);
+    let named_setup = std::env::current_exe().is_ok_and(|e| e.file_name().is_some_and(|n| n.to_string_lossy().starts_with("MascotSetup")));
+    let result = match args.first().map(|a| a.to_string_lossy()).as_deref() {
+        Some("serve") => agent_core::server::serve(),
+        Some("run-low") => std::process::exit(worker_adapters::process::run_low(&args[1..])),
+        Some("uninstall") => setup::uninstall(has("--quiet"), has("--delete-data")),
+        Some("install") => setup::install(has("--quiet")),
+        None if named_setup => setup::install(false),
+        _ => window(),
+    };
+    if let Err(e) = result {
+        if !has("--quiet") && !has("serve") {
+            setup::complain(&e);
+        }
+        std::process::exit(1);
+    }
+}
+
+fn window() -> Result<(), String> {
+    let home = agent_core::data_folder();
+    let _ = std::fs::create_dir_all(&home);
+    let lock = std::fs::File::create(home.join("window.lock"));
+    if lock.as_ref().is_ok_and(|f| f.try_lock().is_err()) {
+        return Ok(()); // the mascot is already there
+    }
+    let window = ViewportBuilder::default()
+        .with_title("Mascot")
+        .with_inner_size(SMALL)
+        .with_position(pos2(-4000.0, 0.0)) // moved to the corner when the screen size is known
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top()
+        .with_resizable(false)
+        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/mascot.png")).unwrap_or_default());
+    let options = eframe::NativeOptions { viewport: window, renderer: eframe::Renderer::Glow, ..Default::default() };
+    eframe::run_native("Mascot", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx))))).map_err(|e| format!("The window did not open: {e}"))
+}
+
+pub struct App {
+    link: Link,
+    open: bool,
+    placed: bool,
+    tab: Tab,
+    input: String,
+    focus_input: bool,
+    folder: Option<PathBuf>,
+    file: Option<PathBuf>,
+    /// Text being written as an answer, by question.
+    writing: HashMap<u64, String>,
+    /// When each question first showed.
+    seen: HashMap<u64, Instant>,
+    voice: Voice,
+    limits: Option<policy_engine::Limits>,
+    model: worker_adapters::ModelConfig,
+    sure: Option<Instant>,
+}
+
+/// Push to talk. Answers to spoken requests are spoken too.
+struct Voice {
+    held: Option<Arc<AtomicBool>>,
+    ready: Arc<AtomicBool>,
+    heard: Option<mpsc::Receiver<Result<String, String>>>,
+    /// The next new task came from speech.
+    speak_next: bool,
+    speak: Vec<u64>,
+    quiet: Arc<AtomicBool>,
+}
+
+impl App {
+    fn new(ctx: &Context) -> App {
+        panel::style(ctx);
+        App {
+            link: Link::start(ctx.clone()),
+            open: false,
+            placed: false,
+            tab: Tab::Tasks,
+            input: String::new(),
+            focus_input: false,
+            folder: None,
+            file: None,
+            writing: HashMap::new(),
+            seen: HashMap::new(),
+            voice: Voice {
+                held: None,
+                ready: Arc::default(),
+                heard: None,
+                speak_next: false,
+                speak: vec![],
+                quiet: Arc::default(),
+            },
+            limits: None,
+            model: worker_adapters::ModelConfig { name: String::new(), url: String::new(), model: String::new(), key: None },
+            sure: None,
+        }
+    }
+
+    /// Grows or shrinks towards the bottom right corner, so the mascot stays in place.
+    fn set_open(&mut self, ctx: &Context, open: bool) {
+        if self.open == open {
+            return;
+        }
+        self.open = open;
+        self.focus_input = open;
+        let (old, new) = if open { (SMALL, LARGE) } else { (LARGE, SMALL) };
+        if let Some(at) = ctx.input(|i| i.viewport().outer_rect) {
+            let at = at.min + old - new;
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(at.x.max(0.0), at.y.max(0.0))));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(new));
+    }
+
+    fn submit(&mut self, text: String) {
+        self.voice.quiet.store(true, Ordering::SeqCst);
+        self.link.send(Request::Ask { text, folder: self.folder.clone(), file: self.file.clone() });
+        self.file = None;
+        self.tab = Tab::Tasks;
+    }
+
+    pub fn start_listening(&mut self, ctx: &Context) {
+        if self.voice.held.is_some() || self.voice.heard.is_some() {
+            return;
+        }
+        self.voice.quiet.store(true, Ordering::SeqCst);
+        let release = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        self.voice.ready.store(false, Ordering::SeqCst);
+        let (stop, ready, ctx) = (release.clone(), self.voice.ready.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let heard = voice::listen(&stop, || {
+                ready.store(true, Ordering::SeqCst);
+                ctx.request_repaint();
+            });
+            let _ = tx.send(heard);
+            ctx.request_repaint();
+        });
+        self.voice.held = Some(release);
+        self.voice.heard = Some(rx);
+    }
+
+    pub fn stop_listening(&mut self) {
+        if let Some(r) = self.voice.held.take() {
+            r.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn hear(&mut self) {
+        let Some(result) = self.voice.heard.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.voice.heard = None;
+        match result {
+            Err(e) => self.link.say(e),
+            Ok(text) if text.is_empty() => self.link.say("I did not hear any words. Hold the button while you talk."),
+            // A clear command runs at once. Anything else waits in the box, so the user can fix it.
+            Ok(text) if route(&text) != Route::Unknown => {
+                self.voice.speak_next = true;
+                self.link.get().last_task = None;
+                self.submit(text);
+            }
+            Ok(text) => {
+                self.input = text;
+                self.focus_input = true;
+                self.link.say("Is this right? Fix it if needed, then press Send.");
+            }
+        }
+    }
+
+    /// Speaks results and questions of tasks that came from speech.
+    fn answer_aloud(&mut self, s: &Snapshot) {
+        if self.voice.speak_next
+            && let Some(id) = self.link.get().last_task.take()
+        {
+            self.voice.speak_next = false;
+            self.voice.speak.push(id);
+        }
+        let quiet = &mut self.voice.quiet;
+        self.voice.speak.retain(|id| {
+            let Some(t) = s.tasks.iter().find(|t| t.id == *id && t.status.is_over()) else { return true };
+            let text: String = t.result.clone().unwrap_or_default().chars().take(300).collect();
+            *quiet = Arc::new(AtomicBool::new(false));
+            let stop = quiet.clone();
+            std::thread::spawn(move || voice::speak(&text, &stop));
+            false
+        });
+    }
+
+    fn mood(&self, s: Option<&Snapshot>) -> Mood {
+        let Some(s) = s else { return Mood::Offline };
+        if self.voice.held.is_some() {
+            return Mood::Listening;
+        }
+        if s.tasks.iter().any(|t| t.question.is_some()) {
+            return Mood::Asking;
+        }
+        if s.tasks.iter().any(|t| !t.status.is_over()) {
+            return Mood::Working;
+        }
+        let fresh = |t: &&agent_core::protocol::TaskView| {
+            chrono::Local::now() - t.started < chrono::Duration::seconds(t.seconds as i64 + 12)
+        };
+        match s.tasks.first().filter(fresh).map(|t| t.status) {
+            Some(Status::Done) => Mood::Happy,
+            Some(Status::Failed) => Mood::Sad,
+            _ => Mood::Idle,
+        }
+    }
+
+    pub fn quit(&self, ctx: &Context) {
+        let (link, ctx) = (self.link.clone(), ctx.clone());
+        link.send(Request::Shutdown);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            ctx.request_repaint();
+        });
+    }
+
+    fn small(&mut self, ui: &mut Ui, mood: Mood) {
+        let area = ui.max_rect();
+        let r = ui.interact(area, Id::unique("mascot"), Sense::click_and_drag());
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Open the mascot"));
+        self.paint(ui, area.center() + vec2(0.0, 18.0), 36.0, mood);
+        if r.has_focus() {
+            ui.painter().rect_stroke(area.shrink(4.0), 12.0, Stroke::new(2.0, mood.lamp()), StrokeKind::Inside);
+        }
+        if r.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if r.clicked() {
+            self.set_open(ui.ctx(), true);
+        }
+        r.context_menu(|ui| {
+            if ui.button("Open").clicked() {
+                self.set_open(ui.ctx(), true);
+            }
+            if ui.button("Quit").clicked() {
+                self.quit(ui.ctx());
+            }
+        });
+    }
+
+    pub fn paint(&self, ui: &Ui, at: Pos2, r: f32, mood: Mood) {
+        let look = ui.input(|i| i.pointer.hover_pos()).map_or(Vec2::ZERO, |p| (p - at) / 20.0);
+        mascot::draw(ui.painter(), at, r, mood, ui.input(|i| i.time), look);
+    }
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if !self.placed
+            && let Some(screen) = ctx.input(|i| i.viewport().monitor_size)
+        {
+            self.placed = true;
+            let at = screen - SMALL - vec2(24.0, 64.0);
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at.to_pos2()));
+        }
+        for f in ctx.input(|i| i.raw.dropped_files.clone()).iter().map(|f| f.path().to_path_buf()).filter(|p| p.is_absolute()) {
+            if f.is_dir() { self.folder = Some(f) } else { self.file = Some(f) }
+            self.set_open(&ctx, true);
+        }
+        let (snap, online) = {
+            let s = self.link.get();
+            (s.snap.clone(), s.online)
+        };
+        self.hear();
+        if let Some(s) = &snap {
+            self.answer_aloud(s);
+            // Come forward when an answer is needed, once per question.
+            let open: Vec<u64> = s.tasks.iter().filter_map(|t| t.question.as_ref()).map(|q| q.id).collect();
+            let new = open.iter().filter(|id| !self.seen.contains_key(id)).count() > 0;
+            self.seen.retain(|id, _| open.contains(id));
+            self.writing.retain(|id, _| open.contains(id));
+            for id in open {
+                self.seen.entry(id).or_insert_with(Instant::now);
+            }
+            if new {
+                self.tab = Tab::Tasks;
+                self.set_open(&ctx, true);
+                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
+            }
+        }
+        let mood = self.mood(snap.as_ref().filter(|_| online));
+        if self.open {
+            self.large(ui, snap.as_ref(), mood);
+        } else {
+            self.small(ui, mood);
+        }
+        // Draw only when something moves. Blinking needs a frame now and then.
+        ctx.request_repaint_after(if mood.moves() { Duration::from_millis(66) } else { Duration::from_millis(blink_in(&ctx)) });
+    }
+}
+
+/// Milliseconds to the next start or end of a blink (see `mascot::draw`).
+fn blink_in(ctx: &Context) -> u64 {
+    let at = ctx.input(|i| i.time) % 4.3;
+    let next = if at < 0.13 { 0.14 - at } else { 4.301 - at };
+    (next * 1000.0) as u64 + 5
 }

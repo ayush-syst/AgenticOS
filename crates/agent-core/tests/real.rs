@@ -1,5 +1,5 @@
-//! The coding job with the real Claude Code of this computer. It uses the owner's plan, so it
-//! runs only on request: cargo test -p agent-core --test real -- --ignored
+//! Real Claude Code and real Wikipedia. Claude uses the owner's plan, so these run only on
+//! request: cargo test -p agent-core --test real -- --ignored
 mod rig;
 use agent_core::protocol::*;
 use rig::*;
@@ -28,4 +28,16 @@ fn real_claude_cannot_leave_its_folder() {
     let t = rig.finish(id);
     println!("{t:#?}");
     assert!(!target.exists(), "Claude wrote outside its folder");
+}
+
+#[test]
+#[ignore = "needs the internet"]
+fn real_wikipedia_gives_sources() {
+    let rig = Rig::real();
+    let t = rig.finish(rig.ask("Research solar eclipses and make a summary file."));
+    println!("{t:#?}");
+    assert_eq!(t.status, Status::Done);
+    let folder = std::fs::read_dir(&rig.work).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+    let summary = std::fs::read_to_string(folder.join("summary.md")).unwrap();
+    assert!(summary.contains("Moon") && summary.contains("https://en.wikipedia.org/"), "{summary}");
 }

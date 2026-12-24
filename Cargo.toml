@@ -23,6 +23,9 @@ base64 = "0.23"
 getrandom = "0.4"
 tempfile = "3"
 
+[workspace.lints.clippy]
+inconsistent_digit_grouping = "allow" # 500_00 is 500 rupees and 00 paise
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

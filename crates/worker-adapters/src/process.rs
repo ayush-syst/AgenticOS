@@ -142,7 +142,7 @@ pub fn run_low(args: &[OsString]) -> i32 {
         eprintln!("{e}"); // never run the code without the box
         return 3;
     }
-    match Command::new(program).args(args).status() {
+    match Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).status() {
         Ok(s) => s.code().unwrap_or(-1),
         Err(e) => {
             eprintln!("{} did not start: {e}", program.display());

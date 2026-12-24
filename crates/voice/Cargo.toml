@@ -9,3 +9,6 @@ windows = { version = "0.62", features = ["Win32_Media_Speech", "Win32_Media_Aud
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

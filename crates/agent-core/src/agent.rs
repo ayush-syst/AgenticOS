@@ -161,11 +161,7 @@ impl Agent {
             Request::DeleteAllData => {
                 self.stop(None);
                 *lock(&self.chrome) = None;
-                for name in ["policy", "wallet", "tasks", "memory", "model", "audit-head", "session"] {
-                    self.vault.delete(name);
-                }
-                let _ = std::fs::remove_file(self.vault.dir().join("audit.log"));
-                let _ = std::fs::remove_dir_all(self.vault.dir().join("chrome"));
+                crate::erase(self.vault.dir());
             }
             Request::Shutdown => self.stop(None),
         }
