@@ -37,7 +37,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | Works in the virtual machine | Not done yet |
 |---|---|
 | Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
-| Typed commands, mouse and keyboard | Sound and talking |
+| Typed commands, mouse and keyboard | A voice that speaks. It only hears |
 | Test payments, limits and the wallet freeze | Walls between the window and the service |
 | Files: write, read, list, delete with a yes | A web browser and coding workers |
 | Memory notes, rules and the log | An address on the internet that has updates |
@@ -48,6 +48,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | Research with Wikipedia, over your laptop's internet | |
 | Sleep. It asks for the password when it wakes | |
 | Battery: a warning at 10%, and a clean end at 3% | |
+| It hears: hold **Talk** and say it. The sound stays on this computer | |
 | Updates from a disk, only if we signed them. The old version comes back if the new one fails | |
 
 ## Who is in charge

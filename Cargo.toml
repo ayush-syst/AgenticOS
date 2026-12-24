@@ -35,6 +35,10 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# The same for hearing: it does billions of small steps.
+[profile.dev.package.voice]
+opt-level = 3
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

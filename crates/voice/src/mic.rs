@@ -1,13 +1,13 @@
 //! Takes sound from the microphone: 16,000 numbers a second, one channel, from -1 to 1.
 //! The sound stays in memory. It is never saved.
 use crate::os::start_com;
+pub use crate::sound::RATE;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::core::Result as Win;
 
-pub const RATE: usize = 16_000;
 /// The microphone never stays open longer than this, even if the "let go" gets lost.
 pub const LONGEST: Duration = Duration::from_secs(60);
 const PIECE: Duration = Duration::from_millis(20);

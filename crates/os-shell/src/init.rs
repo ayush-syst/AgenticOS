@@ -370,7 +370,10 @@ fn load(driver: &PathBuf) -> io::Result<()> {
 /// The window's user may use the screen, the keyboard and the mouse, and no other device.
 fn give_devices() {
     let inputs = fs::read_dir("/dev/input").into_iter().flatten().flatten().map(|f| f.path());
-    for d in inputs.filter(|p| p.to_string_lossy().contains("/event")).chain(["/dev/fb0".into()]) {
+    let sound = fs::read_dir("/dev/snd").into_iter().flatten().flatten().map(|f| f.path());
+    // Only microphones ("pcmC0D0c"), because nothing plays sound yet.
+    let sound = sound.filter(|p| p.to_string_lossy().ends_with('c'));
+    for d in inputs.filter(|p| p.to_string_lossy().contains("/event")).chain(sound).chain(["/dev/fb0".into()]) {
         let _ = chown(d, Some(USER), Some(USER));
     }
 }

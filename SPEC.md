@@ -179,7 +179,22 @@ Acceptance tests, with the real image:
 
 Edge cases: a disk that our image builder did not make is never written. Neither is one that is read-only. Two disks with the same system: nothing is written, because the right one is not clear.
 
-Later milestones of Phase 1: Wi-Fi, sound and voice, a controlled web view, coding workers in a strong box, and the reference laptop.
+#### Milestone 7 — It hears
+
+The same speech model as in the Windows app, but our own code runs it. The Windows library does not work here.
+
+Acceptance tests:
+
+1. With the real image: somebody holds **Talk** and says a sentence. The words appear while they talk. After letting go, the whole sentence is in the box, and nothing runs before the user sends it.
+2. Our code hears what the maker's library hears: on the test recording, at most 1 word in 20 is different.
+3. Silence and noise give no words.
+4. Nothing of what somebody says goes to the serial line. It stays in memory until the user sends it.
+
+Edge cases: no microphone gives a clear text. A long talk is cut where the user breathes. The microphone is off after 60 seconds, also when nobody lets go.
+
+It can't speak yet, because there is no voice for it.
+
+Later milestones of Phase 1: Wi-Fi, a voice that speaks, a controlled web view, coding workers in a strong box, and the reference laptop.
 
 ### Phase 2 — Our Rust OS
 

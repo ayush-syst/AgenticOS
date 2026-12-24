@@ -10,7 +10,7 @@ use sha2::{Digest, Sha512};
 
 pub const SECTOR: usize = 512;
 /// The size of one place.
-pub const PLACE: u64 = 128 << 20;
+pub const PLACE: u64 = 256 << 20;
 pub const PAYLOAD: usize = 4096;
 /// The kind of our two places in the disk's list of partitions: "no file system".
 pub const KIND: u8 = 0xDA;

@@ -5,9 +5,12 @@ mod ears;
 mod mic;
 #[cfg(windows)]
 mod old;
-#[cfg(windows)]
+// Windows uses the maker's own library for the same model. The tests compare the two.
+#[cfg(any(target_os = "linux", test))]
+mod model;
+#[cfg(any(target_os = "linux", test))]
+mod own;
 mod sound;
-#[cfg(windows)]
 mod words;
 
 #[cfg_attr(windows, path = "os_windows.rs")]

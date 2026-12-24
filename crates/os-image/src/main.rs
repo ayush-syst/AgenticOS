@@ -11,8 +11,8 @@ use std::path::Path;
 use std::{env, fs};
 
 /// The drivers for a virtual machine: screen, keyboard and mouse, power button, the encrypted data
-/// disk, and the network.
-const DRIVERS: [&str; 12] = ["simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni_intel", "dm_crypt", "ext4", "virtio_net", "ac", "battery"];
+/// disk, the network, the battery and the microphone.
+const DRIVERS: [&str; 13] = ["simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni_intel", "dm_crypt", "ext4", "virtio_net", "ac", "battery", "virtio_snd"];
 const BLOCK: usize = 512;
 /// The partition starts at 1 MB, as usual.
 const START: usize = 2048 * BLOCK;
@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let [out, key, version, loader, kernel, drivers, init, more @ ..] = &args[..] else {
-        return Err("Use: os-image key KEY-FILE\n or: os-image OUT.img|OUT.update KEY-FILE VERSION LOADER.efi KERNEL DRIVERS-FOLDER INIT [MORE-FILES ...]".into());
+        return Err("Use: os-image key KEY-FILE\n or: os-image OUT.img|OUT.update KEY-FILE VERSION LOADER.efi KERNEL DRIVERS-FOLDER INIT [MORE-FILES-OR-FOLDERS ...]".into());
     };
     if !may_write(Path::new(out)) {
         return Err(format!("{out} is not a normal file.").into());
@@ -46,7 +46,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     a.file("init", 0o755, &fs::read(init)?);
     for f in more {
         let name = Path::new(f).file_name().ok_or("no file name")?.to_string_lossy();
-        a.file(&name, 0o755, &fs::read(f)?);
+        if Path::new(f).is_dir() {
+            a.folder(&name);
+            for f in fs::read_dir(f)? {
+                let f = f?;
+                a.file(&format!("{name}/{}", f.file_name().to_string_lossy()), 0o644, &fs::read(f.path())?);
+            }
+        } else {
+            a.file(&name, 0o755, &fs::read(f)?);
+        }
     }
     let place = system(&signing_key(Path::new(key))?, version.parse()?, &fs::read(kernel)?, &a.finish())?;
     let image = if out.ends_with(".update") { place } else { disk(&fs::read(loader)?, &place)? };
@@ -249,9 +257,9 @@ mod tests {
     fn drivers_come_after_what_they_need_and_only_once() {
         let t = env::temp_dir().join(format!("os-image-{}", std::process::id()));
         fs::create_dir_all(t.join("k")).unwrap();
-        let list = "k/drm.ko:\nk/helper.ko: k/drm.ko\nk/simpledrm.ko: k/helper.ko k/drm.ko\nk/evdev.ko:\nk/psmouse.ko:\nk/virtio_input.ko:\nk/button.ko: k/drm.ko\nk/virtio_blk.ko:\nk/aesni-intel.ko:\nk/dm-crypt.ko:\nk/ext4.ko:\nk/virtio_net.ko:\nk/ac.ko:\nk/battery.ko:\n";
+        let list = "k/drm.ko:\nk/helper.ko: k/drm.ko\nk/simpledrm.ko: k/helper.ko k/drm.ko\nk/evdev.ko:\nk/psmouse.ko:\nk/virtio_input.ko:\nk/button.ko: k/drm.ko\nk/virtio_blk.ko:\nk/aesni-intel.ko:\nk/dm-crypt.ko:\nk/ext4.ko:\nk/virtio_net.ko:\nk/ac.ko:\nk/battery.ko:\nk/virtio_snd.ko:\n";
         fs::write(t.join("modules.dep"), list).unwrap();
-        for name in ["drm", "helper", "simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni-intel", "dm-crypt", "ext4", "virtio_net", "ac", "battery"] {
+        for name in ["drm", "helper", "simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni-intel", "dm-crypt", "ext4", "virtio_net", "ac", "battery", "virtio_snd"] {
             fs::write(t.join(format!("k/{name}.ko")), name).unwrap();
         }
         let order: Vec<_> = load_order(&t).unwrap().into_iter().map(|d| d.0).collect();
