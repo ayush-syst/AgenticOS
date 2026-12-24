@@ -155,7 +155,9 @@ New-Image large.update ($now + 86402) "target\$linux\release\os-shell" @("$out\e
 
 # Both virtual machines run at the same time.
 $log = "$out\inside.log"
-$options = @(Get-Machine tests-inside) + $cable + @('-display', 'none', '-serial', "file:$log")
+# A sound card that nobody can hear, to see who may use it.
+$card = '-audiodev', 'none,id=sound', '-device', 'virtio-sound-pci,audiodev=sound'
+$options = @(Get-Machine tests-inside) + $cable + $card + @('-display', 'none', '-serial', "file:$log")
 $machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru -WindowStyle Hidden
 try {
   # The real image, used like a person does, without a disk or a network, and with them.

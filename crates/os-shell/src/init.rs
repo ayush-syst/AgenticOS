@@ -1,5 +1,6 @@
-//! The first process. It gets the machine ready, keeps the window running and turns off.
-//! It is the only part that runs as root. The window and the service run as the user "Mascot".
+//! The first process. It gets the machine ready, keeps the window and the service running and turns
+//! off. It is the only part that runs as root. The window and the service are two different users,
+//! so the kernel keeps them apart (DECISIONS.md, 27).
 use crate::disk::{self, Disk};
 use crate::keys_on_disk::{Keys, Kind, recovery_code};
 use crate::{net, update};
@@ -11,16 +12,23 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// The number of the user "Mascot".
-const USER: u32 = 1000;
+/// The user "Mascot": the service. It has the data and the user's files, and no device.
+pub const SERVICE: u32 = 1000;
+/// The user for the window and the password screen. It has the screen, the keyboard, the mouse, the
+/// microphone and the speaker, and none of the data.
+pub const SCREEN: u32 = 1001;
 const DATA: &str = "/data";
 const FOLDER: &str = "/home/Mascot";
-pub const RUN: &str = "/run/mascot";
+/// Each user's own folder in memory.
+const SERVICE_RUN: &str = "/run/mascot";
+const SCREEN_RUN: &str = "/run/screen";
+/// Here the service leaves its address for the window, which can only read.
+const MEETING: &str = "/run/meeting";
 /// From now on nothing new may start.
 pub static ENDING: AtomicBool = AtomicBool::new(false);
 /// The window ends with this number when the user wants the computer to sleep.
@@ -41,10 +49,11 @@ pub fn run() -> ! {
     {
         off(); // the power button on the password screen
     }
-    std::thread::spawn(|| update::watch(RUN));
+    std::thread::spawn(|| update::watch(SCREEN_RUN));
     // The service goes on while the window is closed for the sleep, so no task is lost.
+    let mut running = Running::default();
     let end = loop {
-        let end = keep_running(|| user("/init", "shell"));
+        let end = keep_running(&mut running, || screen("/init", "shell"), || service("/init", "serve"));
         if end != SLEEP {
             break end;
         }
@@ -58,7 +67,7 @@ pub fn run() -> ! {
     };
     end_all();
     // Root never reads what the user's programs wrote. So the check runs as the user, too.
-    if let Err(e) = user("/init", "check-log").status() {
+    if let Err(e) = service("/init", "check-log").status() {
         println!("audit log: {e}");
     }
     if disk.is_some() {
@@ -76,7 +85,7 @@ pub fn run() -> ! {
 }
 
 /// Shows the password screen until the disk is open. False: the user wants to turn it off.
-/// The screen runs as the user. Only the first process touches the disk and its keys.
+/// The screen runs as the window's user. Only the first process touches the disk and its keys.
 /// `asleep`: the disk is open already. The screen hides the board, and then the computer sleeps.
 fn open(disk: &mut Disk, asleep: bool) -> bool {
     println!("disk: {:?}", disk.kind);
@@ -104,7 +113,7 @@ fn open(disk: &mut Disk, asleep: bool) -> bool {
 fn ask(disk: &mut Disk, page: &str, asleep: bool) -> io::Result<Option<bool>> {
     let (mut ours, theirs) = UnixStream::pair()?;
     // The command keeps its end open, so it must be gone before the reading starts.
-    let mut screen = user("/init", page).stdin(OwnedFd::from(theirs)).spawn()?;
+    let mut screen = screen("/init", page).stdin(OwnedFd::from(theirs)).spawn()?;
     let mut lines = BufReader::new(ours.try_clone()?);
     // Known keys wait for a new password.
     let mut keys = if disk.kind == Kind::New { Some(Keys::new().map_err(io::Error::other)?) } else { None };
@@ -193,22 +202,22 @@ fn sleep() {
 fn use_disk(key: &[u8]) -> Result<(), String> {
     let go = || {
         for (name, at) in [("data", DATA), ("home", FOLDER)] {
-            own_folder(&format!("/disk/{name}"))?;
+            own_folder(&format!("/disk/{name}"), SERVICE)?;
             disk::show(name, at)?;
         }
         // `storage` looks for its key here. This folder is in memory.
-        let file = format!("{RUN}/mascot.key");
+        let file = format!("{SERVICE_RUN}/mascot.key");
         let mut to = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file).map_err(|e| e.to_string())?;
-        to.write_all(key).and_then(|()| chown(&file, Some(USER), Some(USER))).map_err(|e| e.to_string())
+        to.write_all(key).and_then(|()| chown(&file, Some(SERVICE), Some(SERVICE))).map_err(|e| e.to_string())
     };
     go().inspect_err(|_| disk::close())
 }
 
-/// Only the user "Mascot" can look into it.
-fn own_folder(dir: &str) -> Result<(), String> {
+/// Only this user can look into it.
+fn own_folder(dir: &str, user: u32) -> Result<(), String> {
     let go = || {
         fs::create_dir_all(dir)?;
-        chown(dir, Some(USER), Some(USER))?;
+        chown(dir, Some(user), Some(user))?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
     };
     go().map_err(|e| format!("{dir}: {e}"))
@@ -251,9 +260,11 @@ pub fn prepare() -> Result<(), String> {
     console(KDSETMODE, KD_GRAPHICS);
     // The window and the service talk over 127.0.0.1. The kernel gives "lo" that address.
     net::switch_on("lo").map_err(|e| format!("loopback: {e}"))?;
-    for dir in [DATA, FOLDER, RUN] {
-        own_folder(dir)?;
+    for (dir, user) in [(DATA, SERVICE), (FOLDER, SERVICE), (SERVICE_RUN, SERVICE), (SCREEN_RUN, SCREEN), (MEETING, SERVICE)] {
+        own_folder(dir, user)?;
     }
+    let shared = chown(MEETING, None, Some(SCREEN)).and_then(|()| fs::set_permissions(MEETING, fs::Permissions::from_mode(0o750)));
+    shared.map_err(|e| format!("{MEETING}: {e}"))?;
     std::thread::spawn(net::keep);
     // Devices can come later, so this never ends.
     std::thread::spawn(|| {
@@ -265,40 +276,77 @@ pub fn prepare() -> Result<(), String> {
     Ok(())
 }
 
-/// Our program, or a test, as the user "Mascot".
-pub fn user(program: &str, arg: &str) -> Command {
+/// Our program as this user, who gets no other group. The kernel then gives it no right of root.
+fn as_user(user: u32, program: &str, arg: &str, folder: &str, run: &str) -> Command {
     let mut c = Command::new(program);
-    c.arg(arg).uid(USER).gid(USER).current_dir(FOLDER).env_clear().envs([
-        ("MASCOT_HOME", DATA),
-        ("MASCOT_FOLDER", FOLDER),
-        ("HOME", FOLDER),
-        ("XDG_RUNTIME_DIR", RUN),
+    c.arg(arg).uid(user).gid(user).current_dir(folder).env_clear().envs([
+        ("HOME", folder),
+        ("XDG_RUNTIME_DIR", run),
+        (agent_core::session::MEETING, MEETING),
         ("TZ", "IST-5:30"), // India, until there is a place to choose it
     ]);
     c
 }
 
-/// Starts the program again whenever it crashes. Gives 0, `SLEEP` or `INSTALL` when it ends on
-/// purpose. It waits for every child of this process, because the first process gets all that lost
-/// their parent. So nothing else in the same process can wait for its own child, and the test of
-/// this function has a process of its own: `tests/restart.rs`.
-pub fn keep_running(program: impl Fn() -> Command) -> i32 {
+/// Our program, or a test, as the user "Mascot".
+pub fn service(program: &str, arg: &str) -> Command {
+    let mut c = as_user(SERVICE, program, arg, FOLDER, SERVICE_RUN);
+    c.envs([("MASCOT_HOME", DATA), ("MASCOT_FOLDER", FOLDER)]);
+    c
+}
+
+/// Our program as the window's user.
+pub fn screen(program: &str, arg: &str) -> Command {
+    as_user(SCREEN, program, arg, SCREEN_RUN, SCREEN_RUN)
+}
+
+/// How it is with the service. It goes on while there is no window.
+#[derive(Default, PartialEq)]
+pub enum Running {
+    #[default]
+    No,
+    /// With the number of its process.
+    Yes(u32),
+    /// The user ended it, so it does not start again.
+    Over,
+}
+
+/// Starts the window and the service, and starts each one again whenever it crashes. Gives 0,
+/// `SLEEP` or `INSTALL` when the window ends on purpose.
+/// It waits for every child of this process, because the first process gets all that lost their
+/// parent. So nothing else in the same process can wait for its own child, and the test of this
+/// function has a process of its own: `tests/restart.rs`.
+pub fn keep_running(running: &mut Running, window: impl Fn() -> Command, service: impl Fn() -> Command) -> i32 {
+    let start = |name: &str, mut c: Command| c.spawn().map(|c| c.id()).inspect_err(|e| println!("{name}: {e}")).ok();
+    let mut shown = None;
     loop {
-        match program().spawn() {
-            Err(e) => println!("window: {e}"),
-            Ok(child) => {
-                let end = loop {
-                    match reap(0) {
-                        Some((id, end)) if id == child.id() => break end,
-                        Some(_) => {} // a process that lost its parent
-                        None => break None,
-                    }
-                };
+        if *running == Running::No {
+            // What it says about a crash can hold words of the user, so it does not go to the serial line.
+            let mut c = service();
+            c.stderr(Stdio::null());
+            *running = start("service", c).map_or(Running::No, Running::Yes);
+        }
+        if shown.is_none() {
+            shown = start("window", window());
+        }
+        match reap(0) {
+            Some((id, end)) if shown == Some(id) => {
                 if let Some(end @ (0 | SLEEP | INSTALL)) = end {
                     return end;
                 }
                 println!("window: it ended, starting it again");
+                shown = None;
             }
+            Some((id, end)) if *running == Running::Yes(id) => {
+                if end == Some(0) {
+                    *running = Running::Over;
+                    continue; // the window sees it, and ends too
+                }
+                println!("service: it ended, starting it again");
+                *running = Running::No;
+            }
+            Some(_) => continue, // a process that lost its parent
+            None => {}
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -369,14 +417,15 @@ fn load(driver: &PathBuf) -> io::Result<()> {
     check(done as i32)
 }
 
-/// The window's user may use the screen, the keyboard and the mouse, and no other device.
+/// Only the window's user may use the screen, the keyboard, the mouse, the microphone and the
+/// speaker. All other devices stay with root. The service gets none.
 fn give_devices() {
     let inputs = fs::read_dir("/dev/input").into_iter().flatten().flatten().map(|f| f.path());
     let sound = fs::read_dir("/dev/snd").into_iter().flatten().flatten().map(|f| f.path());
     // Microphones ("pcmC0D0c") and speakers ("pcmC0D0p").
     let sound = sound.filter(|p| p.to_string_lossy().contains("/pcm"));
     for d in inputs.filter(|p| p.to_string_lossy().contains("/event")).chain(sound).chain(["/dev/fb0".into()]) {
-        let _ = chown(d, Some(USER), Some(USER));
+        let _ = chown(d, Some(SCREEN), Some(SCREEN));
     }
 }
 

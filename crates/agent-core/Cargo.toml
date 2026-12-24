@@ -20,6 +20,9 @@ chrono.workspace = true
 getrandom.workspace = true
 regex-lite = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
 

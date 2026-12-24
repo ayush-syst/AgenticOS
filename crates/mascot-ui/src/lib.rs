@@ -235,6 +235,9 @@ impl App {
             let text: String = t.result.clone().unwrap_or_default().chars().take(300).collect();
             *quiet = Arc::new(AtomicBool::new(false));
             let stop = quiet.clone();
+            #[cfg(test)]
+            let _ = (text, stop); // a test is silent
+            #[cfg(not(test))]
             std::thread::spawn(move || voice::speak(&text, &stop));
             false
         });
@@ -425,5 +428,45 @@ mod tests {
         app.input = "Open Chrome".into();
         app.send_box();
         assert!(!spoken(&app), "typed");
+    }
+
+    #[test]
+    fn the_service_alone_can_not_make_the_window_speak() {
+        let task = |id: u64| agent_core::protocol::TaskView {
+            id,
+            request: "x".into(),
+            status: Status::Done,
+            steps: vec![],
+            question: None,
+            result: Some("Hello.".into()),
+            links: vec![],
+            files: vec![],
+            spent: 0,
+            ai_usd: 0.0,
+            started: chrono::Local::now(),
+            seconds: 0,
+        };
+        let mut app = app();
+        // A new "quiet" belongs to each answer that is spoken.
+        let speaks = |app: &mut App, tasks: &[u64]| {
+            let before = app.voice.quiet.clone();
+            app.answer_aloud(&Snapshot { tasks: tasks.iter().map(|id| task(*id)).collect(), ..Default::default() });
+            app.voice.quiet.store(true, Ordering::SeqCst);
+            !Arc::ptr_eq(&before, &app.voice.quiet)
+        };
+        // Tasks that nobody asked for, and one that somebody typed.
+        assert!(!speaks(&mut app, &[1, 2]));
+        app.input = "Open Chrome".into();
+        app.send_box();
+        app.link.get().last_task = Some(3);
+        assert!(!speaks(&mut app, &[3, 2, 1]));
+        // One that came with Talk, and only this one, and only once.
+        talk(&mut app, "What time is it?", None);
+        app.send_box();
+        assert!(!speaks(&mut app, &[4, 3, 2, 1]), "the answer is not there yet");
+        app.link.get().last_task = Some(5);
+        assert!(!speaks(&mut app, &[4, 3, 2, 1]), "another answer");
+        assert!(speaks(&mut app, &[5, 4, 3, 2, 1]));
+        assert!(!speaks(&mut app, &[6, 5, 4, 3, 2, 1]));
     }
 }

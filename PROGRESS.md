@@ -38,11 +38,12 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 |---|---|
 | Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
 | Typed commands, mouse and keyboard | A planning model, so only clear commands work |
-| Test payments, limits and the wallet freeze | Walls between the window and the service |
-| Files: write, read, list, delete with a yes | A full web browser, and coding workers |
-| Memory notes, rules and the log | An address on the internet that has updates |
-| It remembers all of this after it turns off, on an encrypted disk | A real laptop. Only the virtual machine is tested |
+| Test payments, limits and the wallet freeze | A full web browser, and coding workers |
+| Files: write, read, list, delete with a yes | An address on the internet that has updates |
+| Memory notes, rules and the log | A real laptop. Only the virtual machine is tested |
+| It remembers all of this after it turns off, on an encrypted disk | |
 | A power cut does not lose what was done before | |
+| A wall: the part that does the work can't use the microphone, the speaker, the keyboard or the screen | |
 | The power button turns it off cleanly | |
 | After a crash, the window and the service start again | |
 | Research with Wikipedia, over your laptop's internet | |
@@ -127,6 +128,10 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - **Battery and sleep** passed their tests with a make-believe battery, because a virtual machine has none. It slept, woke with a key, asked for the password, and the notes and the internet were still there.
 
 - **The voice** passed its test: a person asked by talking, the computer said the answer, and our own ears understood it. In a second test with 12 sentences, the ears got 126 of 128 words right. A comparison with the official program shows that our code makes the same sound.
+
+- **The wall** passed its test inside the system. A program with the rights of the service tried to open every microphone, speaker, keyboard and the screen, and to look into the window. The kernel refused all of it. The window could open them, so the test is a real one.
+
+- **Two old faults** are fixed. One test on GitHub failed once, because two tests disturbed each other. And a new version that is too large for an old system disk is now refused with a clear text, before anything is written.
 
 ## What was wrong with the voice
 

@@ -43,9 +43,11 @@ impl Link {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Starts the service if needed, then waits for news from it for ever.
+    /// Starts the service if needed, then waits for news from it for ever. On the appliance the
+    /// first process starts it, because the service is another user there.
     fn follow(&self) {
         let home = agent_core::data_folder();
+        let others = agent_core::session::others_start_it();
         let mut service: Option<Child> = None;
         loop {
             if let Ok(mut c) = Client::connect(&home) {
@@ -64,12 +66,17 @@ impl Link {
             }
             let was_online = std::mem::replace(&mut self.get().online, false);
             // The service may end before this window ever reached it, for example in an update.
-            if (was_online || service.is_some()) && agent_core::ended_on_purpose(&home) {
+            if (was_online || service.is_some() || others) && agent_core::ended_on_purpose(&home) {
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 self.ctx.request_repaint();
                 return; // starting the service again would undo the quit
             }
             self.ctx.request_repaint();
+            if others {
+                self.get().trouble = agent_core::session::trouble();
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
             // Start it once, then again only when it ended.
             match service.as_mut().map(Child::try_wait) {
                 Some(Ok(None)) => {}
