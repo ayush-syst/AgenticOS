@@ -10,3 +10,12 @@ pub fn info(permit: &Permit) -> Result<Vec<String>, String> {
 }
 
 pub use os::in_memory_only;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub plugged: bool,
+}
+
+#[cfg(target_os = "linux")]
+pub use os::battery;

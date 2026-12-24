@@ -3,6 +3,7 @@ use crate::mascot::{self, Mood};
 use crate::panel::{self, BLUE, RED, SKY, card, soft, strong_button};
 use egui::*;
 use std::time::Duration;
+use tool_runtime::system::Battery;
 
 /// A shorter password is too easy to guess.
 pub const SHORTEST: usize = 8;
@@ -29,6 +30,7 @@ pub struct Lock {
     note: String,
     /// The disk is being opened.
     busy: bool,
+    pub battery: Option<Battery>,
 }
 
 /// Gives the keyboard to a box at once. One picture later would be too late: what a fast typer
@@ -45,7 +47,7 @@ impl Lock {
     pub fn new(ctx: &Context, new: bool) -> Lock {
         panel::style(ctx);
         let step = if new { Step::Choose } else { Step::Open };
-        Lock { step, change: false, words: Default::default(), show: false, note: String::new(), busy: false }
+        Lock { step, change: false, words: Default::default(), show: false, note: String::new(), busy: false, battery: None }
     }
 
     /// The password was wrong.
@@ -63,6 +65,12 @@ impl Lock {
     /// From now on this opens the disk when the password is forgotten.
     pub fn code(&mut self, code: &str) {
         (self.step, self.busy) = (Step::Code(code.into()), false);
+    }
+
+    /// The computer slept. The key that woke it is not a part of the password.
+    pub fn awake(&mut self, ctx: &Context) {
+        self.words = Default::default();
+        focus(ctx, 0);
     }
 
     /// No password helps here.
@@ -83,6 +91,7 @@ impl Lock {
         let (left, right) = all.split_left_right_at_fraction(0.5);
         let mood = if self.step == Step::Stuck || !self.note.is_empty() { Mood::Sad } else if self.busy { Mood::Working } else { Mood::Idle };
         mascot::draw(ui.painter(), left.center(), left.width().min(left.height()) * 0.2, mood, ui.input(|i| i.time), Vec2::ZERO);
+        ui.scope_builder(UiBuilder::new().max_rect(left.shrink(24.0)).layout(Layout::bottom_up(Align::Center)), |ui| panel::battery(ui, self.battery));
         let mut done = false;
         let place = Rect::from_center_size(right.center(), vec2((right.width() - 48.0).min(440.0), 400.0));
         ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {

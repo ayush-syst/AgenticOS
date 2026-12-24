@@ -45,13 +45,24 @@ impl Disk {
 
     /// Opens the disk at `/disk` and gives the key for the agent's own files. `fresh` is a password
     /// and a recovery code that count from now on. A new disk needs them, and is set up first.
-    pub fn open(&self, keys: &Keys, fresh: Option<(&str, &str)>) -> Result<Zeroizing<Vec<u8>>, String> {
+    pub fn open(&mut self, keys: &Keys, fresh: Option<(&str, &str)>) -> Result<Zeroizing<Vec<u8>>, String> {
         self.map(keys)?;
-        self.set_up(keys, fresh).inspect_err(|_| close())?;
+        // The new keys come last of all. A power cut before that leaves the disk as it was.
+        self.set_up().and_then(|()| fresh.map_or(Ok(()), |(password, code)| self.seal(keys, password, code))).inspect_err(|_| close())?;
         Ok(Zeroizing::new(keys.storage().to_vec()))
     }
 
-    fn set_up(&self, keys: &Keys, fresh: Option<(&str, &str)>) -> Result<(), String> {
+    /// From now on this password and this code count, and no others. It is written in one piece.
+    pub fn seal(&mut self, keys: &Keys, password: &str, code: &str) -> Result<(), String> {
+        let text = |e: std::io::Error| e.to_string();
+        let sector = keys.seal(password, code)?;
+        let mut disk = OpenOptions::new().write(true).open(&self.path).map_err(text)?;
+        disk.seek(SeekFrom::Start(0)).and_then(|_| disk.write_all(&sector)).and_then(|()| disk.sync_all()).map_err(text)?;
+        (self.first, self.kind) = (sector, Kind::Locked);
+        Ok(())
+    }
+
+    fn set_up(&self) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
         if self.kind == Kind::New {
             let mut id = [0; 16];
@@ -65,14 +76,7 @@ impl Disk {
         // Everything is written at once, so what the user was told is saved is still there after a
         // power cut. There is not much to write.
         let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_SYNCHRONOUS;
-        mount(OPEN, AT, c"ext4", flags).map_err(|e| format!("The kernel can't read it: {e}"))?;
-        if let Some((password, code)) = fresh {
-            // Last of all, and in one piece. A power cut before this leaves the disk as it was.
-            let sector = keys.seal(password, code)?;
-            let mut disk = OpenOptions::new().write(true).open(&self.path).map_err(text)?;
-            disk.seek(SeekFrom::Start(0)).and_then(|_| disk.write_all(&sector)).and_then(|()| disk.sync_all()).map_err(text)?;
-        }
-        Ok(())
+        mount(OPEN, AT, c"ext4", flags).map_err(|e| format!("The kernel can't read it: {e}"))
     }
 
     /// Tells the kernel to show the disk a second time, readable, as `/dev/dm-0`.

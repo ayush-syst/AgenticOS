@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 1, milestones 1 to 4 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 to 5 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
 use serde_json::{Value, json};
@@ -243,6 +243,9 @@ impl Vm {
     /// After a new password: waits for the page with the code, reads it and goes on to the board.
     fn note_the_code(&mut self) -> String {
         self.says("disk: code");
+        // This takes a second. Before that, the page of before can still be on the screen, and its
+        // button is at another place.
+        let code = self.code();
         let mut place = None;
         self.until("the page with the code", |vm| {
             // The mascot on the left has the same blue.
@@ -254,7 +257,6 @@ impl Vm {
             place.is_some()
         });
         self.picture("code");
-        let code = self.code();
         assert!(!self.serial().contains("the board") && !self.serial().contains(&code[..5]), "{}", self.serial());
         let (x, y) = place.unwrap();
         self.click(x, y);
@@ -277,6 +279,11 @@ impl Vm {
     /// Presses the power button and gives the whole serial text.
     fn off(mut self) -> String {
         self.tell("system_powerdown", json!({}));
+        self.ends()
+    }
+
+    /// It turns off cleanly. Gives the whole serial text.
+    fn ends(mut self) -> String {
         let start = Instant::now();
         let end = loop {
             match self.qemu.try_wait().unwrap() {
@@ -595,6 +602,144 @@ fn a_forgotten_password_is_not_the_end() {
     vm.unlock();
     vm.off();
     std::fs::remove_file(disk).unwrap();
+}
+
+/// Presses the sleep key and makes sure that the computer sleeps.
+fn sleep(vm: &mut Vm) {
+    let before = vm.serial().matches("sleeping").count();
+    vm.tell("send-key", json!({"keys": [{"type": "qcode", "data": "sleep"}]}));
+    vm.until("sleep", |vm| vm.serial().matches("sleeping").count() == before + 1);
+    std::thread::sleep(Duration::from_secs(1));
+    // A computer that is awake draws the arrow of the mouse at the new place.
+    let still = vm.screen().dots;
+    let to = |axis, value| json!({"type": "abs", "data": {"axis": axis, "value": value}});
+    vm.tell("input-send-event", json!({"events": [to("x", 3000 + 2000 * before), to("y", 3000)]}));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(vm.screen().dots == still, "it is awake");
+    assert_eq!(vm.serial().matches("awake").count(), before, "{}", vm.serial());
+}
+
+fn wakes(vm: &mut Vm) {
+    vm.until("it wakes", |vm| vm.serial().matches("awake").count() == vm.serial().matches("sleeping").count());
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn it_sleeps_and_asks_for_the_password() {
+    let disk = new_disk("sleep");
+    let mut vm = Vm::start_with("sleep", Some(&disk), &CABLE);
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    let code = vm.note_the_code();
+    vm.says("network: connected");
+    vm.write("Write a file called note.txt saying buy milk");
+    vm.state("Done");
+
+    // 3. A key wakes it and is not a part of the password. What is not sent yet stays.
+    vm.press("Read the file ");
+    std::thread::sleep(Duration::from_millis(300));
+    sleep(&mut vm);
+    vm.picture("1-sleeps");
+    vm.press(" ");
+    wakes(&mut vm);
+    // 4. There is no board before the right password.
+    let boards = |vm: &mut Vm| vm.serial().matches("the board is on the screen").count();
+    vm.write("three red cars");
+    vm.says("disk: wrong");
+    assert_eq!(boards(&mut vm), 1);
+    vm.picture("2-asks");
+    vm.write(PASSWORD);
+    vm.until("the board again", |vm| boards(vm) == 2);
+    vm.write("note.txt");
+    vm.state("Done");
+    vm.picture("3-back");
+    // 5. The network, too.
+    vm.until("the network again", |vm| vm.serial().matches("network: connected").count() == 2);
+
+    // The power button wakes it, and does not turn it off. The code opens it, too.
+    sleep(&mut vm);
+    vm.tell("system_powerdown", json!({}));
+    wakes(&mut vm);
+    vm.write(&code);
+    vm.says("disk: choose");
+    std::thread::sleep(Duration::from_millis(500));
+    vm.write("five green cars");
+    vm.write("five green cars");
+    vm.until("a new code", |vm| vm.serial().matches("disk: code").count() == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    vm.picture("4-code");
+    // Turning off here keeps the old password, and the disk is closed well.
+    let serial = vm.off();
+    assert!(serial.contains("audit log: complete"), "{serial}");
+    let mut vm = Vm::start("sleep-2", Some(&disk));
+    vm.unlock();
+    vm.write("Read the file note.txt");
+    vm.state("Done");
+    vm.off();
+    std::fs::remove_file(disk).unwrap();
+}
+
+/// A make-believe battery in the kernel's own language for such things (ACPI). Each look at it
+/// takes 2 of the 100 parts that it can hold.
+fn battery(name: &str, full: u8) -> PathBuf {
+    // A list, a method or a device begins with its length, and that counts itself.
+    let long = |mut body: Vec<u8>| {
+        let n = body.len() + 1;
+        let head = if n < 64 { vec![n as u8] } else { vec![0x40 | ((n + 1) & 15) as u8, ((n + 1) >> 4) as u8] };
+        body.splice(0..0, head);
+        body
+    };
+    let join = |parts: &[&[u8]]| parts.concat();
+    let number = |n: u32| join(&[&[0x0C], &n.to_le_bytes()]);
+    let named = |name: &[u8], value: &[u8]| join(&[&[0x08], name, value]);
+    let device = |name: &[u8], body: &[u8]| join(&[&[0x5B, 0x82], &long(join(&[name, body]))]);
+
+    let facts: Vec<u8> = [0, 100, 100, 1, 12_000, 10, 3, 1, 1].iter().flat_map(|n| number(*n)).chain([0x0D, 0, 0x0D, 0, 0x0D, 0, 0x0D, 0]).collect();
+    let facts = join(&[&[0x12], &long(join(&[&[13], &facts]))]);
+    let state: Vec<u8> = [1, 10, 0, 12_000].iter().flat_map(|n| number(*n)).collect();
+    let state = join(&[&[0x12], &long(join(&[&[4], &state]))]);
+    let less = join(&[&[0xA0], &long(b"\x94LEFT\x0A\x02\x74LEFT\x0A\x02LEFT".to_vec())]);
+    let look = join(&[b"_BST\x08", &less, b"\x70", &state, b"\x60\x70LEFT\x88\x60\x0A\x02\0\xA4\x60"]);
+    let bat = join(&[
+        &named(b"_HID", &[0x0C, 0x41, 0xD0, 0x0C, 0x0A]),
+        &named(b"_STA", &[0x0A, 0x1F]),
+        &named(b"LEFT", &number(full.into())),
+        &named(b"_BIF", &facts),
+        &[0x14],
+        &long(look),
+    ]);
+    let code = join(&[&[0x10], &long(join(&[b"\x5C_SB_", &device(b"BAT0", &bat)]))]);
+
+    let mut table = join(&[b"SSDT", &(36 + code.len() as u32).to_le_bytes(), &[2, 0], b"MASCOTBATTERY ", &1u32.to_le_bytes(), b"MASC", &1u32.to_le_bytes(), &code]);
+    table[9] = table.iter().fold(0u8, |sum, b| sum.wrapping_sub(*b));
+    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.aml"));
+    std::fs::write(&file, table).unwrap();
+    file
+}
+
+#[test]
+#[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
+fn an_empty_battery_turns_it_off_cleanly() {
+    let file = battery("battery", 20).display().to_string();
+    // For QEMU a ":" is the end of a name here, so the letter of the drive goes.
+    let file = format!("file={}", file.split_once(':').map_or(&*file, |(_, path)| path));
+    let mut vm = Vm::start_with("battery", None, &["-acpitable", &file]);
+    // 1. How full it is.
+    vm.board();
+    vm.write("How much battery and storage do I have");
+    vm.state("Done");
+    vm.picture("1-battery");
+    // 2. First a warning, then it turns off by itself.
+    vm.says("battery: low");
+    std::thread::sleep(Duration::from_millis(500));
+    vm.picture("2-low");
+    vm.says("battery: empty");
+    // A lid or a sleep key right after that does not stop it.
+    vm.tell("send-key", json!({"keys": [{"type": "qcode", "data": "sleep"}]}));
+    let serial = vm.ends();
+    assert!(serial.contains("audit log: complete") && !serial.contains("sleeping"), "{serial}");
 }
 
 #[test]

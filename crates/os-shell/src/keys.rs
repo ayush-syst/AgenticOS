@@ -2,8 +2,6 @@
 //! US layout for now. The right Alt key with 4 gives the rupee sign, as on Indian keyboards.
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2, pos2, vec2};
 
-pub const POWER: u16 = 116;
-
 /// Kinds of message.
 const NOTE: u16 = 0;
 const KEY: u16 = 1;

@@ -1,6 +1,6 @@
 //! The open panel: tasks, wallet, memory, rules and the log.
 use crate::mascot::Mood;
-use crate::{App, SMALL};
+use crate::{App, LOW, SMALL};
 use agent_core::protocol::*;
 use egui::*;
 use policy_engine::rupees;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use tool_runtime::system::Battery;
 use wallet_service::Outcome;
 
 pub const SKY: Color32 = Color32::from_rgb(0xdf, 0xea, 0xf4);
@@ -94,6 +95,16 @@ pub fn card(ui: &mut Ui, fill: Color32, line: Color32, add: impl FnOnce(&mut Ui)
     });
 }
 
+pub fn battery(ui: &mut Ui, b: Option<Battery>) {
+    match b {
+        Some(b) if b.percent <= LOW && !b.plugged => {
+            ui.label(RichText::new(format!("The battery is low: {}%. Please plug me in. At 3% I turn off.", b.percent)).color(RED).strong());
+        }
+        Some(b) => drop(ui.label(soft(format!("Battery: {}%{}", b.percent, if b.plugged { ", plugged in" } else { "" })))),
+        None => {}
+    }
+}
+
 fn title(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.label(bold(text, 15.0));
@@ -123,6 +134,8 @@ impl App {
             if ui.button("Turn off").clicked() {
                 self.quit(ui.ctx());
             }
+            self.sleep |= ui.button("Sleep").on_hover_text("Any key wakes me.").clicked();
+            battery(ui, self.battery);
             ui.label(soft(if self.forgets { "Early test version. I forget everything when I turn off." } else { "Early test version." }));
         });
         ui.scope_builder(UiBuilder::new().max_rect(right.shrink(12.0)), |ui| self.large(ui, snap, mood));

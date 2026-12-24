@@ -28,7 +28,7 @@ The first start asks you to **choose a password**. After that it asks for this p
 
 To change the password, tick "Then I want to choose a new password" on the password screen. If you made your disk before there were codes, do this once to get a code.
 
-Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click **Turn off**.
+Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click **Turn off**. **Sleep** stops it for a while, and any key wakes it.
 
 **Where your data is:** in the file `C:\dev\AgenticOS\disk\mascot.img`. For the virtual machine it is a disk. For Windows it is a normal file. It can hold 1 GB, and it takes only the space that it needs. Everything in it is encrypted. Your laptop's real disk is not touched. To begin again with nothing, delete this file.
 
@@ -39,13 +39,15 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
 | Typed commands, mouse and keyboard | Sound and talking |
 | Test payments, limits and the wallet freeze | Walls between the window and the service |
-| Files: write, read, list, delete with a yes | Battery and sleep |
-| Memory notes, rules and the log | Updates |
-| It remembers all of this after it turns off, on an encrypted disk | A web browser and coding workers |
-| A power cut does not lose what was done before | A planning model, so only clear commands work |
-| The power button turns it off cleanly | A real laptop. Only the virtual machine is tested |
+| Files: write, read, list, delete with a yes | Updates |
+| Memory notes, rules and the log | A web browser and coding workers |
+| It remembers all of this after it turns off, on an encrypted disk | A planning model, so only clear commands work |
+| A power cut does not lose what was done before | A real laptop. Only the virtual machine is tested |
+| The power button turns it off cleanly | |
 | After a crash, the window and the service start again | |
 | Research with Wikipedia, over your laptop's internet | |
+| Sleep. It asks for the password when it wakes | |
+| Battery: a warning at 10%, and a clean end at 3% | |
 
 ## Who is in charge
 
@@ -117,6 +119,8 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - **The internet connection** passed its tests with the real Wikipedia: research, private words that ask first, a pulled cable, and the cable back again without a restart. Wrong and old certificates are refused. Nothing in the system can be called from outside.
 
 - **The recovery code** passed its test: it opens the disk, the notes are still there, and the old password and the old code stop working.
+
+- **Battery and sleep** passed their tests with a make-believe battery, because a virtual machine has none. It slept, woke with a key, asked for the password, and the notes and the internet were still there.
 
 ## What was wrong with the voice
 

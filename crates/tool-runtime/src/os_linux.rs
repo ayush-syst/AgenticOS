@@ -1,4 +1,5 @@
 //! The same tools on the appliance. It has our program only: no other app, and no browser yet.
+use crate::system::Battery;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{PipeReader, PipeWriter};
@@ -58,16 +59,31 @@ pub fn online() -> bool {
     fs::read_to_string("/proc/net/route").is_ok_and(|t| t.lines().any(|l| l.split_whitespace().nth(1) == Some("00000000")))
 }
 
+fn read(p: PathBuf) -> String {
+    fs::read_to_string(p).unwrap_or_default().trim().to_string()
+}
+
+fn list(dir: &str) -> Vec<PathBuf> {
+    fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect()
+}
+
+/// The battery of this computer. The one in a mouse has the scope "Device" and does not count.
+pub fn battery() -> Option<Battery> {
+    battery_in("/sys/class/power_supply")
+}
+
+/// Some laptops have two. The fuller one counts, because the computer runs until both are empty.
+fn battery_in(dir: &str) -> Option<Battery> {
+    let own = list(dir).into_iter().filter(|p| read(p.join("type")) == "Battery" && read(p.join("scope")) != "Device");
+    let all = own.filter_map(|p| Some(Battery { percent: read(p.join("capacity")).parse().ok()?, plugged: read(p.join("status")) != "Discharging" }));
+    all.reduce(|a, b| Battery { percent: a.percent.max(b.percent), plugged: a.plugged && b.plugged })
+}
+
 /// Battery, storage, memory, network and running programs, one per line.
 pub fn info() -> Vec<String> {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
-    let read = |p: PathBuf| fs::read_to_string(p).unwrap_or_default().trim().to_string();
-    let list = |dir: &str| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-
-    let supplies = list("/sys/class/power_supply");
-    let battery = supplies.iter().find(|p| read(p.join("type")) == "Battery" && p.join("capacity").exists());
-    let mut out = vec![match battery {
-        Some(b) => format!("Battery: {}%, {}", read(b.join("capacity")), if read(b.join("status")) == "Discharging" { "on battery" } else { "plugged in" }),
+    let mut out = vec![match battery() {
+        Some(b) => format!("Battery: {}%, {}", b.percent, if b.plugged { "plugged in" } else { "on battery" }),
         None => "Battery: none found".into(),
     }];
     // Where the user's files are. That is the data disk, if there is one.
@@ -97,6 +113,25 @@ pub fn info() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_batteries_count_as_one_and_a_mouse_has_none() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().to_str().unwrap();
+        assert_eq!(battery_in(dir), None);
+        let make = |name: &str, facts: &[(&str, &str)]| {
+            fs::create_dir(t.path().join(name)).unwrap();
+            facts.iter().for_each(|(f, text)| fs::write(t.path().join(name).join(f), format!("{text}\n")).unwrap());
+        };
+        make("AC", &[("type", "Mains"), ("online", "0")]);
+        make("mouse", &[("type", "Battery"), ("scope", "Device"), ("capacity", "99"), ("status", "Discharging")]);
+        make("BAT0", &[("type", "Battery"), ("capacity", "3"), ("status", "Discharging")]);
+        assert_eq!(battery_in(dir), Some(Battery { percent: 3, plugged: false }));
+        make("BAT1", &[("type", "Battery"), ("capacity", "90"), ("status", "Unknown")]);
+        assert_eq!(battery_in(dir), Some(Battery { percent: 90, plugged: false }));
+        make("BAT2", &[("type", "Battery"), ("capacity", "")]);
+        assert_eq!(battery_in(dir), Some(Battery { percent: 90, plugged: false }), "one that says nothing");
+    }
 
     #[test]
     fn deleted_things_can_be_found_again() {

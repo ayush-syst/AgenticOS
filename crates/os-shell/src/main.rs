@@ -7,8 +7,9 @@ fn main() {
     let result = match std::env::args().nth(1).as_deref() {
         Some("serve") => agent_core::server::serve(),
         Some("shell") => os_shell::shell::run(),
-        Some("choose-password") => os_shell::shell::password(true),
-        Some("ask-password") => os_shell::shell::password(false),
+        Some("choose-password") => os_shell::shell::password(true, false),
+        Some("ask-password") => os_shell::shell::password(false, false),
+        Some("sleep") => os_shell::shell::password(false, true),
         Some("get-address") => os_shell::net::get_address(std::env::args().nth(2)),
         Some("check-log") => os_shell::init::check_log(),
         _ if std::process::id() == 1 => os_shell::init::run(),

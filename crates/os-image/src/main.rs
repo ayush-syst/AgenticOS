@@ -9,7 +9,7 @@ use std::{env, fs};
 
 /// The drivers for a virtual machine: screen, keyboard and mouse, power button, the encrypted data
 /// disk, and the network.
-const DRIVERS: [&str; 10] = ["simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni_intel", "dm_crypt", "ext4", "virtio_net"];
+const DRIVERS: [&str; 12] = ["simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni_intel", "dm_crypt", "ext4", "virtio_net", "ac", "battery"];
 const BLOCK: usize = 512;
 /// The partition starts at 1 MB, as usual.
 const START: usize = 2048 * BLOCK;
@@ -194,9 +194,9 @@ mod tests {
     fn drivers_come_after_what_they_need_and_only_once() {
         let t = env::temp_dir().join(format!("os-image-{}", std::process::id()));
         fs::create_dir_all(t.join("k")).unwrap();
-        let list = "k/drm.ko:\nk/helper.ko: k/drm.ko\nk/simpledrm.ko: k/helper.ko k/drm.ko\nk/evdev.ko:\nk/psmouse.ko:\nk/virtio_input.ko:\nk/button.ko: k/drm.ko\nk/virtio_blk.ko:\nk/aesni-intel.ko:\nk/dm-crypt.ko:\nk/ext4.ko:\nk/virtio_net.ko:\n";
+        let list = "k/drm.ko:\nk/helper.ko: k/drm.ko\nk/simpledrm.ko: k/helper.ko k/drm.ko\nk/evdev.ko:\nk/psmouse.ko:\nk/virtio_input.ko:\nk/button.ko: k/drm.ko\nk/virtio_blk.ko:\nk/aesni-intel.ko:\nk/dm-crypt.ko:\nk/ext4.ko:\nk/virtio_net.ko:\nk/ac.ko:\nk/battery.ko:\n";
         fs::write(t.join("modules.dep"), list).unwrap();
-        for name in ["drm", "helper", "simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni-intel", "dm-crypt", "ext4", "virtio_net"] {
+        for name in ["drm", "helper", "simpledrm", "evdev", "psmouse", "virtio_input", "button", "virtio_blk", "aesni-intel", "dm-crypt", "ext4", "virtio_net", "ac", "battery"] {
             fs::write(t.join(format!("k/{name}.ko")), name).unwrap();
         }
         let order: Vec<_> = load_order(&t).unwrap().into_iter().map(|d| d.0).collect();
