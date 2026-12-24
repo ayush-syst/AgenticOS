@@ -75,12 +75,13 @@ function Build-Image {
   $env:MASCOT_KEY = Run cargo run --locked --release -q -p os-image '--' key keys\system.key
   Run cargo build --locked --release -p os-shell --bin os-shell --target $linux
   Run cargo build --locked --release -p os-boot --target x86_64-unknown-uefi
-  # The speech model, without the parts for Windows.
+  # The voice, and the speech model without the parts for Windows.
+  & scripts\get-voice.ps1
   & scripts\get-ears.ps1
   if (Test-Path "$out\ears") { Remove-Item "$out\ears" -Recurse }
   New-Item -ItemType Directory "$out\ears" | Out-Null
   Copy-Item ears\*.ort, ears\tokenizer.bin, ears\LICENSE-moonshine.txt "$out\ears"
-  New-Image mascot-os.img $now "target\$linux\release\os-shell" @("$out\ears")
+  New-Image mascot-os.img $now "target\$linux\release\os-shell" @("$out\ears", 'voice')
 }
 
 # The virtual machine. The image is read-only. It uses the processor's
@@ -115,7 +116,8 @@ function New-Disk($path, $size) {
   } finally { $file.Close() }
   Move-Item "$path.new" $path
 }
-# The microphone of the laptop. Windows opens it only while the user holds "Talk".
+# The speaker and the microphone of the laptop. Windows opens the microphone only while the user
+# holds "Talk".
 $sound = '-audiodev', 'dsound,id=sound', '-device', 'virtio-sound-pci,audiodev=sound'
 $qemu = "$PWD\base\qemu\qemu-system-x86_64.exe"
 
@@ -168,8 +170,10 @@ try {
   $voice.Speak('How much battery and storage do I have?')
   $voice.Dispose()
   $env:MASCOT_TALK = "$PWD\$out\talk.wav"
+  $env:MASCOT_SPEAKER = "$PWD\$out\speaker.raw"
   # Each virtual machine takes 1 GB, so only a few run at the same time.
   Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture --test-threads=4
+  Run cargo test --locked --release -p voice the_appliance_says '--' --ignored --nocapture
   [void]$machine.WaitForExit(300000)
 } finally {
   if (-not $machine.HasExited) { $machine.Kill() }

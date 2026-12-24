@@ -9,6 +9,7 @@ regex-lite = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -29,6 +30,7 @@ windows = { version = "0.62", features = [
 windows = { version = "0.62", features = ["Foundation_Collections", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

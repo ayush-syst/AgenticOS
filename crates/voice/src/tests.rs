@@ -364,3 +364,135 @@ fn without_the_ears_the_windows_engine_takes_over() {
     assert!(heard.words.to_lowercase().contains("battery"));
     assert!(heard.advice.unwrap().contains("weak speech engine"));
 }
+
+// ---- The voice of the appliance. `scripts/get-voice.ps1` puts it in the folder `voice`.
+
+fn voice_folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../voice")
+}
+
+fn mouth() -> speech::Mouth {
+    speech::Mouth::load(&voice_folder()).unwrap_or_else(|e| panic!("{e} Run scripts\\get-voice.ps1 first."))
+}
+
+/// What the agent says, and how the ears should write it down.
+const ANSWERS: [(&str, &str); 12] = [
+    ("Battery: 80%, plugged in. Storage: 12.5 GB free of 64 GB.", "battery 80 plugged in storage 12 5gb free of 64gb"),
+    ("I saved the summary of solar eclipses in your folder.", "i saved the summary of solar eclipses in your folder"),
+    ("Your meeting is on 2026-12-31 at 9:05.", "your meeting is on december 31 2026 at 9 05"),
+    ("Done. I made 3 files and checked them twice.", "done i made three files and checked them twice"),
+    ("The network cable is not connected, so I can't look that up.", "the network cable is not connected so i can't look that up"),
+    ("Tea is an aromatic drink. People make it with hot water and fresh leaves.", "tea is an aromatic drink people make it with hot water and fresh leaves"),
+    ("May I pay $25 to the test shop?", "may i pay 25 to the test shop"),
+    ("I found 1,250 results on en.wikipedia.org.", "i found 1250 results on en wikipedia org"),
+    ("I stopped everything. Nothing was sent.", "i stopped everything nothing was sent"),
+    ("The page says that the train leaves at 17:45 from the 2nd platform.", "the page says that the train leaves at 1745 from the second platform"),
+    ("Remember: the doctor will see you on Friday morning.", "remember the doctor will see you on friday morning"),
+    ("I am not sure what you mean. Do you want me to open the file or delete it?", "i am not sure what you mean do you want me to open the file or delete it"),
+];
+
+#[test]
+fn our_own_ears_understand_our_own_voice() {
+    let (ears, start) = (ears(), Instant::now());
+    let mouth = mouth();
+    println!("the voice loaded in {:?}", start.elapsed());
+    let (mut wrong, mut all) = (0, 0);
+    for (text, want) in ANSWERS {
+        let start = Instant::now();
+        let mut first = None;
+        let mut sound = vec![0.0; RATE / 2];
+        mouth.say(text, |part| {
+            first.get_or_insert(start.elapsed());
+            sound.extend(speech::at_rate(part, RATE));
+            true
+        });
+        let took = start.elapsed();
+        sound.extend([0.0; RATE / 2]);
+        let heard = plain(&follow(&ears, &sound).0);
+        let want = plain(want);
+        let m = mistakes(&want, &heard);
+        println!("{m} wrong, {:.1} s of sound in {took:?}, the first after {:?}: {}", sound.len() as f32 / RATE as f32, first.unwrap(), heard.join(" "));
+        (wrong, all) = (wrong + m, all + want.len());
+    }
+    println!("{wrong} of {all} words");
+    assert!(wrong * 10 <= all, "{wrong} of {all} words are wrong");
+}
+
+/// The test of the whole appliance records what its speaker says.
+#[test]
+#[ignore = "needs a recording: scripts\\appliance.ps1 test"]
+fn the_appliance_says_the_answer() {
+    let all = std::fs::read(std::env::var("MASCOT_SPEAKER").unwrap()).unwrap();
+    let all: Vec<f32> = all.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    // From 48,000 numbers in one second and two sides to 16,000 and one side.
+    let sound: Vec<f32> = all.as_chunks::<6>().0.iter().map(|t| t.iter().sum::<f32>() / 6.0).collect();
+    let words = follow(&ears(), &sound).0.to_lowercase();
+    println!("the speaker said: {words}");
+    for part in ["battery", "storage", "free of", "network", "not connected"] {
+        assert_eq!(words.matches(part).count(), 1, "{part}: {words}");
+    }
+}
+
+#[test]
+fn numbers_and_short_forms_become_words() {
+    for (text, want) in [
+        ("0", "zero."),
+        ("21 files", "twenty-one files."),
+        ("300 of 1,000,000", "three hundred of one million."),
+        ("In 1999 and 2005 and 2026", "In nineteen ninety-nine and two thousand five and twenty twenty-six."),
+        ("3.14", "three point one four."),
+        ("0.05 kg", "zero point zero five kilograms."),
+        ("1 GB", "one gigabyte."),
+        ("50% of it", "fifty percent of it."),
+        ("-5°C", "minus five degrees Celsius."),
+        ("$1", "one dollar."),
+        ("₹2,500.50", "two thousand five hundred rupees fifty."),
+        ("$1.5 million", "one point five million dollars."),
+        ("on 2026-02-01", "on February first, twenty twenty-six."),
+        ("at 10:00", "at ten o'clock."),
+        ("the 12th and the 20th", "the twelfth and the twentieth."),
+        ("3-5 days", "three to five days."),
+        ("call 0123456789", "call zero one two three four five six seven eight nine."),
+        ("see https://www.example.org/a/b?c=1, please", "see example dot org, please."),
+        ("- one\n- two", "one. two."),
+        ("**Tea** & milk", "Tea and milk."),
+        ("MascotOS", "Mascot OS."),
+        ("e.g. 9 a.m. today", "for example nine AM today."),
+    ] {
+        assert_eq!(read::spoken(text).split_whitespace().collect::<Vec<_>>().join(" ").replace(" .", ".").replace(" ,", ","), want, "{text}");
+    }
+}
+
+#[test]
+fn an_answer_that_nobody_wants_to_hear_any_more_ends() {
+    let mut parts = 0;
+    mouth().say(&"This is a sentence that goes on for quite some time, as sentences do. ".repeat(20), |_| {
+        parts += 1;
+        parts < 2
+    });
+    assert_eq!(parts, 2);
+}
+
+#[test]
+fn every_text_is_safe_to_say() {
+    let mouth = mouth();
+    let long = "a".repeat(5000);
+    for text in ["", " ", "...", "🎉🎉", "आयुष", "\u{0}\u{7}", "-", "'", "''s", "$", "%", "1,,2..3", "99:99", "0000-00-00", "9999999999999999999999999999", "3/4", "C:\\Users\\x", &long] {
+        mouth.reader.signs(text); // and no crash
+    }
+    // Words in no list are spelled by a small model.
+    let signs = mouth.reader.signs("Lumora blorptangle").concat();
+    assert!(signs.len() > 12, "{signs}");
+    // Signs that nobody can say are left out, and the rest is said.
+    assert_eq!(mouth.reader.signs("Hello 🎉 there"), mouth.reader.signs("Hello there"));
+}
+
+#[test]
+fn a_missing_or_damaged_voice_is_an_error_and_not_a_crash() {
+    let t = tempfile::tempdir().unwrap();
+    assert!(speech::Mouth::load(t.path()).is_err_and(|e| e.contains("missing")));
+    for f in speech::FILES {
+        std::fs::write(t.path().join(f), "broken").unwrap();
+    }
+    assert!(speech::Mouth::load(t.path()).is_err());
+}

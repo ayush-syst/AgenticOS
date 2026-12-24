@@ -30,6 +30,11 @@ jobs:
           path: ears
           key: ears-${{ hashFiles('scripts/get-ears.ps1') }}
       - run: powershell -File scripts/get-ears.ps1 # the speech model, checked by checksum
+      - uses: actions/cache@v4
+        with:
+          path: voice
+          key: voice-${{ hashFiles('scripts/get-voice.ps1') }}
+      - run: powershell -File scripts/get-voice.ps1 # the voice, checked by checksum
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: powershell -File scripts/build-installer.ps1

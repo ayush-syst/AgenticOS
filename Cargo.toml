@@ -35,7 +35,7 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
-# The same for hearing: it does billions of small steps.
+# The same for hearing and speaking: it does billions of small steps.
 [profile.dev.package.voice]
 opt-level = 3
 
@@ -43,3 +43,7 @@ opt-level = 3
 opt-level = "s"
 lto = "thin"
 strip = true
+
+# Small is fine for all but the ears and the voice.
+[profile.release.package.voice]
+opt-level = 3

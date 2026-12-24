@@ -1,6 +1,9 @@
-//! Runs a speech model: reads a file in the "ORT" format of ONNX Runtime and does its steps, one
-//! after the other. It knows only the kinds of steps that our ears need. The meaning of each step
-//! is in the public descriptions of ONNX and of ONNX Runtime ("com.microsoft").
+//! Runs a speech model: reads a file in the "ORT" format of ONNX Runtime or in the ONNX format, and
+//! does its steps, one after the other. It knows only the kinds of steps that our ears and our
+//! voice need. The meaning of each step is in the public descriptions of ONNX and of ONNX Runtime
+//! ("com.microsoft").
+mod onnx;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -10,8 +13,10 @@ pub enum Data {
     F(Vec<f32>),
     I(Vec<i64>),
     U(Vec<u8>),
+    /// Bytes from -128 to 127.
+    S(Vec<i8>),
 }
-use Data::{F, I, U};
+use Data::{F, I, S, U};
 
 /// Numbers in a grid with any number of directions. True and false are whole numbers here.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +37,7 @@ impl Tensor {
             F(d) => d.len(),
             I(d) => d.len(),
             U(d) => d.len(),
+            S(d) => d.len(),
         }
     }
 
@@ -40,7 +46,7 @@ impl Tensor {
         d
     }
 
-    fn i(&self) -> &[i64] {
+    pub fn i(&self) -> &[i64] {
         let I(d) = &self.data else { panic!("whole numbers wanted") };
         d
     }
@@ -58,6 +64,7 @@ macro_rules! each {
             F($d) => F($work),
             I($d) => I($work),
             U($d) => U($work),
+            S($d) => S($work),
         }
     };
 }
@@ -158,6 +165,7 @@ enum Setting {
     I(i64),
     F(f32),
     List(Vec<i64>),
+    Grid(Tensor),
 }
 
 struct Step {
@@ -180,6 +188,15 @@ impl Step {
     fn list(&self, name: &str) -> &[i64] {
         if let Some(Setting::List(l)) = self.settings.get(name) { l } else { &[] }
     }
+
+    fn float(&self, name: &str, default: f32) -> f32 {
+        if let Some(Setting::F(f)) = self.settings.get(name) { *f } else { default }
+    }
+
+    fn grid(&self) -> &Tensor {
+        let Some(Setting::Grid(t)) = self.settings.get("value") else { panic!("{} has no value", self.kind) };
+        t
+    }
 }
 
 type Value = Arc<Tensor>;
@@ -200,7 +217,7 @@ impl Model {
 
     fn read(file: &[u8]) -> Result<Model, String> {
         if file.get(4..8) != Some(b"ORTM") {
-            return Err("it is no model".into());
+            return Model::read_onnx(file);
         }
         let root = Table { file, at: number(file, 0).unwrap_or(0) };
         let graph = root.table(1).and_then(|m| m.table(7)).ok_or("there is no graph")?;
@@ -232,7 +249,55 @@ impl Model {
             open.push(Step { kind: n.text(5).into(), inputs, outputs, settings, done: vec![], sums: vec![] });
         }
         let outputs: Vec<usize> = graph.texts(6).into_iter().map(&mut place).collect();
+        Model::order(open, fixed, inputs, outputs)
+    }
 
+    fn read_onnx(file: &[u8]) -> Result<Model, String> {
+        let graph = onnx::read(file)?;
+        let mut names: HashMap<String, usize> = HashMap::new();
+        let mut fixed: Vec<Option<Value>> = vec![];
+        for (name, t) in graph.fixed {
+            names.insert(name, fixed.len());
+            fixed.push(Some(Arc::new(t)));
+        }
+        let mut place = |name: String| *names.entry(name).or_insert_with(|| {
+            fixed.push(None);
+            fixed.len() - 1
+        });
+        let inputs = graph.inputs.into_iter().map(|n| (n.clone(), place(n))).collect();
+        let mut open = vec![];
+        for n in graph.nodes {
+            let inputs = n.inputs.into_iter().map(|i| (!i.is_empty()).then(|| place(i))).collect();
+            let outputs = n.outputs.into_iter().map(&mut place).collect();
+            open.push(Step { kind: n.kind, inputs, outputs, settings: n.settings.into_iter().collect(), done: vec![], sums: vec![] });
+        }
+        let outputs = graph.outputs.into_iter().map(&mut place).collect();
+        let mut model = Model::order(open, fixed, inputs, outputs)?;
+        model.shorten();
+        Ok(model)
+    }
+
+    /// Does the steps now that are the same each time, and forgets what only they needed.
+    fn shorten(&mut self) {
+        for s in std::mem::take(&mut self.steps) {
+            if s.inputs.iter().flatten().any(|i| self.fixed[*i].is_none()) {
+                self.steps.push(s);
+                continue;
+            }
+            let given: Vec<Option<&Tensor>> = s.inputs.iter().map(|i| i.and_then(|i| self.fixed[i].as_deref())).collect();
+            let new = go(&s, &given);
+            s.outputs.iter().zip(new).for_each(|(place, t)| self.fixed[*place] = Some(Arc::new(t)));
+        }
+        let mut used = vec![false; self.fixed.len()];
+        self.steps.iter().flat_map(|s| s.inputs.iter().flatten()).chain(&self.outputs).for_each(|i| used[*i] = true);
+        self.fixed.iter_mut().zip(&used).filter(|(_, used)| !**used).for_each(|(t, _)| *t = None);
+        // What was done now is not to be thrown away while it runs.
+        for s in &mut self.steps {
+            s.done.retain(|i| self.fixed[*i].is_none());
+        }
+    }
+
+    fn order(mut open: Vec<Step>, fixed: Vec<Option<Value>>, inputs: HashMap<String, usize>, outputs: Vec<usize>) -> Result<Model, String> {
         if open.is_empty() || outputs.is_empty() {
             return Err("it has no steps".into());
         }
@@ -308,7 +373,10 @@ fn around(shape: &[usize], axis: usize) -> (usize, usize, usize) {
 
 fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
     let get = |n: usize| x.get(n).copied().flatten();
-    let a = get(0).expect("every step has an input");
+    if s.kind == "Constant" {
+        return vec![s.grid().clone()];
+    }
+    let a = get(0).expect("every step but Constant has an input");
     let b = || get(1).expect("this step has two inputs");
     let axis = |default| from_end(s.int("axis", default), a.shape.len());
     let one = match &*s.kind {
@@ -316,9 +384,14 @@ fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
         "Sub" => math(a, b(), |x, y| x - y, |x, y| x - y),
         "Mul" => math(a, b(), |x, y| x * y, |x, y| x * y),
         "Div" => math(a, b(), |x, y| x / y, |x, y| x / y),
+        "Pow" if matches!(&b().data, F(d) if d[..] == [2.0]) => floats(a, |x| x * x),
         "Pow" => math(a, b(), f32::powf, |x, y| x.pow(y as u32)),
-        "GreaterOrEqual" => math(a, b(), |x, y| f32::from(x >= y), |x, y| (x >= y).into()),
-        "LessOrEqual" => math(a, b(), |x, y| f32::from(x <= y), |x, y| (x <= y).into()),
+        "Min" => math(a, b(), f32::min, i64::min),
+        "GreaterOrEqual" => compare(a, b(), |x, y| x >= y, |x, y| x >= y),
+        "LessOrEqual" => compare(a, b(), |x, y| x <= y, |x, y| x <= y),
+        "Greater" => compare(a, b(), |x, y| x > y, |x, y| x > y),
+        "Less" => compare(a, b(), |x, y| x < y, |x, y| x < y),
+        "Equal" => compare(a, b(), |x, y| x == y, |x, y| x == y),
         "And" => math(a, b(), |x, y| x * y, |x, y| x & y),
         "Not" => Tensor { shape: a.shape.clone(), data: I(a.i().iter().map(|x| 1 - x).collect()) },
         "Einsum" => outer(a, b()),
@@ -328,8 +401,23 @@ fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
         "Sin" => floats(a, f32::sin),
         "Cos" => floats(a, f32::cos),
         "Asinh" => floats(a, f32::asinh),
+        "Atan" => floats(a, f32::atan),
+        "Tanh" => floats(a, f32::tanh),
+        "Exp" => floats(a, f32::exp),
+        "Floor" => floats(a, f32::floor),
+        "Round" => floats(a, f32::round_ties_even),
+        "Reciprocal" => floats(a, f32::recip),
+        "Sigmoid" => floats(a, sigmoid),
+        "LeakyRelu" => {
+            let slope = s.float("alpha", 0.01);
+            floats(a, |x| if x < 0.0 { x * slope } else { x })
+        }
         "Erf" => floats(a, erf),
         "QuickGelu" => floats(a, |x| x / (1.0 + (-x).exp())),
+        "Clip" if matches!(a.data, F(_)) => {
+            let (low, high) = (get(1).map_or(f32::MIN, |t| t.f()[0]), get(2).map_or(f32::MAX, |t| t.f()[0]));
+            floats(a, |x| x.max(low).min(high))
+        }
         "Clip" => {
             let (low, high) = (get(1).map_or(i64::MIN, |t| t.i()[0]), get(2).map_or(i64::MAX, |t| t.i()[0]));
             Tensor { shape: a.shape.clone(), data: I(a.i().iter().map(|x| *x.max(&low).min(&high)).collect()) }
@@ -337,6 +425,9 @@ fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
         "Cast" => {
             let data = match (&a.data, s.int("to", 1)) {
                 (I(d), 1) => F(d.iter().map(|x| *x as f32).collect()),
+                (F(d), 9) => I(d.iter().map(|x| (*x != 0.0).into()).collect()),
+                (F(d), 7) => I(d.iter().map(|x| *x as i64).collect()),
+                (I(d), 9) => I(d.iter().map(|x| (*x != 0).into()).collect()),
                 (same, _) => same.clone(),
             };
             Tensor { shape: a.shape.clone(), data }
@@ -347,7 +438,9 @@ fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
                 F(d) => F((0..).map(|n| d[0] + n as f32 * step.f()[0]).take_while(|v| *v < to.f()[0]).collect()),
                 _ => I((a.i()[0]..to.i()[0]).step_by(step.i()[0] as usize).collect()),
             };
-            Tensor { shape: vec![match &data { F(d) => d.len(), I(d) => d.len(), U(d) => d.len() }], data }
+            let mut line = Tensor { shape: vec![], data };
+            line.shape = vec![line.size()];
+            line
         }
         "Shape" => {
             let end = |n, d| (from_end(s.int(n, d), a.shape.len())).min(a.shape.len());
@@ -378,33 +471,26 @@ fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
         }
         "Concat" => {
             let axis = axis(0);
-            let all: Vec<&Tensor> = x.iter().flatten().copied().collect();
-            let mut shape = a.shape.clone();
-            shape[axis] = all.iter().map(|t| t.shape[axis]).sum();
-            let (rows, _, _) = around(&a.shape, axis);
-            let mut data = match &a.data { F(_) => F(vec![]), I(_) => I(vec![]), U(_) => U(vec![]) };
-            for row in 0..rows {
-                for t in &all {
-                    let n = t.size() / rows;
-                    match (&mut data, &t.data) {
-                        (F(to), F(d)) => to.extend(&d[row * n..][..n]),
-                        (I(to), I(d)) => to.extend(&d[row * n..][..n]),
-                        (U(to), U(d)) => to.extend(&d[row * n..][..n]),
-                        _ => panic!("different kinds of numbers"),
-                    }
-                }
-            }
-            Tensor::new(&shape, data)
+            join(&x.iter().flatten().copied().collect::<Vec<_>>(), axis)
         }
         "Slice" => {
             let mut out = a.clone();
             for n in 0..b().size() {
                 let axis = get(3).map_or(n, |t| from_end(t.i()[n], a.shape.len()));
-                assert!(get(4).is_none_or(|t| t.i()[n] == 1), "Slice with steps");
                 let size = out.shape[axis] as i64;
-                let place = |v: i64| (if v < 0 { v.saturating_add(size) } else { v }).clamp(0, size) as usize;
+                let step = get(4).map_or(1, |t| t.i()[n]);
+                // From the end to the start, it stops one before the first.
+                let (low, high) = if step < 0 { (-1, size - 1) } else { (0, size) };
+                let place = |v: i64| (if v < 0 { v.saturating_add(size) } else { v }).clamp(low, high);
                 let (from, to) = (place(b().i()[n]), place(get(2).expect("Slice has an end").i()[n]));
-                out = part(&out, axis, from, to.max(from));
+                if step == 1 {
+                    out = part(&out, axis, from as usize, to.max(from) as usize);
+                    continue;
+                }
+                let one = |k: i64| part(&out, axis, k as usize, k as usize + 1);
+                let count = ((to - from + step - step.signum()) / step).max(0);
+                let all: Vec<Tensor> = (0..count).map(|k| one(from + k * step)).collect();
+                out = join(&all.iter().collect::<Vec<_>>(), axis);
             }
             out
         }
@@ -428,13 +514,70 @@ fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
             Tensor::new(&shape, F(a.f().chunks_exact(n).map(|c| c.iter().sum::<f32>() / n as f32).collect()))
         }
         "Softmax" => softmax(a),
-        "LayerNormalization" => normal(a.clone(), b().f(), get(2), s),
-        "SkipLayerNormalization" => normal(math(a, b(), |x, y| x + y, |x, y| x + y), get(2).expect("a scale").f(), get(3), s),
-        "MatMul" | "FusedMatMul" => {
-            let alpha = if let Some(Setting::F(f)) = s.settings.get("alpha") { *f } else { 1.0 };
-            multiply(a, b(), s.int("transB", 0) == 1, alpha)
+        "LayerNormalization" => normal(a.clone(), b().f(), get(2), s.float("epsilon", 1e-5)),
+        "SkipLayerNormalization" => normal(math(a, b(), |x, y| x + y, |x, y| x + y), get(2).expect("a scale").f(), get(3), s.float("epsilon", 1e-5)),
+        "MatMul" | "FusedMatMul" => multiply(a, b(), s.int("transB", 0) == 1, s.float("alpha", 1.0)),
+        "Gemm" => {
+            let new = multiply(a, b(), s.int("transB", 0) == 1, s.float("alpha", 1.0));
+            get(2).map_or(new.clone(), |bias| math(&new, bias, |x, y| x + y, |x, y| x + y))
         }
-        "Conv" => conv(a, b(), get(2).expect("a bias").f(), s.list("strides")[0] as usize),
+        "Conv" => conv(a, b(), get(2), s),
+        "ConvTranspose" => conv_back(a, b(), get(2), s),
+        "LSTM" => remember(a, b(), get(2).expect("a second table"), get(3).expect("a bias").f()),
+        "Expand" => {
+            let to: Vec<usize> = b().i().iter().map(|d| *d as usize).collect();
+            let shape = common(&a.shape, &to);
+            Tensor::new(&shape, each!(&a.data, d => repeat(&a.shape, &shape).into_iter().map(|p| d[p]).collect()))
+        }
+        "ConstantOfShape" => {
+            let shape: Vec<usize> = a.i().iter().map(|d| *d as usize).collect();
+            Tensor::new(&shape, each!(&s.grid().data, d => vec![d[0]; shape.iter().product()]))
+        }
+        "ReduceSum" => {
+            assert!(b().size() == 1 && s.int("keepdims", 1) == 0, "ReduceSum of many directions");
+            let axis = from_end(b().i()[0], a.shape.len());
+            let ((_, _, n), mut shape) = (around(&a.shape, axis), a.shape.clone());
+            let (size, all) = (shape.remove(axis), a.size());
+            Tensor::new(&shape, each!(&a.data, d => {
+                let mut out = vec![Default::default(); all / size];
+                d.chunks_exact(n).enumerate().for_each(|(k, line)| out[k / size * n..].iter_mut().zip(line).for_each(|(o, x)| *o += *x));
+                out
+            }))
+        }
+        "CumSum" => {
+            let (_, size, n) = around(&a.shape, from_end(b().i()[0], a.shape.len()));
+            Tensor::new(&a.shape, each!(&a.data, d => {
+                let mut out = d.clone();
+                (0..out.len()).filter(|k| k / n % size > 0).for_each(|k| out[k] += out[k - n]);
+                out
+            }))
+        }
+        "Resize" => {
+            // Only "each number so many times", in the last direction.
+            let scales = get(2).expect("scales").f();
+            let (last, before) = scales.split_last().expect("scales");
+            assert!(before.iter().all(|s| *s == 1.0) && last.fract() == 0.0, "Resize by {scales:?}");
+            let mut shape = a.shape.clone();
+            *shape.last_mut().expect("a direction") *= *last as usize;
+            Tensor::new(&shape, F(a.f().iter().flat_map(|x| std::iter::repeat_n(*x, *last as usize)).collect()))
+        }
+        "Pad" => {
+            // Only "like a mirror", in the last direction.
+            let (pads, n) = (b().i(), a.shape.len());
+            let size = a.shape[n - 1];
+            let (before, after) = (pads[n - 1] as usize, pads[2 * n - 1] as usize);
+            assert!(pads.iter().sum::<i64>() as usize == before + after && before.max(after) < size, "Pad by {pads:?}");
+            let line = |r: &[f32]| (1..=before).rev().chain(0..size).chain((0..after).map(|k| size - 2 - k)).map(|k| r[k]).collect::<Vec<_>>();
+            let shape = [&a.shape[..n - 1], &[size + before + after]].concat();
+            Tensor::new(&shape, F(a.f().chunks_exact(size).flat_map(line).collect()))
+        }
+        "RandomNormalLike" => Tensor::new(&a.shape, F(noise().take(a.size()).collect())),
+        "DequantizeLinear" if matches!(a.data, S(_)) => {
+            let S(d) = &a.data else { unreachable!() };
+            assert!(get(2).is_none_or(|z| matches!(&z.data, S(z) if z.iter().all(|z| *z == 0))), "DequantizeLinear with a middle");
+            let (scales, (_, size, n)) = (b().f(), around(&a.shape, axis(1)));
+            Tensor::new(&a.shape, F(d.iter().enumerate().map(|(k, x)| f32::from(*x) * scales[k / n % size]).collect()))
+        }
         "DequantizeLinear" => {
             let (scale, zero) = (b().f()[0], f32::from(get(2).map_or(0, |z| z.u()[0])));
             Tensor { shape: a.shape.clone(), data: F(a.u().iter().map(|x| (f32::from(*x) - zero) * scale).collect()) }
@@ -454,6 +597,33 @@ fn go(s: &Step, x: &[Option<&Tensor>]) -> Vec<Tensor> {
         other => panic!("I don't know the step {other}"),
     };
     vec![one]
+}
+
+/// 1 where it is true, and 0 where it is not.
+fn compare(a: &Tensor, b: &Tensor, f: impl Fn(f32, f32) -> bool, i: impl Fn(i64, i64) -> bool) -> Tensor {
+    let shape = common(&a.shape, &b.shape);
+    let data = match (&a.data, &b.data) {
+        (F(x), F(y)) => pairs(x, &a.shape, y, &b.shape, &shape, |x, y| f(x, y).into()),
+        (I(x), I(y)) => pairs(x, &a.shape, y, &b.shape, &shape, |x, y| i(x, y).into()),
+        _ => panic!("different kinds of numbers"),
+    };
+    Tensor::new(&shape, I(data))
+}
+
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+/// Numbers by chance with the middle 0 and the width 1 (Box and Muller). The same each time.
+fn noise() -> impl Iterator<Item = f32> {
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 40) as f32 / (1 << 24) as f32
+    };
+    std::iter::repeat_with(move || (-2.0 * (1.0 - next()).ln()).sqrt() * (std::f32::consts::TAU * next()).cos())
 }
 
 /// Two grids, number by number. The smaller one repeats where its size is 1.
@@ -483,8 +653,24 @@ fn pairs<A: Copy, B: Copy, C>(a: &[A], sa: &[usize], b: &[B], sb: &[usize], shap
         a.chunks_exact(b.len()).for_each(|c| out.extend(c.iter().zip(b).map(|(x, y)| f(*x, *y))));
         return out;
     }
-    let (wa, wb) = (repeat(sa, shape), repeat(sb, shape));
-    wa.into_iter().zip(wb).map(|(x, y)| f(a[x], b[y])).collect()
+    // One line after the other. In a line, each side is a line or one number.
+    let Some((line, outer)) = shape.split_last() else { return vec![f(a[0], b[0])] };
+    let starts = |s: &[usize]| {
+        let long = s.last().is_some_and(|d| *d == *line) && *line != 1;
+        let places = repeat(&s[..s.len().saturating_sub(1)], outer);
+        (long, places.into_iter().map(|p| if long { p * line } else { p }).collect::<Vec<_>>())
+    };
+    let ((la, wa), (lb, wb)) = (starts(sa), starts(sb));
+    let mut out = Vec::with_capacity(n);
+    for (x, y) in wa.into_iter().zip(wb) {
+        match (la, lb) {
+            (true, true) => out.extend(a[x..x + line].iter().zip(&b[y..y + line]).map(|(x, y)| f(*x, *y))),
+            (true, false) => out.extend(a[x..x + line].iter().map(|x| f(*x, b[y]))),
+            (false, true) => out.extend(b[y..y + line].iter().map(|y| f(a[x], *y))),
+            (false, false) => out.extend((0..*line).map(|_| f(a[x], b[y]))),
+        }
+    }
+    out
 }
 
 /// For each place of the large grid, the place in the small one.
@@ -507,8 +693,13 @@ fn repeat(small: &[usize], shape: &[usize]) -> Vec<usize> {
 fn choose(ask: &Tensor, yes: &Tensor, no: &Tensor) -> Tensor {
     let shape = common(&common(&ask.shape, &yes.shape), &no.shape);
     let (a, y, n) = (repeat(&ask.shape, &shape), repeat(&yes.shape, &shape), repeat(&no.shape, &shape));
-    let one = |((a, y), n): ((usize, usize), usize)| if ask.i()[a] != 0 { yes.f()[y] } else { no.f()[n] };
-    Tensor::new(&shape, F(a.into_iter().zip(y).zip(n).map(one).collect()))
+    let places = a.into_iter().zip(y).zip(n).map(|((a, y), n)| (ask.i()[a] != 0, y, n));
+    let data = match (&yes.data, &no.data) {
+        (F(yes), F(no)) => F(places.map(|(a, y, n)| if a { yes[y] } else { no[n] }).collect()),
+        (I(yes), I(no)) => I(places.map(|(a, y, n)| if a { yes[y] } else { no[n] }).collect()),
+        _ => panic!("different kinds of numbers"),
+    };
+    Tensor::new(&shape, data)
 }
 
 /// Each number of the first with each number of the second.
@@ -525,6 +716,26 @@ fn pieces<A: Copy>(from: &[A], places: impl ExactSizeIterator<Item = usize>, n: 
         places.for_each(|p| out.extend_from_slice(&from[p..p + n]));
     }
     out
+}
+
+/// One grid after the other, in one direction.
+fn join(all: &[&Tensor], axis: usize) -> Tensor {
+    let mut shape = all[0].shape.clone();
+    shape[axis] = all.iter().map(|t| t.shape[axis]).sum();
+    let (rows, _, _) = around(&shape, axis);
+    let mut data = each!(&all[0].data, _d => vec![]);
+    for row in 0..rows {
+        for t in all {
+            let n = t.size() / rows;
+            match (&mut data, &t.data) {
+                (F(to), F(d)) => to.extend(&d[row * n..][..n]),
+                (I(to), I(d)) => to.extend(&d[row * n..][..n]),
+                (U(to), U(d)) => to.extend(&d[row * n..][..n]),
+                _ => panic!("different kinds of numbers"),
+            }
+        }
+    }
+    Tensor::new(&shape, data)
 }
 
 fn part(t: &Tensor, axis: usize, from: usize, to: usize) -> Tensor {
@@ -547,7 +758,7 @@ fn transpose(t: &Tensor, order: &[usize]) -> Tensor {
     Tensor::new(&shape, each!(&t.data, d => pieces(d, places.into_iter(), piece)))
 }
 
-fn softmax(t: &Tensor) -> Tensor {
+pub fn softmax(t: &Tensor) -> Tensor {
     let mut out = t.f().to_vec();
     for row in out.chunks_exact_mut((*t.shape.last().expect("not a single number")).max(1)) {
         let top = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -559,8 +770,7 @@ fn softmax(t: &Tensor) -> Tensor {
 }
 
 /// Each row gets the middle 0 and the width 1.
-fn normal(mut t: Tensor, scale: &[f32], bias: Option<&Tensor>, s: &Step) -> Tensor {
-    let tiny = if let Some(Setting::F(f)) = s.settings.get("epsilon") { *f } else { 1e-5 };
+pub fn normal(mut t: Tensor, scale: &[f32], bias: Option<&Tensor>, tiny: f32) -> Tensor {
     let F(data) = &mut t.data else { panic!("fractions wanted") };
     for row in data.chunks_exact_mut(scale.len()) {
         let n = row.len() as f32;
@@ -575,7 +785,7 @@ fn normal(mut t: Tensor, scale: &[f32], bias: Option<&Tensor>, s: &Step) -> Tens
 }
 
 /// Good to seven digits (Abramowitz and Stegun, 7.1.26).
-fn erf(x: f32) -> f32 {
+pub fn erf(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
     let sum = t * (0.254_829_6 + t * (-0.284_496_74 + t * (1.421_413_7 + t * (-1.453_152_1 + t * 1.061_405_4))));
     (1.0 - sum * (-x * x).exp()).copysign(x)
@@ -606,7 +816,7 @@ fn sum_of_products(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// Row times column, for the last two directions.
-fn multiply(a: &Tensor, b: &Tensor, turned: bool, alpha: f32) -> Tensor {
+pub fn multiply(a: &Tensor, b: &Tensor, turned: bool, alpha: f32) -> Tensor {
     let ([.., rows, inner], [batch @ .., b1, b2]) = (&a.shape[..], &b.shape[..]) else { panic!("two directions wanted") };
     let columns = if turned { *b1 } else { *b2 };
     let shape = [&a.shape[..a.shape.len() - 1], &[columns]].concat();
@@ -618,7 +828,13 @@ fn multiply(a: &Tensor, b: &Tensor, turned: bool, alpha: f32) -> Tensor {
     let size = b.size() / batch.iter().product::<usize>().max(1);
     for (n, (to, from)) in out.chunks_exact_mut(rows * columns).zip(a.f().chunks_exact(rows * inner)).enumerate() {
         let table = &b.f()[(n * size) % b.size()..][..size];
-        fast_rows(to, from, table, columns, *inner, turned, alpha);
+        let share = rows.div_ceil(threads(rows * inner * columns));
+        std::thread::scope(|s| {
+            for (to, from) in to.chunks_mut(share * columns).zip(from.chunks(share * inner)) {
+                let mut work = move || fast_rows(to, from, table, columns, *inner, turned, alpha);
+                if share == *rows { work() } else { drop(s.spawn(work)) }
+            }
+        });
     }
     Tensor::new(&shape, F(out))
 }
@@ -641,18 +857,113 @@ fn rows(to: &mut [f32], from: &[f32], table: &[f32], columns: usize, inner: usiz
     }
 }
 
-/// One direction, no padding.
-fn conv(a: &Tensor, w: &Tensor, bias: &[f32], step: usize) -> Tensor {
+/// A filter moves over a sound with many channels.
+fn conv(a: &Tensor, w: &Tensor, bias: Option<&Tensor>, s: &Step) -> Tensor {
     let ([1, channels, length], [outs, _, kernel]) = (&a.shape[..], &w.shape[..]) else { panic!("one sound wanted") };
-    let count = if length < kernel { 0 } else { (length - kernel) / step + 1 };
-    // What one place needs, in one row. Then it is row times column.
-    let sound = a.f();
-    let rows: Vec<f32> = (0..count).flat_map(|n| (0..*channels).flat_map(move |c| &sound[c * length + n * step..][..*kernel])).copied().collect();
+    assert!(s.int("group", 1) == 1, "Conv with groups");
+    let first = |name, default| s.list(name).first().map_or(default, |n| *n as usize);
+    let (step, wide, pad) = (first("strides", 1), first("dilations", 1), first("pads", 0));
+    let mut sound = vec![0.0; channels * (length + 2 * pad)];
+    sound.chunks_exact_mut(length + 2 * pad).zip(a.f().chunks_exact(*length)).for_each(|(to, from)| to[pad..pad + length].copy_from_slice(from));
+    let length = length + 2 * pad;
+    let count = (length + step).saturating_sub((kernel - 1) * wide + 1) / step;
     let mut out = vec![0.0; count * outs];
-    fast_rows(&mut out, &rows, w.f(), *outs, channels * kernel, true, 1.0);
-    out.chunks_exact_mut(*outs).for_each(|row| add_times(row, 1.0, bias));
-    let out = transpose(&Tensor::new(&[count, *outs], F(out)), &[1, 0]);
-    Tensor::new(&[1, *outs, count], out.data)
+    // What one place needs, in one row. Then it is row times column.
+    let work = |to: &mut [f32], from: usize| {
+        const BLOCK: usize = 96; // so many places stay in fast memory
+        for (k, to) in to.chunks_mut(BLOCK * outs).enumerate() {
+            let mut rows = Vec::with_capacity(to.len() / outs * channels * kernel);
+            for n in (from + k * BLOCK..).take(to.len() / outs) {
+                for line in sound.chunks_exact(length) {
+                    let line = &line[n * step..];
+                    if wide == 1 { rows.extend_from_slice(&line[..*kernel]) } else { rows.extend(line.iter().step_by(wide).take(*kernel)) }
+                }
+            }
+            fast_rows(to, &rows, w.f(), *outs, channels * kernel, true, 1.0);
+        }
+    };
+    let share = count.div_ceil(threads(count * w.size())).max(1);
+    std::thread::scope(|s| {
+        for (n, to) in out.chunks_mut(share * outs).enumerate() {
+            if share >= count { work(to, 0) } else { drop(s.spawn(move || work(to, n * share))) }
+        }
+    });
+    if let Some(bias) = bias {
+        out.chunks_exact_mut(*outs).for_each(|row| add_times(row, 1.0, bias.f()));
+    }
+    Tensor::new(&[1, *outs, count], F(turn(&out, *outs)))
+}
+
+/// Rows become columns.
+fn turn(from: &[f32], columns: usize) -> Vec<f32> {
+    let rows = from.len() / columns;
+    let mut out = vec![0.0; from.len()];
+    for (r, row) in from.chunks_exact(columns).enumerate() {
+        row.iter().enumerate().for_each(|(c, x)| out[c * rows + r] = *x);
+    }
+    out
+}
+
+/// New threads cost time, too, so small work stays on one.
+fn threads(products: usize) -> usize {
+    if products < 2_000_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) }
+}
+
+/// The way back: each place of the sound adds the filter to the longer sound that comes out.
+fn conv_back(a: &Tensor, w: &Tensor, bias: Option<&Tensor>, s: &Step) -> Tensor {
+    let ([1, channels, length], [_, outs, kernel]) = (&a.shape[..], &w.shape[..]) else { panic!("one sound wanted") };
+    let first = |name, default| s.list(name).first().map_or(default, |n| *n as usize);
+    let (step, pad) = (first("strides", 1), first("pads", 0));
+    let groups = s.int("group", 1) as usize;
+    assert!(groups == 1 || groups == *channels && *outs == 1, "ConvTranspose with {groups} groups");
+    let full = (length - 1) * step + kernel;
+    let keep = full + first("output_padding", 0) - 2 * pad;
+    let all = if groups == 1 { *outs } else { groups };
+    let mut out = vec![0.0; all * full.max(pad + keep)];
+    let line = out.len() / all;
+    if groups == 1 {
+        let places = turn(a.f(), *length);
+        let mut parts = vec![0.0; length * outs * kernel];
+        fast_rows(&mut parts, &places, w.f(), outs * kernel, *channels, false, 1.0);
+        for (n, part) in parts.chunks_exact(outs * kernel).enumerate() {
+            part.chunks_exact(*kernel).enumerate().for_each(|(o, p)| add_times(&mut out[o * line + n * step..], 1.0, p));
+        }
+    } else {
+        for (c, (sound, filter)) in a.f().chunks_exact(*length).zip(w.f().chunks_exact(*kernel)).enumerate() {
+            sound.iter().enumerate().for_each(|(n, x)| add_times(&mut out[c * line + n * step..], *x, filter));
+        }
+    }
+    let mut out = part(&Tensor::new(&[1, all, line], F(out)), 2, pad, pad + keep);
+    if let (Some(bias), F(out)) = (bias, &mut out.data) {
+        out.chunks_exact_mut(keep).zip(bias.f()).for_each(|(line, b)| line.iter_mut().for_each(|x| *x += b));
+    }
+    out
+}
+
+/// A network that reads a line of numbers forwards and backwards, and remembers what was before
+/// ("long short-term memory"). It begins with an empty memory.
+fn remember(a: &Tensor, w: &Tensor, r: &Tensor, bias: &[f32]) -> Tensor {
+    let ([places, 1, width], [2, _, size]) = (&a.shape[..], &r.shape[..]) else { panic!("one line in two directions wanted") };
+    let mut out = vec![0.0; places * 2 * size];
+    for way in 0..2 {
+        let half = |t: &[f32]| t[way * t.len() / 2..][..t.len() / 2].to_vec();
+        let (w, r, bias) = (half(w.f()), half(r.f()), half(bias));
+        let mut inputs = vec![0.0; places * 4 * size];
+        fast_rows(&mut inputs, a.f(), &w, 4 * size, *width, true, 1.0);
+        let (mut said, mut memory, mut old) = (vec![0.0; *size], vec![0.0; *size], vec![0.0; 4 * size]);
+        for n in 0..*places {
+            let n = if way == 0 { n } else { places - 1 - n };
+            fast_rows(&mut old, &said, &r, 4 * size, *size, true, 1.0);
+            // Four parts: what comes in, what goes out, what is forgotten, and what is new.
+            let sum = |k: usize| inputs[n * 4 * size + k] + old[k] + bias[k] + bias[4 * size + k];
+            for k in 0..*size {
+                memory[k] = sigmoid(sum(2 * size + k)) * memory[k] + sigmoid(sum(k)) * sum(3 * size + k).tanh();
+                said[k] = sigmoid(sum(size + k)) * memory[k].tanh();
+            }
+            out[(n * 2 + way) * size..][..*size].copy_from_slice(&said);
+        }
+    }
+    Tensor::new(&[*places, 2, 1, *size], F(out))
 }
 
 /// Row times column with bytes. Nearly all the time of the ears goes here.
@@ -740,11 +1051,61 @@ fn four_rows(to: &mut [u32], x: [u8; 4], rows: [&[u8]; 4]) {
     x.iter().zip(rows).for_each(|(x, row)| one_row(&mut to[whole..], *x, &row[whole..]));
 }
 
-/// The same code, but the compiler may use the wide steps of newer processors.
+/// The same as `rows`, with the wide steps of newer processors: 16 columns of 6 rows at once.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn wide_rows(to: &mut [f32], from: &[f32], table: &[f32], columns: usize, inner: usize, turned: bool, alpha: f32) {
-    rows(to, from, table, columns, inner, turned, alpha);
+    // To sort the table takes time, too.
+    if to.len() < columns * 8 {
+        return rows(to, from, table, columns, inner, turned, alpha);
+    }
+    let mut sorted = vec![[0.0_f32; WIDE]; inner];
+    for first in (0..columns).step_by(WIDE) {
+        let some = WIDE.min(columns - first);
+        for c in 0..some {
+            if turned {
+                sorted.iter_mut().zip(&table[(first + c) * inner..][..inner]).for_each(|(s, x)| s[c] = x * alpha);
+            } else {
+                sorted.iter_mut().enumerate().for_each(|(k, s)| s[c] = table[k * columns + first + c] * alpha);
+            }
+        }
+        for (to, from) in to.chunks_mut(columns * 6).zip(from.chunks(inner * 6)) {
+            let mut put = |sums: &[[f32; WIDE]]| to.chunks_exact_mut(columns).zip(sums).for_each(|(to, s)| to[first..first + some].copy_from_slice(&s[..some]));
+            if from.len() == inner * 6 {
+                put(&some_rows::<6>(from, &sorted));
+            } else {
+                from.chunks_exact(inner).enumerate().for_each(|(n, one)| to[n * columns + first..][..some].copy_from_slice(&some_rows::<1>(one, &sorted)[0][..some]));
+            }
+        }
+    }
+}
+
+const WIDE: usize = 16;
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn some_rows<const ROWS: usize>(from: &[f32], table: &[[f32; WIDE]]) -> [[f32; WIDE]; ROWS] {
+    use std::arch::x86_64::*;
+    let inner = table.len();
+    assert_eq!(from.len(), inner * ROWS);
+    let mut sums = [[_mm256_setzero_ps(); 2]; ROWS];
+    let mut out = [[0.0; WIDE]; ROWS];
+    // SAFETY: `from` has a number for each row and each line of the table (checked above), and
+    // a line of the table and of `out` has 16 numbers.
+    unsafe {
+        for (k, line) in table.iter().enumerate() {
+            let (low, high) = (_mm256_loadu_ps(line.as_ptr()), _mm256_loadu_ps(line.as_ptr().add(8)));
+            for (r, sum) in sums.iter_mut().enumerate() {
+                let x = _mm256_set1_ps(*from.get_unchecked(r * inner + k));
+                *sum = [_mm256_fmadd_ps(x, low, sum[0]), _mm256_fmadd_ps(x, high, sum[1])];
+            }
+        }
+        for (out, sum) in out.iter_mut().zip(sums) {
+            _mm256_storeu_ps(out.as_mut_ptr(), sum[0]);
+            _mm256_storeu_ps(out.as_mut_ptr().add(8), sum[1]);
+        }
+    }
+    out
 }
 
 fn fast_rows(to: &mut [f32], from: &[f32], table: &[f32], columns: usize, inner: usize, turned: bool, alpha: f32) {
@@ -769,6 +1130,20 @@ mod tests {
             fast_bytes(&mut to, &from, &table);
             let slow = |c: usize| 5 + (0..inner).map(|r| u32::from(from[r]) * u32::from(table[r * columns + c])).sum::<u32>();
             assert_eq!(to, (0..columns).map(slow).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn the_wide_rows_are_the_plain_rows() {
+        let line = |n: usize, by: usize| (0..n).map(|k| (k * by % 23) as f32 - 11.0).collect::<Vec<f32>>();
+        for (lines, inner, columns) in [(1, 1, 1), (4, 3, 16), (6, 5, 17), (13, 20, 40)] {
+            for turned in [true, false] {
+                let (from, table) = (line(lines * inner, 7), line(inner * columns, 5));
+                let (mut fast, mut slow) = (vec![0.0; lines * columns], vec![0.0; lines * columns]);
+                fast_rows(&mut fast, &from, &table, columns, inner, turned, 2.0);
+                rows(&mut slow, &from, &table, columns, inner, turned, 2.0);
+                assert_eq!(fast, slow, "{lines} {inner} {columns}");
+            }
         }
     }
 
