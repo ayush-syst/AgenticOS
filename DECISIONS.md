@@ -419,6 +419,26 @@ Other ideas were wrong: another program that uses the processor (the first tests
 
 **The repair:** the test asks Windows for full speed for its own virtual machines. No setting of the laptop changes, and nothing stays after the test. The script that starts MascotOS for the user does not do that: its window is in front when somebody uses it, and Windows slows down what is in the background. We did not measure that case.
 
+## 31. The appliance plans with a small model, and our own code runs it
+
+Until now the appliance understood only clear commands. Now a free request goes to a small model inside it. The model only suggests steps, as on Windows (entry 1).
+
+| Question | Decision | Why |
+|---|---|---|
+| Which model? | The same as on Windows: LFM3 1.7B by Liquid AI, the file that Ollama already has (1.1 GB). The script copies it into the folder `brain` and checks its checksum. Nothing is downloaded | Ayush approved it for Windows (entry 4) |
+| Its licence? | LFM Open License 1.0. Free for companies that earn less than 10 million US dollars a year. Its text must go along with every copy, so the script copies it too | Before we ever give the model to others, this needs a look by a lawyer |
+| What runs it? | Our own Rust code, `crates/thinker`. It needs no program by others | A test compares it with the known program for such models (llama.cpp): the same parts of words, the same form, the same first words. Where two words are almost equally likely, small rounding differences can pick the other one. There the test compares the probabilities |
+| Where does the model lie? | On a disk of its own that nobody can write to. Our program knows its size and checksum | The image stays small, and an update does not carry 1.1 GB. The checksum is part of the program that we sign, so a changed model is not used |
+| What can it reach? | Nothing. It is a third user, `1002`, with no device, no data, no file and no right of root. It is alone in a network without any connection. It has two things that were opened for it before: its disk, and the place where it takes calls | The model reads words of strangers from websites. If somebody finds a fault in our code with such words, they are locked in |
+| How does it suggest a step? | It calls functions from a fixed list. Before, it wrote a text in a set form | It was trained for that. It adds fewer steps that nobody asked for |
+| Does it think out loud first? | No, and now also not on Windows | That took 5 to 40 seconds and did not make it better at our requests |
+| What if somebody asks a question? | It answers, and the text below says that an AI model wrote it and can be wrong | A small model knows little |
+| What about websites? | It picks one step at a time. As soon as the task has a page, it can only click there and read. Before that it may open an address, and an address of its own choice needs a yes | A small model opened the same page again and again. It is also safer |
+
+**What changes on Windows:** a model in Ollama must be able to call functions. `lfm3:1.7b` is. A model that can't gives a clear error now.
+
+**What did not work:** a list of steps with a "say" step. The model only repeated the question. And the helper threads of our code wait busily, because that is much faster. So they exist only while the model works. If not, an idle system would use whole processors.
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

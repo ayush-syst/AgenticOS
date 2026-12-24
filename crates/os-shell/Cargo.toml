@@ -17,6 +17,7 @@ libc = "0.2"
 mascot-ui.workspace = true
 os-update.workspace = true
 storage.workspace = true
+thinker.workspace = true
 tool-runtime.workspace = true
 
 [dev-dependencies]

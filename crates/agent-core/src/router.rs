@@ -28,6 +28,8 @@ pub enum Intent {
     Recall,
     Help,
     Say { text: String },
+    /// A question that the planning model answers with what it knows.
+    Answer { question: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]

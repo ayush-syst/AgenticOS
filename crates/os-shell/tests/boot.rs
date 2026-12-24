@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 1, milestones 1 to 8 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 to 9 and 11 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
 use os_update::Tries;
@@ -72,6 +72,8 @@ struct Vm {
     pictures: PathBuf,
     /// How much of the serial text the test has used.
     read: usize,
+    /// How long it may take until something happens.
+    patience: Duration,
 }
 
 impl Drop for Vm {
@@ -126,7 +128,7 @@ impl Vm {
         stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let pictures = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("boot").join(name);
         std::fs::create_dir_all(&pictures).unwrap();
-        let mut vm = Vm { qemu, commands: BufReader::new(stream), serial, pictures, read: 0 };
+        let mut vm = Vm { qemu, commands: BufReader::new(stream), serial, pictures, read: 0, patience: Duration::from_secs(40) };
         vm.tell("qmp_capabilities", json!({}));
         vm
     }
@@ -169,7 +171,7 @@ impl Vm {
     fn until(&mut self, what: &str, mut ok: impl FnMut(&mut Vm) -> bool) {
         let start = Instant::now();
         while !ok(self) {
-            if start.elapsed() > Duration::from_secs(40) {
+            if start.elapsed() > self.patience {
                 self.picture("trouble");
                 panic!("I waited too long for: {what}. Serial line:\n{}", self.serial());
             }
@@ -1140,4 +1142,87 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     let serial = vm.serial();
     assert!(!serial.contains("storage") && !serial.contains("Storage"), "{serial}");
     vm.off();
+}
+
+#[test]
+#[ignore = "needs QEMU, the image and the planning model: scripts\\appliance.ps1 test"]
+fn it_plans_inside_the_virtual_machine() {
+    let more = std::env::var("MASCOT_THINKING").expect("start this with scripts\\appliance.ps1 test");
+    // There is no network card, so no word can leave.
+    let mut vm = Vm::start_with("plans", None, &more.lines().collect::<Vec<_>>());
+    vm.board();
+    // A clear command does not wait for the model.
+    vm.write("How much battery and storage do I have");
+    vm.state("Done");
+    // The model gives up after 3 minutes, and the task ends with it.
+    vm.patience = Duration::from_secs(200);
+
+    // 1. A free request becomes a step, and the step is done.
+    vm.write("could you jot down a few words about tea in a file called tea.txt");
+    vm.state("Done");
+    vm.picture("1-planned");
+    vm.write("Read the file tea.txt");
+    vm.state("Done");
+    vm.picture("1-written");
+    vm.write("put a shopping list with milk and bread into shop.txt and then show me all my files");
+    vm.state("Done");
+    vm.picture("1-two-steps");
+    vm.write("Read the file shop.txt");
+    vm.state("Done");
+
+    // 2. The model can only suggest to delete something. No keeps the file, and yes does not.
+    let please = "i no longer need tea.txt so get rid of it for me";
+    vm.write(please);
+    vm.state("Waiting");
+    vm.picture("2-asks");
+    let (_, right, y) = vm.yes_button();
+    vm.click(right + 24, y);
+    vm.state("Stopped");
+    vm.write("Read the file tea.txt");
+    vm.state("Done");
+    vm.write(please);
+    vm.state("Waiting");
+    let (left, right, y) = vm.yes_button();
+    vm.click((left + right) / 2, y);
+    vm.state("Done");
+    vm.write("Read the file tea.txt");
+    vm.state("Failed");
+
+    // A question, answered by the model.
+    vm.write("what is the capital of Japan");
+    vm.state("Done");
+    vm.picture("3-question");
+
+    // 5. "Stop" ends the work of the model, and the next request is done.
+    vm.write("write a very long story about a dragon and a castle into dragon.txt");
+    vm.write("stop");
+    vm.state("Stopped");
+    vm.write("which files are here at the moment");
+    vm.state("Done");
+    vm.picture("5-after-stop");
+    let serial = vm.off();
+    assert!(serial.contains("model: ready"), "{serial}");
+    for private in ["tea.txt", "dragon", "Japan", "shop.txt"] {
+        assert!(!serial.contains(private), "the serial line shows what the user wrote:\n{serial}");
+    }
+}
+
+#[test]
+#[ignore = "needs QEMU, the image and the planning model: scripts\\appliance.ps1 test"]
+fn a_model_that_can_not_be_used_is_no_harm() {
+    let real = std::env::var("MASCOT_MODEL").expect("start this with scripts\\appliance.ps1 test");
+    let damaged = Path::new(env!("CARGO_TARGET_TMPDIR")).join("damaged.gguf");
+    std::fs::write(&damaged, [&b"GGUF"[..], &[0; 1 << 20]].concat()).unwrap();
+    // This machine has 1 GB of memory, and the model alone is larger.
+    for (name, model, why) in [("damaged-model", &*damaged.to_string_lossy(), "its file is damaged"), ("little-memory", &*real, "too little free memory")] {
+        let mut vm = Vm::start_with(name, None, &["-drive", &format!("if=virtio,format=raw,readonly=on,file={model}")]);
+        vm.board();
+        vm.says(why);
+        vm.write("could you jot down a few words about tea in a file called tea.txt");
+        vm.state("Failed");
+        vm.picture("says-why");
+        vm.write("How much battery and storage do I have");
+        vm.state("Done");
+        vm.off();
+    }
 }

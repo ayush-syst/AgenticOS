@@ -1,12 +1,13 @@
 //! The first process. It gets the machine ready, keeps the window and the service running and turns
-//! off. It is the only part that runs as root. The window and the service are two different users,
-//! so the kernel keeps them apart (DECISIONS.md, 27).
+//! off. It is the only part that runs as root. The window, the service and the planning model are
+//! three different users, so the kernel keeps them apart (DECISIONS.md, 27 and 31).
 use crate::disk::{self, Disk};
 use crate::keys_on_disk::{Keys, Kind, recovery_code};
 use crate::{net, update};
 use std::ffi::CStr;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
+use std::net::TcpListener;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
 use std::os::unix::net::UnixStream;
@@ -22,6 +23,8 @@ pub const SERVICE: u32 = 1000;
 /// The user for the window and the password screen. It has the screen, the keyboard, the mouse, the
 /// microphone and the speaker, and none of the data.
 pub const SCREEN: u32 = 1001;
+/// The user for the planning model. It has nothing.
+pub const MODEL: u32 = 1002;
 const DATA: &str = "/data";
 const FOLDER: &str = "/home/Mascot";
 /// Each user's own folder in memory.
@@ -44,6 +47,8 @@ pub fn run() -> ! {
     }
     println!("first process: ready");
     let mut disk = disk::find();
+    // It needs some seconds to get ready, and those begin before the password.
+    let mut running = Running { model: model("/init").and_then(|c| start("model", c)), ..Running::default() };
     if let Some(d) = &mut disk
         && !open(d, false)
     {
@@ -51,9 +56,8 @@ pub fn run() -> ! {
     }
     std::thread::spawn(|| update::watch(SCREEN_RUN));
     // The service goes on while the window is closed for the sleep, so no task is lost.
-    let mut running = Running::default();
     let end = loop {
-        let end = keep_running(&mut running, || screen("/init", "shell"), || service("/init", "serve"));
+        let end = keep_running(&mut running, || screen("/init", "shell"), || service("/init", "serve"), || model("/init"));
         if end != SLEEP {
             break end;
         }
@@ -65,7 +69,7 @@ pub fn run() -> ! {
             break 0;
         }
     };
-    end_all();
+    end_all(&running);
     // Root never reads what the user's programs wrote. So the check runs as the user, too.
     if let Err(e) = service("/init", "check-log").status() {
         println!("audit log: {e}");
@@ -300,9 +304,62 @@ pub fn screen(program: &str, arg: &str) -> Command {
     as_user(SCREEN, program, arg, SCREEN_RUN, SCREEN_RUN)
 }
 
+/// The planning model, if this computer has one. It starts as root, and `think` changes that.
+pub fn model(program: &str) -> Option<Command> {
+    disk::model()?;
+    let mut c = Command::new(program);
+    // What it says about a crash can hold words of the user, so it does not go to the serial line.
+    c.arg("think").env_clear().stderr(Stdio::null());
+    Some(c)
+}
+
+/// The process of the planning model. It opens the model's disk and takes calls from programs in
+/// this computer. Then it gives everything else away, and only after that it reads the disk.
+pub fn think() -> Result<(), String> {
+    let disk = fs::File::open(disk::model().ok_or("there is no planning model")?).map_err(|e| e.to_string())?;
+    let calls = TcpListener::bind("127.0.0.1:11434").map_err(|e| e.to_string())?; // where Ollama is on Windows
+    shut_in()?;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).clamp(1, 4));
+    let load = |team: &mut thinker::team::Team| {
+        let mut disk = disk;
+        let damaged = |e| format!("its file is damaged ({e}).");
+        // This needs no memory, so it comes first.
+        if disk.seek(SeekFrom::End(0)).is_ok_and(|size| size < thinker::SIZE) {
+            return Err(damaged("it ends too early".into()));
+        }
+        disk.rewind().map_err(|e| damaged(e.to_string()))?;
+        let memory = fs::read_to_string("/proc/meminfo").map_err(|e| e.to_string())?;
+        let free = memory.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok()).unwrap_or(0);
+        if free << 10 < thinker::SIZE + (512 << 20) {
+            return Err("this computer has too little free memory for it. It needs 3 GB in all.".into());
+        }
+        thinker::load(BufReader::with_capacity(1 << 20, disk), team).map_err(damaged)
+    };
+    thinker::serve::serve(calls, threads, load, &agent_core::planner::opening());
+    Ok(())
+}
+
+/// From now on this process is the user `MODEL`, without a right of root. It keeps what it has
+/// open. It is alone in a network without any connection, so it can't call anybody.
+pub fn shut_in() -> Result<(), String> {
+    // SAFETY: the calls take plain numbers, and an empty list.
+    let steps: [&dyn Fn() -> i32; 4] = unsafe {
+        [&|| libc::unshare(libc::CLONE_NEWNET), &|| libc::setgroups(0, std::ptr::null()), &|| libc::setgid(MODEL), &|| libc::setuid(MODEL)]
+    };
+    steps.iter().try_for_each(|step| check(step())).map_err(|e| format!("I can't lock the model in: {e}"))
+}
+
+/// What runs besides the window.
+#[derive(Default)]
+pub struct Running {
+    pub service: Service,
+    /// The number of its process.
+    model: Option<u32>,
+}
+
 /// How it is with the service. It goes on while there is no window.
-#[derive(Default, PartialEq)]
-pub enum Running {
+#[derive(Default, PartialEq, Debug)]
+pub enum Service {
     #[default]
     No,
     /// With the number of its process.
@@ -311,20 +368,26 @@ pub enum Running {
     Over,
 }
 
-/// Starts the window and the service, and starts each one again whenever it crashes. Gives 0,
+fn start(name: &str, mut c: Command) -> Option<u32> {
+    c.spawn().map(|c| c.id()).inspect_err(|e| println!("{name}: {e}")).ok()
+}
+
+/// Starts the window, the service and the model, and starts each one again whenever it crashes. Gives 0,
 /// `SLEEP` or `INSTALL` when the window ends on purpose.
 /// It waits for every child of this process, because the first process gets all that lost their
 /// parent. So nothing else in the same process can wait for its own child, and the test of this
 /// function has a process of its own: `tests/restart.rs`.
-pub fn keep_running(running: &mut Running, window: impl Fn() -> Command, service: impl Fn() -> Command) -> i32 {
-    let start = |name: &str, mut c: Command| c.spawn().map(|c| c.id()).inspect_err(|e| println!("{name}: {e}")).ok();
+pub fn keep_running(running: &mut Running, window: impl Fn() -> Command, service: impl Fn() -> Command, model: impl Fn() -> Option<Command>) -> i32 {
     let mut shown = None;
     loop {
-        if *running == Running::No {
+        if running.model.is_none() {
+            running.model = model().and_then(|c| start("model", c));
+        }
+        if running.service == Service::No {
             // What it says about a crash can hold words of the user, so it does not go to the serial line.
             let mut c = service();
             c.stderr(Stdio::null());
-            *running = start("service", c).map_or(Running::No, Running::Yes);
+            running.service = start("service", c).map_or(Service::No, Service::Yes);
         }
         if shown.is_none() {
             shown = start("window", window());
@@ -337,13 +400,17 @@ pub fn keep_running(running: &mut Running, window: impl Fn() -> Command, service
                 println!("window: it ended, starting it again");
                 shown = None;
             }
-            Some((id, end)) if *running == Running::Yes(id) => {
+            Some((id, _)) if running.model == Some(id) => {
+                println!("model: it ended, starting it again");
+                running.model = None;
+            }
+            Some((id, end)) if running.service == Service::Yes(id) => {
                 if end == Some(0) {
-                    *running = Running::Over;
+                    running.service = Service::Over;
                     continue; // the window sees it, and ends too
                 }
                 println!("service: it ended, starting it again");
-                *running = Running::No;
+                running.service = Service::No;
             }
             Some(_) => continue, // a process that lost its parent
             None => {}
@@ -361,8 +428,12 @@ fn reap(flags: i32) -> Option<(u32, Option<i32>)> {
 }
 
 /// The service ends by itself. What is left after two seconds is stopped.
-fn end_all() {
+fn end_all(running: &Running) {
     ENDING.store(true, Ordering::SeqCst);
+    if let Some(model) = running.model {
+        // SAFETY: the call takes plain numbers. The model holds nothing that could be lost.
+        unsafe { libc::kill(model as i32, libc::SIGKILL) };
+    }
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(2) {
         if reap(libc::WNOHANG).is_none() {

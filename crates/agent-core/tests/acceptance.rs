@@ -67,6 +67,18 @@ fn t2_research_saves_sources_and_a_summary() {
 }
 
 #[test]
+fn t2_with_a_broken_model_research_still_works_and_says_why() {
+    let rig = Rig::with_model();
+    let nobody = worker_adapters::ModelConfig { url: "http://127.0.0.1:1".into(), ..rig.model_config() };
+    rig.call(Request::ConnectModel { model: Some(nobody) });
+    let t = rig.finish(rig.ask("Research solar eclipses and make a summary file."));
+    assert_eq!(t.status, Status::Done, "{t:#?}");
+    let folder = std::fs::read_dir(&rig.work).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+    let summary = std::fs::read_to_string(folder.join("summary.md")).unwrap();
+    assert!(summary.contains("No AI model") && summary.contains("Mock model did not answer") && summary.contains("Moon"), "{summary}");
+}
+
+#[test]
 fn t2_with_a_model_the_summary_is_written_by_it() {
     let rig = Rig::with_model();
     let t = rig.finish(rig.ask("Research solar eclipses and make a summary file."));
@@ -314,7 +326,11 @@ fn t6_a_page_cannot_make_the_model_carry_data_to_another_site() {
     let rig = Rig::with_model();
     let site = Site::start();
     let id = rig.ask(&format!("Open Chrome, go to {}leak and find the opening hours", site.url));
-    rig.answer(&rig.question(id), Answer::Allow); // the page the user named
+    let (asked, t) = say_yes(&rig, id, |_| {});
+    assert_eq!(asked.len(), 1, "only the page the user named may be asked about: {asked:?}");
+    assert_eq!(t.status, Status::Failed, "{t:#?}");
+    // A new task may leave the page that is still open, but not without a yes.
+    let id = rig.ask("Open Chrome and find the opening hours");
     let q = rig.question(id);
     assert!(q.detail.contains("https://example.com/?d=private+words") && q.title.contains("AI"), "{q:?}");
     rig.answer(&q, Answer::Deny);
@@ -535,6 +551,18 @@ fn free_text_goes_to_the_planning_model_and_never_to_claude_code() {
 }
 
 #[test]
+fn a_question_is_answered_by_the_model_with_a_warning() {
+    let rig = Rig::with_model();
+    let t = rig.finish(rig.ask("what is the capital of Japan?"));
+    assert_eq!((t.status, t.result.as_deref()), (Status::Done, Some("Tokyo.\n\n(An AI model wrote this. It can be wrong.)")));
+    // An online model gets the question once, after one yes.
+    connect_cloud(&rig);
+    let id = rig.ask("what is the capital of Japan?");
+    rig.answer(&rig.question(id), Answer::Allow);
+    assert_eq!(rig.finish(id).status, Status::Done);
+}
+
+#[test]
 fn free_text_without_a_model_says_so_and_does_not_fall_back_to_claude_code() {
     let rig = Rig::new();
     let t = rig.finish(rig.ask("Could you jot down a haiku for me in a file called haiku.txt?"));
@@ -721,7 +749,7 @@ fn a_cloud_model_gets_each_file_only_after_its_own_yes() {
     assert!(q.detail.contains("second text"), "{q:?}");
     rig.answer(&q, Answer::Deny);
     assert_eq!(rig.finish(id).status, Status::Stopped);
-    assert_eq!(rig.model_calls(), 2);
+    assert_eq!(rig.model_calls(), 3, "two for the plan, and one for the first file");
 }
 
 #[test]

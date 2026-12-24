@@ -2,7 +2,7 @@
 //! the record. AI models and coding workers are helpers that it calls, never the other way round.
 pub mod agent;
 pub mod client;
-mod planner;
+pub mod planner;
 pub mod protocol;
 pub mod router;
 pub mod server;

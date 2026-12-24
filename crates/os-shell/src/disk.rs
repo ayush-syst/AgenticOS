@@ -23,18 +23,30 @@ pub struct Disk {
     size: u64,
 }
 
-/// The first disk with our mark. Every other disk is only read, and only its first sector.
-pub fn find() -> Option<Disk> {
+/// The disks, and the first sector of each.
+fn all() -> impl Iterator<Item = (PathBuf, [u8; SECTOR])> {
     let mut names: Vec<_> = fs::read_dir("/sys/block").into_iter().flatten().flatten().map(|d| d.file_name()).collect();
     names.sort();
-    names.into_iter().find_map(|name| {
-        let path = Path::new("/dev").join(&name);
+    names.into_iter().filter_map(|name| {
+        let path = Path::new("/dev").join(name);
         let mut first = [0; SECTOR];
         File::open(&path).and_then(|mut f| f.read_exact(&mut first)).ok()?;
+        Some((path, first))
+    })
+}
+
+/// The first disk with our mark. Every other disk is only read, and only its first sector.
+pub fn find() -> Option<Disk> {
+    all().find_map(|(path, first)| {
         let kind = kind(&first)?;
-        let size = fs::read_to_string(Path::new("/sys/block").join(&name).join("size")).ok()?.trim().parse().ok()?;
+        let size = fs::read_to_string(Path::new("/sys/block").join(path.file_name()?).join("size")).ok()?.trim().parse().ok()?;
         Some(Disk { path, first, kind, size })
     })
+}
+
+/// The disk that holds nothing but the file of the planning model.
+pub fn model() -> Option<PathBuf> {
+    all().find(|(_, first)| first.starts_with(b"GGUF")).map(|(path, _)| path)
 }
 
 impl Disk {

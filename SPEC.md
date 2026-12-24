@@ -239,6 +239,25 @@ Acceptance tests, inside the appliance with its own kernel and the two real prog
 
 Edge cases: the service can't start, and the board says why. "Delete all data" ends the service, and it starts again with nothing. The service can put a link to a device where the window looks for its address: the window does not follow it.
 
+#### Milestone 11 — It plans
+
+A free request that is no simple command goes to a small planning model (LFM3, 1.7 B) inside the appliance. Our own code runs it. The model only suggests steps. Our own program checks each step against the rules and asks the user, as before.
+
+Acceptance tests:
+
+1. With the real image and no network card: a free request that the simple router does not know gets steps from the model inside the virtual machine, and they are done. A request with two parts gets both, in order.
+2. A suggested step that needs a yes still asks. Before the yes nothing happens, and after a no nothing changes.
+3. A clear command never calls the model. It works at once, also while the model is still getting ready.
+4. Without the model, with a damaged one, or with too little memory for it, the screen says which of these it is. Clear commands and the rest still work.
+5. A model that needs more than 3 minutes is stopped, and the screen says so. "Stop" ends the work of the model too, so the next request does not wait for it.
+6. The model runs as a third user. It has no device, no data, no file of the user and no right of root. The kernel gives it no way to a network, only the calls from inside the appliance.
+7. Our own code gives the same as the known program for such models (llama.cpp): the same parts of words, the same form of a talk, and the same first words of an answer.
+8. Of 40 free requests, at least 32 get sensible steps. 20 of them were not used while building.
+
+Edge cases: signs that mean something to the model, in a request or on a page, stay plain text. A text that is too long for the model is cut, and the answer says so. A step that is not on our list is not done. The model crashes: the task says so, and the model starts again. The model's disk ends too early.
+
+The speed is measured inside the virtual machine and written into `PROGRESS.md`. It is not a test, because a test must not depend on the speed of the computer.
+
 Later milestones of Phase 1: Wi-Fi, coding workers in a strong box, and the reference laptop. Ayush decided on 24 December 2026 that these wait.
 
 ### Phase 2 — Our Rust OS

@@ -5,4 +5,4 @@ mod model;
 pub mod process;
 pub mod web;
 
-pub use model::ModelConfig;
+pub use model::{ModelConfig, Said};
