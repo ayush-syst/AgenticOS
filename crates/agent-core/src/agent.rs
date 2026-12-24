@@ -59,7 +59,7 @@ impl Agent {
         let mut warnings = vec![];
         let mut policy = load(&vault, "policy", &mut warnings).unwrap_or_else(|| Policy {
             folders: [folder.clone()].into(),
-            apps: ["chrome", "notepad", "calculator"].map(String::from).into(),
+            apps: if cfg!(windows) { ["chrome", "notepad", "calculator"].map(String::from).into() } else { BTreeSet::new() },
             limits: policy_engine::Limits {
                 merchants: [shop::SHOP, shop::PIZZA].map(str::to_lowercase).into(),
                 ..Default::default()
@@ -474,12 +474,15 @@ fn load<T: serde::de::DeserializeOwned>(vault: &Vault, name: &str, warnings: &mu
     })
 }
 
-/// Windows itself, installed programs, other apps' data, keys and logins, and our own data.
+/// The system itself, installed programs, other apps' data, keys and logins, and our own data.
 fn off_limits(own: &Path) -> Vec<PathBuf> {
     let vars = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"];
     let mut out: Vec<PathBuf> = vars.iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     if let Some(home) = std::env::home_dir() {
         out.extend([".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".claude", ".codex", ".git-credentials"].map(|d| home.join(d)));
+    }
+    if cfg!(target_os = "linux") {
+        out.extend(["/proc", "/sys", "/dev", "/run", "/boot", "/etc", "/usr", "/modules", "/init"].map(PathBuf::from));
     }
     out.push(own.into());
     out.iter().filter_map(|p| resolve(p).ok()).collect()

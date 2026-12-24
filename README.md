@@ -2,7 +2,10 @@
 
 A small desktop agent you talk to. It plans, does real work, asks before anything risky, and keeps a receipt for everything.
 
-"Mascot OS" is only a working name. This is **Phase 0**: a prototype that runs on Windows. It is not an operating system yet. All money in it is test money.
+"Mascot OS" is only a working name. All money in it is test money. There are two versions, built from the same core:
+
+- **Phase 0, the Windows app.** It works today.
+- **Phase 1, the appliance.** A small system that starts straight into the mascot. It runs only in a virtual machine for now. Its kernel is Linux, as scaffolding: see [DECISIONS.md](DECISIONS.md), entry 17. So it is not our own operating system yet.
 
 ![The real prototype doing the seven tests of Phase 0](docs/pictures/demo.gif)
 
@@ -23,7 +26,10 @@ A small desktop agent you talk to. It plans, does real work, asks before anythin
 | `crates/tool-runtime` | Files, apps, Chrome, Wikipedia, the pretend shop |
 | `crates/worker-adapters` | Claude Code, Codex and the planning model |
 | `crates/voice` | Push to talk, the offline speech model, and the speaking voice |
-| `crates/mascot-ui` | The window and the installer |
+| `crates/mascot-ui` | The window, and the installer for Windows |
+| `crates/os-shell` | The appliance: the first process, the screen, the keyboard and the mouse |
+| `crates/os-boot` | The appliance's loader, started by the computer's firmware |
+| `crates/os-image` | Builds the appliance's disk image, as a normal file |
 
 ## Build and test
 
@@ -37,6 +43,17 @@ scripts\build-installer.ps1      # makes dist\MascotSetup.exe
 scripts\test-installer.ps1       # installs it for real, checks it, removes it
 scripts\demo.ps1                 # the 7 acceptance tests in the real window, with pictures
 ```
+
+### The appliance
+
+One script gets the base files (270 MB, checked by checksum), builds the image and starts it in QEMU. It installs nothing in Windows and never touches a real disk.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1        # build it and start it in a window
+powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1 test   # the acceptance tests, inside the virtual machine
+```
+
+![The appliance in the virtual machine asks before it pays](docs/pictures/appliance.png)
 
 ## Read more
 

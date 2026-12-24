@@ -15,6 +15,7 @@ worker-adapters = { path = "crates/worker-adapters" }
 tool-runtime = { path = "crates/tool-runtime" }
 voice = { path = "crates/voice" }
 agent-core = { path = "crates/agent-core" }
+mascot-ui = { path = "crates/mascot-ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }

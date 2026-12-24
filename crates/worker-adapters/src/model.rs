@@ -28,8 +28,10 @@ fn ollama() -> String {
 }
 
 fn agent(connect: Duration, answer: Duration) -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-    ureq::Agent::config_builder().timeout_connect(Some(connect)).timeout_global(Some(answer)).max_redirects(0).tls_config(tls).build().into()
+    let http = ureq::Agent::config_builder().timeout_connect(Some(connect)).timeout_global(Some(answer)).max_redirects(0);
+    #[cfg(windows)] // the appliance has no network yet
+    let http = http.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build());
+    http.build().into()
 }
 
 impl ModelConfig {

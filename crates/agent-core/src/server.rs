@@ -52,7 +52,7 @@ fn talk(agent: &Arc<Agent>, token: &str, vault: &storage::Vault, stream: TcpStre
         raw.push(b'\n');
         r.get_mut().write_all(&raw).ok()?;
         if ends {
-            std::process::exit(0); // Windows ends the workers and Chrome with us
+            std::process::exit(0); // the system ends the workers and Chrome with us
         }
     }
 }

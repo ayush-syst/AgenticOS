@@ -1,0 +1,91 @@
+//! The same tools on the appliance. It has our program only: no other app, and no browser yet.
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{PipeReader, PipeWriter};
+use std::path::{Path, PathBuf};
+
+pub fn start(name: &str, _: &OsStr, _: Option<&str>) -> Result<(), String> {
+    Err(format!("I can't open {name}. This system has no other apps yet."))
+}
+
+pub fn installed() -> Vec<(String, String)> {
+    vec![]
+}
+
+pub fn browsers() -> Vec<PathBuf> {
+    vec![]
+}
+
+pub fn start_chrome(_: &Path, _: &[String]) -> Result<(PipeWriter, PipeReader, Box<dyn Send>), String> {
+    Err("This system has no Chrome yet.".into())
+}
+
+const BIN: &str = "Recycle Bin";
+
+/// Moves a file or folder into a folder called "Recycle Bin" next to it.
+pub fn recycle(path: &Path) -> Result<(), String> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Err("I can't delete that.".into()) };
+    if path.components().any(|c| c.as_os_str() == BIN) {
+        return Err(format!("{} is already in the {BIN}.", path.display()));
+    }
+    let bin = dir.join(BIN);
+    let go = || {
+        fs::create_dir_all(&bin)?;
+        // An older file with this name stays: this one becomes "name 2", "name 3" ...
+        let name = name.to_string_lossy();
+        let to = (1..).map(|n| bin.join(if n == 1 { name.to_string() } else { format!("{name} {n}") })).find(|p| p.symlink_metadata().is_err());
+        fs::rename(path, to.expect("endless"))
+    };
+    go().map_err(|e| format!("I could not move {} to the {BIN}: {e}", path.display()))
+}
+
+/// Battery, storage, memory, network and running programs, one per line.
+pub fn info() -> Vec<String> {
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let read = |p: PathBuf| fs::read_to_string(p).unwrap_or_default().trim().to_string();
+    let list = |dir: &str| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+
+    let supplies = list("/sys/class/power_supply");
+    let battery = supplies.iter().find(|p| read(p.join("type")) == "Battery" && p.join("capacity").exists());
+    let mut out = vec![match battery {
+        Some(b) => format!("Battery: {}%, {}", read(b.join("capacity")), if read(b.join("status")) == "Discharging" { "on battery" } else { "plugged in" }),
+        None => "Battery: none found".into(),
+    }];
+    // SAFETY: the path ends with 0, and the call fills a struct of its own type.
+    let disk = unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(c"/".as_ptr(), &mut s) == 0).then_some(s)
+    };
+    if let Some(s) = disk {
+        out.push(format!("Storage: {} free of {}, in memory only", gb(s.f_bavail * s.f_frsize), gb(s.f_blocks * s.f_frsize)));
+    }
+    let memory = read("/proc/meminfo".into());
+    let kb = |name: &str| memory.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+    if let (Some(all), Some(free)) = (kb("MemTotal:"), kb("MemAvailable:")) {
+        out.push(format!("Memory: {}% in use of {}", 100 - free * 100 / all.max(1), gb(all * 1000)));
+    }
+    let up = list("/sys/class/net").iter().any(|p| !p.ends_with("lo") && read(p.join("operstate")) == "up");
+    out.push(format!("Network: {}", if up { "connected" } else { "not connected" }));
+    // Each running program is a folder with a number. The kernel's own helpers have no command line.
+    let number = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().parse::<u32>().is_ok());
+    out.push(format!("Running programs: {}", list("/proc").into_iter().filter(|p| number(p) && !read(p.join("cmdline")).is_empty()).count()));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_things_can_be_found_again() {
+        let t = tempfile::tempdir().unwrap();
+        for text in ["one", "two"] {
+            fs::write(t.path().join("a.txt"), text).unwrap();
+            recycle(&t.path().join("a.txt")).unwrap();
+        }
+        assert!(!t.path().join("a.txt").exists());
+        assert_eq!(fs::read_to_string(t.path().join(BIN).join("a.txt")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(t.path().join(BIN).join("a.txt 2")).unwrap(), "two");
+        assert!(recycle(&t.path().join(BIN).join("a.txt")).is_err(), "nothing is lost for good");
+    }
+}

@@ -1,4 +1,4 @@
-//! Everything the agent keeps, encrypted for this Windows user.
+//! Everything the agent keeps, encrypted for this user.
 mod audit;
 mod protect;
 

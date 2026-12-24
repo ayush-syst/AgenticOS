@@ -1,0 +1,3 @@
+# The appliance's program is built on Windows for Linux. Rust brings all that it needs.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"

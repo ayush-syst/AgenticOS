@@ -190,7 +190,7 @@ impl Policy {
                     Verdict::Deny(format!("{} is one of your approved folders. I will not delete a whole approved folder.", path.display()))
                 }
                 Ok((path, _)) if self.off_limits.iter().any(|o| o.starts_with(&path)) => {
-                    Verdict::Deny(format!("{} holds things that belong to Windows, to another program or to me. I will not delete it.", path.display()))
+                    Verdict::Deny(format!("{} holds things that belong to the system, to another program or to me. I will not delete it.", path.display()))
                 }
                 Ok((path, _)) => {
                     let what = if path.is_dir() { "Delete this whole folder?" } else { "Delete this file?" };
@@ -368,7 +368,7 @@ impl Policy {
         let blocked = depth(&mut self.off_limits.iter());
         // The closest rule wins, so a work folder can sit inside a protected one.
         if blocked > approved {
-            return Err(format!("{} belongs to Windows, to another program or to me. I never touch files there.", path.display()));
+            return Err(format!("{} belongs to the system, to another program or to me. I never touch files there.", path.display()));
         }
         Ok((path, approved.is_some()))
     }
@@ -490,8 +490,9 @@ mod tests {
         assert!(q.always.is_some());
         p.remember(&q);
         assert!(allowed(p.check(write("other/new.txt"))));
-        // Case does not matter on Windows.
-        assert!(allowed(p.check(Action::ReadFile { path: root.join("WORK/OLD.TXT") })));
+        // Case does not matter on Windows. Elsewhere it is another folder.
+        let capitals = p.check(Action::ReadFile { path: root.join("WORK/OLD.TXT") });
+        assert!(if cfg!(windows) { allowed(capitals) } else { asks(capitals).always.is_some() });
         // A neighbour with a similar name is a different folder.
         std::fs::create_dir(root.join("work2")).unwrap();
         asks(p.check(write("work2/x.txt")));
@@ -500,13 +501,14 @@ mod tests {
     #[test]
     fn links_do_not_lead_out_of_a_folder() {
         let (_t, root, p) = rig();
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(root.join("work").join("door"))
-            .arg(root.join("system"))
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
+        let (door, to) = (root.join("work").join("door"), root.join("system"));
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(door).arg(to).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, door).unwrap();
         assert!(denied(p.check(Action::ReadFile { path: root.join("work/door/deep") })));
         assert!(denied(p.check(Action::WriteFile { path: root.join("work/door/new.txt"), replace: false })));
     }
@@ -528,9 +530,10 @@ mod tests {
     #[test]
     fn wide_places_are_never_remembered() {
         let (_t, root, p) = rig();
-        assert!(asks(p.check(Action::ListFolder { path: "C:\\".into() })).always.is_none());
+        let top = if cfg!(windows) { "C:\\" } else { "/" };
+        assert!(asks(p.check(Action::ListFolder { path: top.into() })).always.is_none());
         assert!(asks(p.check(Action::ListFolder { path: root })).always.is_none(), "it contains an off-limits folder");
-        assert!(denied(p.check(Action::RunWorker { worker: Worker::Claude, folder: "C:\\".into(), job: "x".into() })));
+        assert!(denied(p.check(Action::RunWorker { worker: Worker::Claude, folder: top.into(), job: "x".into() })));
     }
 
     #[test]

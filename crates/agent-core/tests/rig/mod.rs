@@ -30,6 +30,9 @@ pub fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 fn fake_claude() -> PathBuf {
+    if !cfg!(windows) {
+        return "/none".into(); // coding workers run on Windows only
+    }
     let exe = std::env::current_exe().unwrap();
     let built = exe.ancestors().map(|d| d.join("examples/fake-claude.exe")).find(|p| p.is_file());
     built.expect("cargo test builds examples/fake-claude.rs")
@@ -97,7 +100,8 @@ impl Rig {
     }
 
     pub fn start_service(&mut self) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_mascotd"));
+        // Inside the appliance the service lies in another place than where it was built.
+        let mut c = Command::new(std::env::var_os("MASCOTD").unwrap_or(env!("CARGO_BIN_EXE_mascotd").into()));
         c.arg("serve").envs(self.env.iter().map(|(k, v)| (k, v)));
         self.service = Some(c.spawn().unwrap());
         wait_for("the service", || Client::connect(self.home.path()).is_ok());

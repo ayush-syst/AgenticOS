@@ -1,6 +1,6 @@
 //! The mascot: a small round creature with a lamp. The lamp's colour tells what is going on.
-use eframe::egui::epaint::{CubicBezierShape, PathStroke};
-use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, Vec2, vec2};
+use egui::epaint::{CubicBezierShape, PathStroke};
+use egui::{Color32, Painter, Pos2, Shape, Stroke, Vec2, vec2};
 use std::f32::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,7 +42,11 @@ pub fn draw(p: &Painter, at: Pos2, r: f32, mood: Mood, t: f64, look: Vec2) {
     let wave = |speed: f64| ((t * speed) % 1.0) as f32;
     let hop = if mood.moves() { (wave(0.9) * TAU).sin() * r * 0.04 } else { 0.0 };
     let c = at + vec2(0.0, hop);
-    let oval = |center: Pos2, size: Vec2, color: Color32| p.add(Shape::ellipse_filled(center, size, color));
+    // egui's own ellipse shows corners when it is large.
+    let oval = |center: Pos2, size: Vec2, color: Color32| {
+        let points = (0..72).map(|n| center + size * Vec2::angled(n as f32 * std::f32::consts::TAU / 72.0));
+        p.add(Shape::convex_polygon(points.collect(), color, Stroke::NONE))
+    };
 
     oval(at + vec2(0.0, r * 1.06), vec2(r * 0.75, r * 0.12), Color32::from_black_alpha(45));
     for side in [-1.0, 1.0] {

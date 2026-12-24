@@ -2,6 +2,7 @@
 //! The same program is the window, the service, the installer and the uninstaller.
 use agent_core::client::Client;
 use agent_core::protocol::Request;
+use mascot_ui::CREATE_NO_WINDOW;
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -17,7 +18,6 @@ use windows_registry::CURRENT_USER;
 const NAME: &str = "Mascot";
 const APPS: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Where one installation lives.
 struct Place {

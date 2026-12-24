@@ -49,7 +49,7 @@ Every tool takes a `Permit`. Only the policy engine can make one, for one exact 
 
 - Claude Code runs with `--restricted`: it gets file tools only, inside the chosen folder. It has no shell, no web and none of Ayush's connectors.
 - Our code runs the project's tests, not the worker. New code runs on a copy of the project, at Windows "low integrity". It cannot change Ayush's files, the wallet, the rules or the log. It cannot read the agent's own data.
-- **Known gap:** that new code can still read Ayush's other files and use the internet. The approval card says so. A stronger box is Phase 1 work.
+- **Known gap:** that new code can still read Ayush's other files and use the internet. The approval card says so. A stronger box is a later step of Phase 1.
 - **Known gap:** Claude Code itself runs as a normal program of Ayush's. We rely on its own `--restricted` mode to keep it in the folder.
 
 ## 4. The model adapter
@@ -85,7 +85,7 @@ The agent opens Chrome with a separate profile, so it never touches Ayush's own 
 
 ## 10. Storage is encrypted files
 
-Windows encrypts them for Ayush's Windows account (DPAPI). There is no database, because the data is small. The log is a chain: each line carries the fingerprint of the line before it, so a changed or removed line shows up.
+Windows encrypts them for Ayush's Windows account (DPAPI). For the appliance see entry 17. There is no database, because the data is small. The log is a chain: each line carries the fingerprint of the line before it, so a changed or removed line shows up.
 
 ## 11. The window is Rust (egui)
 
@@ -142,6 +142,40 @@ When Claude Code finishes work in this project, a hook runs `cargo test`. If a t
 - **No license yet.** So nobody may reuse the code. People can only read it.
 - **The final name comes later.** "Mascot OS" is a placeholder.
 
+## 17. Phase 1 starts on Linux, as scaffolding only
+
+**This is not "completely ours".** Everything that Ayush sees and uses in the appliance is our Rust program. The kernel below it is Linux, which other people wrote. It is a scaffold: we stand on it while we build, and it goes away when our own core can carry the weight (Phase 2).
+
+What we compared on 24 December 2026:
+
+| Base | Good | Bad for this step |
+|---|---|---|
+| **Redox** (Rust OS) | A real microkernel in Rust, active, with its own programs and screen | Last numbered release: 0.9, from 2024. Building it needs a Linux container on this laptop. Our program would need its special tools and libraries. Graphics and hardware support are early |
+| **Asterinas** (Rust kernel that understands Linux programs) | Rust, active, runs normal Linux programs | Young, and made for servers in virtual machines. It comes as a 1.4 GB test system or a Docker build |
+| **Motor OS, Theseus, Hermit and others** (Rust) | Interesting ideas | Made for cloud machines or research. No screen and keyboard for a person |
+| **Nothing below us** (Rust straight on UEFI) | Completely ours from the first day | Months of work on drivers, memory and network before the mascot can even ask a question |
+| **A small Linux kernel** | Works today, in QEMU and on real laptops. Drivers for Wi-Fi, sound and sleep exist for later steps | Not ours, and not Rust |
+
+**Chosen: a ready-made Linux kernel, and nothing else from Linux.** There is no Linux distribution in the image: no login, no command line, no desktop, no package manager and no other program.
+
+| Part of the image | Whose |
+|---|---|
+| The loader that the firmware starts (`crates/os-boot`) | Ours, Rust |
+| The kernel and its few drivers for screen, keyboard, mouse and power button | Linux, taken unchanged from Alpine Linux 3.25 |
+| The first process, the drawing on the screen, the window, the manager, the wallet, the rules (`crates/os-shell` and the shared core) | Ours, Rust, one program |
+
+**Why the way out stays open.** Our program asks the kernel for simple things only: files, processes, the screen's memory and key presses. It is one file with no outside libraries. Asterinas understands the same calls, and our own kernel only has to offer this short list. So the kernel can be changed later without a new agent.
+
+**One core, two systems.** The Windows app and the appliance use the same code for the manager, rules, wallet, storage, tools and window. Only the parts that talk to the system exist twice, in small files named `windows.rs` and `linux.rs`.
+
+**The kernel's license** is the GPL version 2. If we ever give the image to other people, we must also offer the kernel's source code. We do not give it to anybody now.
+
+What the appliance does not protect yet:
+
+- The data is encrypted with a key that is only in memory. Nothing is saved on a disk, so it forgets everything when it turns off.
+- The window and the service run as the same normal user, not as root. They are not walled off from each other.
+- The image is not signed.
+
 ## Needs Ayush
 
-- **Merging pull request 1.** Ayush said not to merge it yet.
+Nothing right now.

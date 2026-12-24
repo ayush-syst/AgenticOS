@@ -1,0 +1,185 @@
+//! Builds the appliance's disk image: a file for a virtual machine. It never touches a real disk.
+//! Inside is one FAT partition with our loader, the kernel and one archive that the kernel
+//! unpacks into memory.
+use fatfs::{FileSystem, FormatVolumeOptions, FsOptions};
+use std::error::Error;
+use std::io::{Cursor, Write};
+use std::path::Path;
+use std::{env, fs};
+
+/// The drivers for a virtual machine: screen, keyboard and mouse, power button.
+const DRIVERS: [&str; 5] = ["simpledrm", "evdev", "psmouse", "virtio_input", "button"];
+const BLOCK: usize = 512;
+/// The partition starts at 1 MB, as usual.
+const START: usize = 2048 * BLOCK;
+
+/// Name and code.
+type Drivers = Vec<(String, Vec<u8>)>;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let [out, loader, kernel, drivers, init, more @ ..] = &args[..] else {
+        return Err("Use: os-image OUT.img LOADER.efi KERNEL DRIVERS-FOLDER INIT [MORE-FILES ...]".into());
+    };
+    if fs::metadata(out).is_ok_and(|m| !m.is_file()) {
+        return Err(format!("{out} is not a normal file.").into()); // never a disk
+    }
+    let mut a = Archive::default();
+    a.folder("dev");
+    a.add("dev/console", 0o020600, (5, 1), &[]);
+    a.folder("modules");
+    for (n, (name, code)) in load_order(Path::new(drivers))?.iter().enumerate() {
+        println!("driver {name}");
+        a.file(&format!("modules/{n:02}-{name}.ko"), 0o600, code);
+    }
+    a.file("init", 0o755, &fs::read(init)?);
+    for f in more {
+        let name = Path::new(f).file_name().ok_or("no file name")?.to_string_lossy();
+        a.file(&name, 0o755, &fs::read(f)?);
+    }
+    let files = [("efi/boot/bootx64.efi", fs::read(loader)?), ("mascot/kernel", fs::read(kernel)?), ("mascot/initrd", a.finish())];
+    let image = disk(&files)?;
+    fs::write(out, &image)?;
+    println!("{out}: {} MB", image.len() / 1_000_000);
+    Ok(())
+}
+
+/// The drivers we want and what they need, in the order in which the kernel can take them.
+fn load_order(folder: &Path) -> Result<Drivers, Box<dyn Error>> {
+    let list = fs::read_to_string(folder.join("modules.dep"))?;
+    let mut out: Drivers = vec![];
+    for wanted in DRIVERS {
+        // "a.ko: b.ko c.ko" says that a needs b and c, and c comes first.
+        let line = list.lines().filter_map(|l| l.split_once(':')).find(|(file, _)| driver_name(file) == wanted);
+        let (file, needs) = line.ok_or_else(|| format!("There is no driver {wanted}."))?;
+        for file in needs.split_whitespace().rev().chain([file]) {
+            let name = driver_name(file);
+            if out.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            out.push((name, fs::read(folder.join(file)).map_err(|e| format!("{file}: {e}"))?));
+        }
+    }
+    Ok(out)
+}
+
+fn driver_name(file: &str) -> String {
+    file.rsplit('/').next().and_then(|f| f.split('.').next()).unwrap_or_default().replace('-', "_")
+}
+
+/// The kernel's own archive format, "newc" of cpio.
+#[derive(Default)]
+struct Archive {
+    bytes: Vec<u8>,
+    count: usize,
+}
+
+impl Archive {
+    fn folder(&mut self, name: &str) {
+        self.add(name, 0o040755, (0, 0), &[]);
+    }
+
+    fn file(&mut self, name: &str, mode: usize, data: &[u8]) {
+        self.add(name, 0o100000 | mode, (0, 0), data);
+    }
+
+    /// Everything belongs to root and has no time, so the same input gives the same image.
+    fn add(&mut self, name: &str, mode: usize, device: (usize, usize), data: &[u8]) {
+        self.count += 1;
+        self.bytes.extend(b"070701");
+        for n in [self.count, mode, 0, 0, 1, 0, data.len(), 0, 0, device.0, device.1, name.len() + 1, 0] {
+            self.bytes.extend(format!("{n:08x}").bytes());
+        }
+        self.bytes.extend(name.bytes());
+        self.bytes.push(0);
+        self.fill();
+        self.bytes.extend(data);
+        self.fill();
+    }
+
+    fn fill(&mut self) {
+        self.bytes.resize(self.bytes.len().next_multiple_of(4), 0);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.add("TRAILER!!!", 0, (0, 0), &[]);
+        self.bytes
+    }
+}
+
+/// A whole disk with one partition for UEFI firmware.
+fn disk(files: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let size = files.iter().map(|f| f.1.len()).sum::<usize>() * 21 / 20 + 4_000_000;
+    let blocks = size.div_ceil(BLOCK);
+    let mut image = vec![0; START + blocks * BLOCK];
+    // The partition table: one entry of the type "EFI system". The old way to give a place
+    // (cylinder, head, sector) is not used, so it has the largest number.
+    let mut entry = vec![0x00, 0xFE, 0xFF, 0xFF, 0xEF, 0xFE, 0xFF, 0xFF];
+    entry.extend(((START / BLOCK) as u32).to_le_bytes());
+    entry.extend((blocks as u32).to_le_bytes());
+    image[446..462].copy_from_slice(&entry);
+    image[510..512].copy_from_slice(&[0x55, 0xAA]);
+
+    let mut part = Cursor::new(&mut image[START..]);
+    fatfs::format_volume(&mut part, FormatVolumeOptions::new().volume_label(*b"MASCOT     "))?;
+    part.set_position(0);
+    let fat = FileSystem::new(part, FsOptions::new())?;
+    for (path, data) in files {
+        for (n, _) in path.match_indices('/') {
+            fat.root_dir().create_dir(&path[..n])?;
+        }
+        let mut f = fat.root_dir().create_file(path)?;
+        f.write_all(data)?;
+        f.flush()?;
+    }
+    fat.unmount()?;
+    Ok(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn the_files_can_be_read_back_from_the_image() {
+        let big: Vec<u8> = (0..3_000_000u32).map(|n| n as u8).collect();
+        let mut image = disk(&[("efi/boot/bootx64.efi", b"loader".to_vec()), ("mascot/kernel", big.clone())]).unwrap();
+        assert_eq!((image[450], &image[510..512]), (0xEF, &[0x55, 0xAA][..]));
+        let fat = FileSystem::new(Cursor::new(&mut image[START..]), FsOptions::new()).unwrap();
+        let read = |name| {
+            let mut v = vec![];
+            fat.root_dir().open_file(name).unwrap().read_to_end(&mut v).unwrap();
+            v
+        };
+        assert_eq!(read("EFI/BOOT/BOOTX64.EFI"), b"loader");
+        assert!(read("mascot/kernel") == big);
+    }
+
+    #[test]
+    fn the_archive_has_the_kernels_format() {
+        let mut a = Archive::default();
+        a.file("init", 0o755, b"hello");
+        let all = a.finish();
+        assert_eq!(&all[..6], b"070701");
+        assert_eq!(&all[14..22], b"000081ed", "a file that can run");
+        assert_eq!(&all[54..62], b"00000005", "its size");
+        assert_eq!(&all[110..115], b"init\0");
+        assert_eq!(&all[116..121], b"hello");
+        assert_eq!(&all[124..130], b"070701", "the next one starts at a multiple of 4");
+    }
+
+    #[test]
+    fn drivers_come_after_what_they_need_and_only_once() {
+        let t = env::temp_dir().join(format!("os-image-{}", std::process::id()));
+        fs::create_dir_all(t.join("k")).unwrap();
+        let list = "k/drm.ko:\nk/helper.ko: k/drm.ko\nk/simpledrm.ko: k/helper.ko k/drm.ko\nk/evdev.ko:\nk/psmouse.ko:\nk/virtio_input.ko:\nk/button.ko: k/drm.ko\n";
+        fs::write(t.join("modules.dep"), list).unwrap();
+        for name in ["drm", "helper", "simpledrm", "evdev", "psmouse", "virtio_input", "button"] {
+            fs::write(t.join(format!("k/{name}.ko")), name).unwrap();
+        }
+        let order: Vec<_> = load_order(&t).unwrap().into_iter().map(|d| d.0).collect();
+        fs::remove_dir_all(&t).unwrap();
+        assert_eq!(order, ["drm", "helper", "simpledrm", "evdev", "psmouse", "virtio_input", "button"]);
+    }
+}
