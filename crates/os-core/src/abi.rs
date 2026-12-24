@@ -15,6 +15,8 @@ numbers! {
     call: u64 {
         /// (code): this program is done.
         END = 0,
+        /// (address or 0): this thread is done. The kernel writes a zero (4 bytes) there and wakes
+        /// who sleeps on it. So others learn when its stack is free.
         END_THREAD = 1,
         /// (handle)
         CLOSE = 2,
@@ -78,6 +80,12 @@ numbers! {
         INTERRUPT = 31,
         /// (program) -> so many billionths of a second it had the processor
         RAN = 32,
+        /// (address, bytes, first command): a call from outside of these addresses is not for us. The
+        /// thread goes on at this command instead, on its helper's stack, with the address to go
+        /// back to in `rcx`, the old stack in `r11`, and all other registers as they were.
+        HELPER = 33,
+        /// (end of the stack): the helper's stack for this thread. 0: its calls are for us.
+        HELPER_STACK = 34,
     }
 }
 

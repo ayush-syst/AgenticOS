@@ -74,6 +74,7 @@ pub fn from_program(m: &Moment) -> ! {
     let ran = &thread.program.ran;
     ran.set(ran.get() + nanos().saturating_sub(s.since));
     match m.number {
+        CALL if to_helper(thread) => {}
         CALL => {
             if let Some(answer) = calls::run(s)
                 && let Some(thread) = s.threads.get_mut(&s.current)
@@ -86,6 +87,18 @@ pub fn from_program(m: &Moment) -> ! {
         _ => s.turn_over = true,
     }
     s.go_on()
+}
+
+/// A call that is for the helper in the same program. See `abi::call::HELPER`.
+fn to_helper(t: &mut Thread) -> bool {
+    let helper = t.program.helper.take();
+    t.program.helper.set(helper.clone());
+    let Some((_, first)) = helper.filter(|(ours, _)| t.helper != 0 && !ours.contains(&t.moment.at)) else { return false };
+    t.moment.registers[12] = t.moment.at; // rcx
+    t.moment.registers[4] = t.moment.stack; // r11
+    t.moment.at = first;
+    t.moment.stack = t.helper;
+    true
 }
 
 impl System {
@@ -142,7 +155,7 @@ impl System {
             }
         }
         p.threads.set(p.threads.get() + 1);
-        self.threads.insert(self.last, Thread { program: p.clone(), moment, fpu: Box::new(Fpu::new()), own, pause: None });
+        self.threads.insert(self.last, Thread { program: p.clone(), moment, fpu: Box::new(Fpu::new()), own, helper: 0, pause: None });
         self.ready.push_back(self.last);
         Ok(self.last.into())
     }

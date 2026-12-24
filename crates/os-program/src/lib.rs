@@ -5,6 +5,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU32, Ordering};
 use os_core::abi::{self, Ended, GIFTS, MESSAGE, Wait, error, news, right};
@@ -26,10 +27,13 @@ macro_rules! ask {
 
 pub mod clients;
 pub mod disk;
+pub mod files;
 pub mod input;
+pub mod linux;
 pub mod machine;
 pub mod manager;
 pub mod picture;
+pub mod tree;
 pub mod virtio;
 
 pub type Answer<T = u64> = Result<T, i64>;
@@ -173,7 +177,7 @@ pub unsafe fn unmap(at: *mut u8, size: usize) -> Answer<()> {
 }
 
 /// Where a new program lies, in its own addresses.
-const PROGRAM: u64 = 0x1_0000_0000;
+pub const PROGRAM: u64 = 0x1_0000_0000;
 const STACK: usize = 256 << 10;
 
 /// Starts another program from its file. It gets this one handle, and nothing else.
@@ -202,12 +206,43 @@ pub fn start(name: &str, file: &[u8], limit: usize, gift: Handle) -> Answer<Hand
     Ok(p)
 }
 
+/// Ends a program at once.
+pub fn stop(p: &Handle) -> Answer {
+    ask!(STOP, p.0)
+}
+
 /// Waits until the program is over.
 pub fn ended(p: &Handle) -> Answer<Ended> {
     wait(&mut [Wait { handle: p.0, want: news::ENDED, got: 0 }], abi::NEVER)?;
     let mut how = Ended::default();
     ask!(ENDED, p.0, &raw mut how)?;
     Ok(how)
+}
+
+/// Only one thread at a time gets what is inside. The others sleep.
+pub struct Lock<T>(AtomicU32, UnsafeCell<T>);
+// SAFETY: see above.
+unsafe impl<T: Send> Sync for Lock<T> {}
+
+impl<T> Lock<T> {
+    pub const fn new(inside: T) -> Lock<T> {
+        Lock(AtomicU32::new(0), UnsafeCell::new(inside))
+    }
+
+    pub fn with<A>(&self, what: impl FnOnce(&mut T) -> A) -> A {
+        // 0: free, 1: taken, 2: taken, and somebody sleeps.
+        if self.0.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            while self.0.swap(2, Ordering::Acquire) != 0 {
+                let _ = ask!(SLEEP_ON, self.0.as_ptr(), 2, abi::NEVER);
+            }
+        }
+        // SAFETY: we have the lock.
+        let answer = what(unsafe { &mut *self.1.get() });
+        if self.0.swap(0, Ordering::Release) == 2 {
+            let _ = ask!(WAKE, self.0.as_ptr(), 1);
+        }
+        answer
+    }
 }
 
 /// The serial line, for `say!`.
@@ -266,38 +301,18 @@ macro_rules! program {
 mod own {
     use super::*;
     use core::alloc::{GlobalAlloc, Layout};
-    use core::cell::UnsafeCell;
     use os_core::heap::Heap;
 
     /// For all small and large pieces. A page takes memory only after its first use.
     const AT: usize = 0x20_0000_0000;
     const SIZE: usize = 64 << 30;
 
-    struct Pieces(AtomicU32, UnsafeCell<Heap>);
-    // SAFETY: only one thread gets behind the lock.
-    unsafe impl Sync for Pieces {}
-
-    impl Pieces {
-        fn with<T>(&self, what: impl FnOnce(&mut Heap) -> T) -> T {
-            // 0: free, 1: taken, 2: taken, and somebody sleeps.
-            if self.0.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
-                while self.0.swap(2, Ordering::Acquire) != 0 {
-                    let _ = ask!(SLEEP_ON, self.0.as_ptr(), 2, abi::NEVER);
-                }
-            }
-            // SAFETY: we have the lock.
-            let answer = what(unsafe { &mut *self.1.get() });
-            if self.0.swap(0, Ordering::Release) == 2 {
-                let _ = ask!(WAKE, self.0.as_ptr(), 1);
-            }
-            answer
-        }
-    }
+    struct Pieces(Lock<Heap>);
 
     // SAFETY: the kernel puts memory at all these addresses.
     unsafe impl GlobalAlloc for Pieces {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            self.with(|heap| {
+            self.0.with(|heap| {
                 let more = |at: usize, _| {
                     at > AT || {
                         let Ok(m) = ask!(MEMORY, SIZE) else { return false };
@@ -313,12 +328,12 @@ mod own {
 
         unsafe fn dealloc(&self, piece: *mut u8, layout: Layout) {
             // SAFETY: it comes from `alloc`.
-            self.with(|heap| unsafe { heap.give(piece, layout) })
+            self.0.with(|heap| unsafe { heap.give(piece, layout) })
         }
     }
 
     #[global_allocator]
-    static PIECES: Pieces = Pieces(AtomicU32::new(0), UnsafeCell::new(Heap::new(AT, AT + SIZE)));
+    static PIECES: Pieces = Pieces(Lock::new(Heap::new(AT, AT + SIZE)));
 
     #[panic_handler]
     fn panicked(info: &core::panic::PanicInfo) -> ! {

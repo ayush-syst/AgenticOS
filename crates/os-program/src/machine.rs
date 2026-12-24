@@ -96,6 +96,42 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// The date and time of the computer's own clock, in seconds since 1970. It goes on without power.
+    pub fn date(&self) -> Answer<u64> {
+        let ports = self.ports(0x70, 2)?;
+        let get = |n: u32| {
+            ports.set(0, 1, n);
+            ports.get(1, 1) as u8
+        };
+        // It changes its numbers one after the other, so two looks must be the same.
+        let look = || [0, 2, 4, 7, 8, 9, 0x0B].map(get);
+        let mut last = look();
+        for _ in 0..100_000 {
+            let new = look();
+            if new == last && get(0x0A) & 0x80 == 0 {
+                return Ok(seconds(new));
+            }
+            last = new;
+        }
+        Err(os_core::abi::error::TIME)
+    }
+}
+
+/// Seconds, minutes, hours, day, month, year without the century, and how these are written.
+fn seconds([s, m, h, day, month, year, how]: [u8; 7]) -> u64 {
+    let n = |b: u8| u64::from(if how & 4 == 0 { (b >> 4) * 10 + (b & 15) } else { b });
+    let mut hour = n(h & 0x7F);
+    if how & 2 == 0 {
+        hour = hour % 12 + if h & 0x80 != 0 { 12 } else { 0 };
+    }
+    let (year, month) = (2000 + n(year), n(month));
+    // The year begins in March here, so the day that some years have more is the last one.
+    let (y, late) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * late + 2) / 5 + n(day) - 1 - 719_468;
+    ((days * 24 + hour) * 60 + n(m)) * 60 + n(s)
+}
+
 /// The two ports that lead to the settings of all PCI devices.
 pub struct Pci(Ports);
 
@@ -236,5 +272,18 @@ impl Pci {
         let memory = m.device(place, size.next_multiple_of(PAGE as u64)).ok()?;
         let (shared, at) = m.shared(crate::virtio::SHARED).ok()?;
         Some((vec![memory, event, shared], [common.1.into(), notify.1.into(), factor.into(), own.1.into(), at]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_right() {
+        assert_eq!(seconds([0, 0, 0, 1, 1, 0, 6]), 946_684_800, "the year 2000");
+        assert_eq!(seconds([0x59, 0x59, 0x23, 0x29, 0x02, 0x24, 2]), 1_709_251_199, "29 February 2024");
+        assert_eq!(seconds([5, 30, 0x80 | 12, 25, 12, 26, 4]), 1_798_201_805, "noon");
+        assert_eq!(seconds([5, 30, 12, 25, 12, 26, 4]), 1_798_158_605, "midnight");
     }
 }

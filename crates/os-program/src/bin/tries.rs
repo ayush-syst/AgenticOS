@@ -65,7 +65,7 @@ fn begin(from: Handle) {
     let machine = m.handles.remove(0);
     the_machine(&machine);
     let screen = m.handles.pop().zip(form(&m.bytes));
-    let mut manager = Manager::new(machine, screen, me);
+    let mut manager = Manager::new(machine, None, screen, me);
     manager.open = true;
     let (p, side) = child(me, "try drivers", 64 * MB, vec![]);
     manager.serve(side, &["disk0", "disk1", "disk7", "keys0", "mouse0", "screen0"]);
@@ -705,7 +705,7 @@ fn wrong_calls(_: &[u8]) {
     let odd = [0, 1, 7, a.0.into(), m.0.into(), event, log().into(), 4096, 0x1_0000_0000, 0x7FFF_FFFF_FFFF, 0x8000_0000_0000, 0xFFFF_8000_0010_0000, u64::MAX - 7, u64::MAX];
     // Every call with odd numbers at every place. Not those that end or change this program itself,
     // and nothing that waits for ever.
-    let calls = (0..60).filter(|n| ![call::END, call::END_THREAD, call::CLOSE, call::WAIT, call::SLEEP_ON, call::UNMAP, call::PROTECT, call::MAP, call::THREAD, call::OWN_DATA, call::SAY, call::STOP, call::RECEIVE, call::CHANNEL, call::ENDED].contains(n));
+    let calls = (0..60).filter(|n| ![call::END, call::END_THREAD, call::CLOSE, call::WAIT, call::SLEEP_ON, call::UNMAP, call::PROTECT, call::MAP, call::THREAD, call::OWN_DATA, call::SAY, call::STOP, call::RECEIVE, call::CHANNEL, call::ENDED, call::HELPER, call::HELPER_STACK].contains(n));
     let mut next = 1u64;
     for what in calls.chain([u64::MAX, 1 << 32]) {
         for _ in 0..300 {
@@ -726,6 +726,9 @@ fn wrong_calls(_: &[u8]) {
         assert_eq!(raw(call::RECEIVE, &[a.0.into(), at, 100, at, 8, at]), Err(error::ADDRESS), "{at:x}");
         assert!(raw(call::MAP, &[0, m.0.into(), 0, at | 1, PAGE as u64, 1]).is_err());
         assert!(raw(call::THREAD, &[at | 1 << 63, at, 0, 0]).is_err());
+        assert_eq!(raw(call::HELPER, &[4096, 4096, at | 1 << 63]), Err(error::ADDRESS), "{at:x}");
+        assert_eq!(raw(call::HELPER, &[at | 1 << 62, 4096, 0]), Err(error::ADDRESS), "{at:x}");
+        assert!(raw(call::HELPER_STACK, &[at | 1 << 63]).is_err());
     }
     assert_eq!(raw(call::WAIT, &[0, 65, 0]), Err(error::VALUE));
     assert_eq!(raw(call::MAP, &[0, m.0.into(), 0, 0, 2 * PAGE as u64, 1]), Err(error::VALUE), "more than there is");
@@ -778,6 +781,23 @@ fn threads(_: &[u8]) {
     let from = now();
     assert_eq!(raw(call::SLEEP_ON, &[COUNT.as_ptr() as u64, COUNT.load(SeqCst).into(), from + 20_000_000]), Err(error::TIME));
     assert!(now() >= from + 20_000_000);
+    // The kernel says when a thread is gone. A wrong place for that harms nobody.
+    static GONE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+    const PLACES: [u64; 5] = [0, 1, 8, 0xFFFF_8000_0010_0000, u64::MAX - 3];
+    extern "efiapi" fn goes(n: u64) -> ! {
+        let at = PLACES[n as usize];
+        let _ = raw(call::END_THREAD, &[if n < 2 { GONE.as_ptr() as u64 + at } else { at }]);
+        unreachable!()
+    }
+    let stack = memory(PAGE).unwrap();
+    let top = map(&stack, PAGE, right::READ | right::WRITE).unwrap() as u64 + PAGE as u64;
+    for n in 0..PLACES.len() as u64 {
+        GONE.store(1, SeqCst);
+        raw(call::THREAD, &[goes as *const () as u64, top, n, 0]).unwrap();
+        let hears = raw(call::SLEEP_ON, &[GONE.as_ptr() as u64, 1, now() + SECOND / 20]);
+        // It can be gone before we sleep.
+        assert_eq!((hears != Err(error::TIME), GONE.load(SeqCst)), (n == 0, u32::from(n != 0)), "{n} {hears:?}");
+    }
 }
 
 fn all_comes_back(me: &[u8]) {

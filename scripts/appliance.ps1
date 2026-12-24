@@ -171,7 +171,7 @@ if (-not (Get-Brain)) { throw 'The tests need the planning model: lfm3:1.7b in O
 $env:MASCOT_MODEL = $brain
 
 # Test 8: the tests of the shared core inside the appliance, and crashes of the window and the service.
-$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell', 'voice', 'thinker' | ForEach-Object { '-p', $_ }
+$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell', 'os-program', 'voice', 'thinker' | ForEach-Object { '-p', $_ }
 $built = Run cargo test --locked --release @core --target $linux --no-run --message-format=json | ForEach-Object { try { $_ | ConvertFrom-Json } catch {} } | Where-Object executable
 $inside = "$out\inside"
 if (Test-Path $inside) { Remove-Item $inside -Recurse -Force }
@@ -189,13 +189,17 @@ New-Image large.update ($now + 86402) "target\$linux\release\os-shell" @("$out\e
 
 # Phase 2: our own kernel without Linux, and the same one with mistakes on purpose.
 Run cargo build --locked --release -p os-program --target x86_64-unknown-uefi
-foreach ($kind in 'core', 'tries') {
+foreach ($kind in 'tries', 'core') {
   $features = if ($kind -eq 'tries') { @('--features', 'tries') } else { @() }
   Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi @features
   $program = if ($kind -eq 'tries') { 'tries' } else { 'first' }
   $uefi = 'target\x86_64-unknown-uefi\release'
   Run cargo run --locked --release -q -p os-image '--' "$out\$kind.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\$program.efi"
 }
+# The rules, the storage and the wallet on our own kernel: the same files as above.
+$ours = Get-ChildItem $inside | Where-Object Name -match '^test-(linux|policy_engine|storage|wallet_service)-' | ForEach-Object FullName
+Run cargo run --locked --release -q -p os-image '--' "$out\ours.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\inside.efi" @ours
+$env:MASCOT_OURS = "$PWD\$out\ours.img"
 $env:MASCOT_CORE = "$PWD\$out\core.img"
 $env:MASCOT_TRIES = "$PWD\$out\tries.img"
 
