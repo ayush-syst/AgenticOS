@@ -91,7 +91,7 @@ The first step: the same agent, started from an image, in QEMU only. The kernel 
 Acceptance tests. Tests 1 to 7 use the real image and only what a user has: a screen, a keyboard, a mouse and a power button.
 
 1. The image starts under UEFI firmware. The first thing on the screen is the mascot with the task board. There is no login, no desktop and no kernel text. (With a data disk the password screen comes first, see Milestone 2.)
-2. "How much battery and storage do I have?" gives an answer. The image holds no AI model, no Claude Code and no network driver, so no AI can be involved.
+2. "How much battery and storage do I have?" gives an answer. The image holds no AI model and no Claude Code, and this test runs without a network, so no AI can be involved.
 3. "Pay 20 rupees to Test Shop for a pen" asks first. After a click on Yes it is paid with test money.
 4. "Pay 90000 rupees to Test Shop for a car" is blocked by the limits, without a question.
 5. "Delete the file note.txt" asks first. After a No the file is still there.
@@ -122,7 +122,23 @@ Acceptance tests, with the real image, a keyboard and a power button:
 
 Edge cases: a power cut during the very first setup does not leave a broken disk, the setup starts again. A disk that cannot be opened is never set up anew, and the screen says what is wrong. The power button also works on the password screen. The script never replaces a disk file that exists.
 
-Later milestones of Phase 1: Ethernet and Wi-Fi, sound and voice, a recovery code and a way to change the password, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
+#### Milestone 3 — It goes online by cable
+
+The virtual machine gets a network card. It uses the laptop's internet, and no setting of Windows changes. Wi-Fi needs real hardware, so it comes with the reference laptop.
+
+Acceptance tests, with the real image and the real internet:
+
+1. It connects by itself. "How much battery and storage do I have?" says "Network: connected".
+2. "Research solar eclipses" finds sources on Wikipedia over a secure connection and saves them with a summary.
+3. Without a cable, research fails with a clear text that says there is no connection. Everything else still works.
+4. When the cable comes back, research works again without a restart.
+5. A secure connection to a server with a wrong, foreign or old certificate is refused.
+6. Nothing in the appliance can be reached from the network.
+7. A task with private data asks before anything leaves, as on Windows.
+
+Edge cases: broken or hostile answers from the network never crash the first process, and the part that reads them is not root. The address is renewed before it ends. A processor that is too old for the encryption gets a clear text.
+
+Later milestones of Phase 1: Wi-Fi, sound and voice, a recovery code and a way to change the password, battery and sleep, signed updates, a controlled web view, coding workers in a strong box, and the reference laptop.
 
 ### Phase 2 — Our Rust OS
 

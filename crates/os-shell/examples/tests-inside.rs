@@ -12,6 +12,12 @@ fn main() {
     use os_shell::init;
     use std::process::exit;
 
+    if std::env::args().nth(1).as_deref() == Some("get-address") {
+        if os_shell::net::get_address(std::env::args().nth(2)).is_err() {
+            exit(1);
+        }
+        return;
+    }
     if std::process::id() != 1 {
         eprintln!("This runs only inside the appliance.");
         exit(1);
@@ -49,6 +55,7 @@ mod inside {
             failed.push("there are no tests in this image".into());
         }
         failed.extend(crashes().err());
+        failed.extend(closed().err());
         if failed.is_empty() { Ok(()) } else { Err(failed.join(", ")) }
     }
 
@@ -75,6 +82,34 @@ mod inside {
             return Err("a crash of the service ended the window".into());
         }
         Ok(())
+    }
+
+    /// Online, and with the window and the service running, nothing waits for calls from outside.
+    fn closed() -> Result<(), String> {
+        println!("INSIDE: nothing can be reached from the network");
+        let start = Instant::now();
+        let read = |what: &str| fs::read_to_string(format!("/proc/net/{what}")).unwrap_or_default();
+        while !read("route").lines().any(|l| l.split_whitespace().nth(1) == Some("00000000")) {
+            if start.elapsed() > Duration::from_secs(20) {
+                return Err("there is no network in this test".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut own = 0;
+        for kind in ["tcp", "tcp6", "udp", "udp6", "raw", "raw6"] {
+            for line in read(kind).lines().skip(1) {
+                // Number, own address, other address, state. "0A" waits for calls.
+                let parts: Vec<_> = line.split_whitespace().take(4).collect();
+                if kind.starts_with("tcp") && parts.get(3) != Some(&"0A") {
+                    continue;
+                }
+                if !parts.get(1).is_some_and(|a| a.starts_with("0100007F:")) {
+                    return Err(format!("{kind}: {line} can be reached"));
+                }
+                own += 1;
+            }
+        }
+        if own == 0 { Err("the service does not wait for the window".into()) } else { Ok(()) }
     }
 
     fn kill(id: u32) {

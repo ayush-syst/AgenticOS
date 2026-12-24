@@ -161,7 +161,7 @@ What we compared on 24 December 2026:
 | Part of the image | Whose |
 |---|---|
 | The loader that the firmware starts (`crates/os-boot`) | Ours, Rust |
-| The kernel and its few drivers for screen, keyboard, mouse, power button and the data disk | Linux, taken unchanged from Alpine Linux 3.25 |
+| The kernel and its few drivers for screen, keyboard, mouse, power button, network and the data disk | Linux, taken unchanged from Alpine Linux 3.25 |
 | The first process, the drawing on the screen, the window, the manager, the wallet, the rules (`crates/os-shell` and the shared core) | Ours, Rust, one program |
 
 **Why the way out stays open.** Our program asks the kernel for simple things only: files, processes, the screen's memory and key presses. It is one file with no outside libraries. Asterinas understands the same calls, and our own kernel only has to offer this short list. So the kernel can be changed later without a new agent.
@@ -194,6 +194,21 @@ What it does not protect:
 - It cannot tell when somebody changes the encrypted bytes, or puts back an older copy of the file. The agent's own files and the log do show changed bytes.
 - While the appliance runs, the keys are in its memory. Windows, or a program on this laptop, could read them there.
 - A short password can be guessed. The screen asks for at least 8 letters and recommends three or four words.
+
+## 19. The appliance goes online by cable
+
+| Question | Decision | Why |
+|---|---|---|
+| How does the virtual machine reach the internet? | Through QEMU's own small router | QEMU passes on what goes out, like any program in Windows. No setting of Windows changes and no administrator is needed. Nobody can call in from outside |
+| Who asks for the address (DHCP)? | Our own code, about 150 lines (`crates/os-shell/src/dhcp.rs`) | The image holds no Linux programs. The question tells the network nothing except the number of the network card |
+| Who reads the answers? | A process with no rights. It gives one short line to the first process, which checks it again and sets the address | What comes from a network is from strangers, and root must not read it |
+| Who encrypts the connections? | `rustls`, with the encryption of `graviola`. Both are Rust libraries by the same people. `graviola` contains machine code from Amazon's `s2n-bignum` that is mathematically proven | The usual choices need a C compiler for Linux, which this laptop does not have. **Weak point:** `graviola` is young. We change it when a better-tested one builds here |
+| Whom do we trust? | Mozilla's list of certificate offices, inside our program. A certificate that is old, foreign or for another name is refused | The same list as Firefox. Windows has its own, so the Windows app keeps using that |
+| Who can call this computer? | Nobody. Only our own service waits for calls, and only from inside. A test checks this. It does not answer a "ping" and does not use IPv6 | What is not open cannot be attacked |
+
+**Know this about the virtual machine:** QEMU's router also leads to programs on this laptop that wait for calls from the laptop only. Our program never calls them. Before the appliance shows web pages, those addresses must be blocked.
+
+The encryption needs a processor with AVX2, from about 2014 or later. An older one gets a clear text, and everything without the internet still works.
 
 ## Needs Ayush
 

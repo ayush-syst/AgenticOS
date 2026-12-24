@@ -135,8 +135,8 @@ pub static SKILLS: [Skill; 14] = [
     Skill { name: "Answer", example: "What can you do?", may: &[], cost: FREE, can_fail: "", tests: &["simple_commands_never_call_claude_code_or_any_model"] },
 ];
 
-/// The appliance has no other programs and no network yet, so these can't work there.
-const NEED_WINDOWS: [&str; 4] = ["Make a project", "Research a topic", "Use Chrome", "Open an app"];
+/// The appliance has no other programs yet, so these can't work there.
+const NEED_WINDOWS: [&str; 3] = ["Make a project", "Use Chrome", "Open an app"];
 
 pub fn card(i: &Intent) -> &'static Skill {
     use Intent::*;

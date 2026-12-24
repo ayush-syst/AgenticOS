@@ -82,6 +82,12 @@ pub fn in_memory_only(_: &Path) -> bool {
     false
 }
 
+pub fn online() -> bool {
+    let mut flags = 0;
+    // SAFETY: the call writes one number.
+    unsafe { InternetGetConnectedState(&mut flags, 0) != 0 }
+}
+
 /// Battery, storage, memory, network and running programs, one per line.
 pub fn info() -> Vec<String> {
     let gb = |b: u64| format!("{:.0} GB", b as f64 / 1e9);
@@ -102,8 +108,7 @@ pub fn info() -> Vec<String> {
         if GlobalMemoryStatusEx(&mut m) != 0 {
             out.push(format!("Memory: {}% in use of {}", m.dwMemoryLoad, gb(m.ullTotalPhys)));
         }
-        let mut flags = 0;
-        out.push(format!("Network: {}", if InternetGetConnectedState(&mut flags, 0) != 0 { "connected" } else { "not connected" }));
+        out.push(format!("Network: {}", if online() { "connected" } else { "not connected" }));
         let mut ids = [0u32; 4096];
         let mut used = 0;
         if EnumProcesses(ids.as_mut_ptr(), size_of_val(&ids) as u32, &mut used) != 0 {

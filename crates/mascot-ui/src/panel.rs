@@ -619,10 +619,6 @@ impl App {
         }
 
         title(ui, "What leaves this computer");
-        if self.full {
-            ui.label("Nothing. This system has no network yet.");
-            return;
-        }
         for line in [
             "Coding jobs: your words and the files in that folder go to Anthropic (Claude Code) or OpenAI (Codex). I ask each time.",
             "Research: your topic goes to Wikipedia.",
@@ -630,7 +626,13 @@ impl App {
             "An online planning model, only if you connect one: your request, and the text of the pages and files it works on.",
             "Nothing else. No usage data is collected.",
         ] {
-            ui.label(format!("•  {line}"));
+            // The appliance has no coding workers and no Chrome yet.
+            if !self.full || !(line.starts_with("Coding") || line.starts_with("Chrome")) {
+                ui.label(format!("•  {line}"));
+            }
+        }
+        if self.full {
+            return;
         }
         ui.add_space(10.0);
         if ui.button("Quit the mascot").on_hover_text("Stops me and everything I am doing").clicked() {

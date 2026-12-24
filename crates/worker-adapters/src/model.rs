@@ -1,3 +1,4 @@
+use crate::web;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,11 +28,8 @@ fn ollama() -> String {
     std::env::var("MASCOT_OLLAMA").unwrap_or_else(|_| "http://127.0.0.1:11434".into())
 }
 
-fn agent(connect: Duration, answer: Duration) -> ureq::Agent {
-    let http = ureq::Agent::config_builder().timeout_connect(Some(connect)).timeout_global(Some(answer)).max_redirects(0);
-    #[cfg(windows)] // the appliance has no network yet
-    let http = http.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build());
-    http.build().into()
+fn agent(connect: Duration, answer: Duration) -> Result<ureq::Agent, String> {
+    web::agent(ureq::Agent::config_builder().timeout_connect(Some(connect)).timeout_global(Some(answer)).max_redirects(0))
 }
 
 impl ModelConfig {
@@ -58,7 +56,7 @@ impl ModelConfig {
     pub fn find_local() -> Option<ModelConfig> {
         let url = ollama();
         // No Ollama shows at once, because nothing accepts the call. A busy one gets time to answer.
-        let ask = agent(Duration::from_millis(700), Duration::from_secs(5));
+        let ask = agent(Duration::from_millis(700), Duration::from_secs(5)).ok()?;
         let tags: Value = ask.get(format!("{url}/api/tags")).call().ok()?.body_mut().read_json().ok()?;
         tags["models"].as_array()?.iter().filter(|m| m["remote_host"].is_null() && m["remote_model"].is_null()).find_map(|m| {
             let model = m["name"].as_str()?.to_string();
@@ -81,11 +79,12 @@ impl ModelConfig {
         }
         let url = format!("{}/v1/chat/completions", self.url.trim_end_matches('/'));
         let key = self.key.clone();
+        let limit = Duration::from_secs(180);
+        let http = agent(limit, limit)?;
         let (tx, rx) = mpsc::channel();
         // On its own thread, so "stop" does not wait for a slow model.
         std::thread::spawn(move || {
-            let limit = Duration::from_secs(180);
-            let mut req = agent(limit, limit).post(url);
+            let mut req = http.post(url);
             if let Some(k) = key {
                 req = req.header("Authorization", format!("Bearer {}", k.trim()));
             }

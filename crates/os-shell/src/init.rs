@@ -2,6 +2,7 @@
 //! It is the only part that runs as root. The window and the service run as the user "Mascot".
 use crate::disk::{self, Disk};
 use crate::keys_on_disk::Kind;
+use crate::net;
 use std::ffi::CStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -11,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -19,6 +21,8 @@ const USER: u32 = 1000;
 const DATA: &str = "/data";
 const FOLDER: &str = "/home/Mascot";
 const RUN: &str = "/run/mascot";
+/// From now on nothing new may start.
+pub static ENDING: AtomicBool = AtomicBool::new(false);
 
 /// Never returns: a computer whose first process ends just stops.
 pub fn run() -> ! {
@@ -154,10 +158,12 @@ pub fn prepare() -> Result<(), String> {
     const KDSETMODE: u32 = 0x4B3A;
     const KD_GRAPHICS: i32 = 1;
     console(KDSETMODE, KD_GRAPHICS);
-    loopback_up().map_err(|e| format!("loopback: {e}"))?;
+    // The window and the service talk over 127.0.0.1. The kernel gives "lo" that address.
+    net::switch_on("lo").map_err(|e| format!("loopback: {e}"))?;
     for dir in [DATA, FOLDER, RUN] {
         own_folder(dir)?;
     }
+    std::thread::spawn(net::keep);
     // Devices can come later, so this never ends.
     std::thread::spawn(|| {
         loop {
@@ -214,6 +220,7 @@ fn reap(flags: i32) -> Option<(u32, bool)> {
 
 /// The service ends by itself. What is left after two seconds is stopped.
 fn end_all() {
+    ENDING.store(true, Ordering::SeqCst);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(2) {
         if reap(libc::WNOHANG).is_none() {
@@ -264,18 +271,6 @@ fn load(driver: &PathBuf) -> io::Result<()> {
     check(done as i32)
 }
 
-/// The window and the service talk over 127.0.0.1. The kernel gives "lo" that address.
-fn loopback_up() -> io::Result<()> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
-    // SAFETY: zero is a good value for every part of the struct.
-    let mut r: libc::ifreq = unsafe { std::mem::zeroed() };
-    r.ifr_name[0] = b'l' as _;
-    r.ifr_name[1] = b'o' as _;
-    r.ifr_ifru.ifru_flags = libc::IFF_UP as _;
-    // SAFETY: the call reads the struct that belongs to it.
-    check(unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCSIFFLAGS as _, &r) })
-}
-
 /// The window's user may use the screen, the keyboard and the mouse, and no other device.
 fn give_devices() {
     let inputs = fs::read_dir("/dev/input").into_iter().flatten().flatten().map(|f| f.path());
@@ -284,7 +279,7 @@ fn give_devices() {
     }
 }
 
-fn check(result: i32) -> io::Result<()> {
+pub fn check(result: i32) -> io::Result<()> {
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 

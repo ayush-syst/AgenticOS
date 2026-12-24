@@ -3,7 +3,7 @@
 Last updated: 24 December 2026.
 
 - **Phase 0, the Windows app:** finished.
-- **Phase 1, the system that starts by itself:** it works in a virtual machine and remembers your things on an encrypted disk. More steps follow.
+- **Phase 1, the system that starts by itself:** it works in a virtual machine, remembers your things on an encrypted disk and can use the internet. More steps follow.
 
 ## Your laptop is safe: permanent rule
 
@@ -34,7 +34,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 
 | Works in the virtual machine | Not done yet |
 |---|---|
-| Starts straight into the Mascot | Wi-Fi and network cable |
+| Starts straight into the Mascot | Wi-Fi. It needs a real laptop |
 | Typed commands, mouse and keyboard | Sound and talking |
 | Test payments, limits and the wallet freeze | A recovery code, and a way to change the password |
 | Files: write, read, list, delete with a yes | Battery and sleep |
@@ -43,6 +43,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | A power cut does not lose what was done before | A planning model, so only clear commands work |
 | The power button turns it off cleanly | A real laptop. Only the virtual machine is tested |
 | After a crash, the window and the service start again | |
+| Research with Wikipedia, over your laptop's internet | |
 
 ## Who is in charge
 
@@ -110,6 +111,8 @@ It also has a memory you can read and delete, a log that shows if somebody chang
 - **The encrypted disk** passed its own tests: a new password, a wrong password, everything still there after a restart, a power cut, a damaged disk, and a disk that is not ours. The test also searched the disk file for the password, the notes and the log, and found no readable word.
 - These tests found two faults, and both are fixed. Letters that were typed very early or very fast got lost, so a right password could look wrong. And one disk file could be used by two virtual machines at the same time, which would damage it. Now the second start is refused.
 - The code review found one more: the power button did nothing while the disk was being opened. It is fixed.
+
+- **The internet connection** passed its tests with the real Wikipedia: research, private words that ask first, a pulled cable, and the cable back again without a restart. Wrong and old certificates are refused. Nothing in the system can be called from outside.
 
 ## What was wrong with the voice
 

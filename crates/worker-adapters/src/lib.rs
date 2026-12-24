@@ -3,5 +3,6 @@
 pub mod coding;
 mod model;
 pub mod process;
+pub mod web;
 
 pub use model::ModelConfig;

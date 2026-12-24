@@ -9,6 +9,7 @@ fn main() {
         Some("shell") => os_shell::shell::run(),
         Some("choose-password") => os_shell::shell::password(true),
         Some("ask-password") => os_shell::shell::password(false),
+        Some("get-address") => os_shell::net::get_address(std::env::args().nth(2)),
         Some("check-log") => os_shell::init::check_log(),
         _ if std::process::id() == 1 => os_shell::init::run(),
         _ => Err("This starts only as the first program of the appliance.".into()),
