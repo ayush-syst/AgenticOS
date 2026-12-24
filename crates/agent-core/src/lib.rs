@@ -45,6 +45,11 @@ pub fn ended_on_purpose(home: &std::path::Path) -> bool {
     storage::Vault::at(home).load::<(u16, String)>("session").is_ok_and(|s| s.is_some_and(|s| s.0 == 0))
 }
 
+/// Call before starting the service, so an old session is not taken for the new one.
+pub fn forget_session(home: &std::path::Path) {
+    storage::Vault::at(home).delete("session");
+}
+
 /// The folder the agent may use from the start.
 pub fn work_folder() -> PathBuf {
     std::env::var_os("MASCOT_FOLDER")

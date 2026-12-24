@@ -38,6 +38,9 @@ One adapter speaks the common "chat completions" format. The same code works wit
 
 - A model on this computer needs no approval, because nothing leaves.
 - A cloud model needs a key. The first use asks. Private data asks every time. Card numbers, passwords and keys are never sent.
+- Ollama can also list models that run on Ollama's own servers. Those count as cloud models, and the agent never picks one by itself.
+- A cloud model also sees the text of the web page it works on. Secrets, Ayush's private notes and other values in text boxes are blanked out. Pages of the home network are never shown to it.
+- A web page can carry hidden orders for the model. So an address that the model wrote itself needs a yes when it leads to another website.
 
 ## 5. Research uses open sources
 

@@ -58,7 +58,8 @@ impl Link {
                 }
             }
             let was_online = std::mem::replace(&mut self.get().online, false);
-            if was_online && agent_core::ended_on_purpose(&home) {
+            // The service may end before this window ever reached it, for example in an update.
+            if (was_online || service.is_some()) && agent_core::ended_on_purpose(&home) {
                 self.ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                 self.ctx.request_repaint();
                 return; // starting the service again would undo the quit
@@ -74,6 +75,7 @@ impl Link {
                         self.get().trouble = Some(why.trim().to_string()).filter(|w| !w.is_empty());
                         std::thread::sleep(Duration::from_secs(2)); // do not hammer
                     }
+                    agent_core::forget_session(&home); // an old "ended on purpose" is not about this one
                     service = start_service();
                 }
             }
