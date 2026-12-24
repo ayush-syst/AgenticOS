@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 1, milestones 1 and 2 (SPEC.md): the real image in QEMU, used like a
+//! The acceptance tests of Phase 1, milestones 1 to 3 (SPEC.md): the real image in QEMU, used like a
 //! person does: with a keyboard, a mouse, a screen and a power button. The serial line only says
 //! how each task ends. `scripts/appliance.ps1 test` runs this.
 use serde_json::{Value, json};
@@ -64,12 +64,17 @@ impl Drop for Vm {
 impl Vm {
     /// `MASCOT_QEMU` holds the program and its options, one per line. `name` is for the pictures.
     fn start(name: &str, disk: Option<&Path>) -> Vm {
+        Vm::start_with(name, disk, &[])
+    }
+
+    fn start_with(name: &str, disk: Option<&Path>, more: &[&str]) -> Vm {
         let line = std::env::var("MASCOT_QEMU").expect("start this with scripts\\appliance.ps1 test");
         let mut args = line.lines();
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut qemu = Command::new(args.next().unwrap())
             .args(args)
             .args(disk.into_iter().flat_map(|d| ["-drive".into(), format!("if=virtio,format=raw,file={}", d.display())]))
+            .args(more)
             .args(["-display", "none", "-serial", "stdio", "-qmp", &format!("tcp:127.0.0.1:{port},server=on,wait=off")])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -175,9 +180,10 @@ impl Vm {
                 ' ' => "spc".into(),
                 '.' => "dot".into(),
                 '\n' => "ret".into(),
+                '@' => "2".into(),
                 c => c.to_ascii_lowercase().to_string(),
             };
-            let shift = c.is_ascii_uppercase().then_some("shift");
+            let shift = (c.is_ascii_uppercase() || c == '@').then_some("shift");
             let keys: Vec<_> = shift.into_iter().chain([&*name]).map(|k| json!({"type": "qcode", "data": k})).collect();
             self.tell("send-key", json!({"keys": keys, "hold-time": 20}));
             std::thread::sleep(Duration::from_millis(40));
@@ -319,6 +325,53 @@ fn the_image_starts_and_does_what_the_spec_says() {
     assert!(serial.contains("audit log: complete"), "{serial}");
     assert!(std::fs::read(&image).unwrap() == before, "the image changed");
     println!("{serial}");
+}
+
+/// A network card with a cable. Behind it is the laptop's internet.
+const CABLE: [&str; 4] = ["-netdev", "user,id=cable", "-device", "virtio-net-pci,netdev=cable"];
+
+#[test]
+#[ignore = "needs QEMU, the image and the internet: scripts\\appliance.ps1 test"]
+fn it_goes_online_by_cable() {
+    let mut vm = Vm::start_with("online", None, &CABLE);
+
+    // 1. It connects by itself.
+    vm.board();
+    vm.says("network: connected");
+    vm.write("How much battery and storage do I have");
+    vm.state("Done");
+    vm.picture("1-connected");
+
+    // 2. Real sources from Wikipedia.
+    vm.write("Research solar eclipses");
+    vm.state("Done");
+    vm.picture("2-research");
+
+    // 7. Private words ask first. No keeps them here.
+    vm.write("Research tax rules for asha@example.org");
+    vm.state("Waiting");
+    let (_, right, y) = vm.yes_button();
+    vm.picture("3-asks");
+    vm.click(right + 24, y);
+    vm.state("Stopped");
+
+    // 3. Without the cable, research says why it fails. Other work goes on.
+    vm.tell("set_link", json!({"name": "cable", "up": false}));
+    vm.says("network: not connected");
+    vm.write("Research the moon");
+    vm.state("Failed");
+    vm.picture("4-no-cable");
+    vm.write("How much battery and storage do I have");
+    vm.state("Done");
+    vm.picture("5-not-connected");
+
+    // 4. It comes back without a restart.
+    vm.tell("set_link", json!({"name": "cable", "up": true}));
+    vm.until("the network again", |vm| vm.serial().matches("network: connected").count() == 2);
+    vm.write("Research the moon");
+    vm.state("Done");
+    vm.picture("6-back");
+    vm.off();
 }
 
 /// A new disk as `scripts/appliance.ps1` makes it. Each test has its own copy.

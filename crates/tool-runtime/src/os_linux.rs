@@ -53,6 +53,11 @@ pub fn in_memory_only(folder: &Path) -> bool {
     kind == TMPFS || kind == RAMFS
 }
 
+/// True when there is a way to every address. "00000000" is all of them.
+pub fn online() -> bool {
+    fs::read_to_string("/proc/net/route").is_ok_and(|t| t.lines().any(|l| l.split_whitespace().nth(1) == Some("00000000")))
+}
+
 /// Battery, storage, memory, network and running programs, one per line.
 pub fn info() -> Vec<String> {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
@@ -82,8 +87,7 @@ pub fn info() -> Vec<String> {
     if let (Some(all), Some(free)) = (kb("MemTotal:"), kb("MemAvailable:")) {
         out.push(format!("Memory: {}% in use of {}", 100 - free * 100 / all.max(1), gb(all * 1000)));
     }
-    let up = list("/sys/class/net").iter().any(|p| !p.ends_with("lo") && read(p.join("operstate")) == "up");
-    out.push(format!("Network: {}", if up { "connected" } else { "not connected" }));
+    out.push(format!("Network: {}", if online() { "connected" } else { "not connected" }));
     // Each running program is a folder with a number. The kernel's own helpers have no command line.
     let number = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().parse::<u32>().is_ok());
     out.push(format!("Running programs: {}", list("/proc").into_iter().filter(|p| number(p) && !read(p.join("cmdline")).is_empty()).count()));

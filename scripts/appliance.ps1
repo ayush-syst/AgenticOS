@@ -74,18 +74,22 @@ function Build-Image {
   New-Image mascot-os "target\$linux\release\os-shell" @()
 }
 
-# The virtual machine: no network, no sound, and the image is read-only. It uses the processor's
+# The virtual machine: no sound, and the image is read-only. It uses the processor's
 # help for virtual machines when Windows already offers it, and works without. With that help, this
 # QEMU hangs as soon as a window shows its usual screen (VGA), so it gets another one (virtio).
 function Get-Machine($name) {
   $share = Resolve-Path base\qemu\share
   @(
-    '-machine', 'q35', '-accel', 'whpx', '-accel', 'tcg', '-smp', '2', '-m', '1024', '-nic', 'none', '-no-reboot',
+    '-machine', 'q35', '-accel', 'whpx', '-accel', 'tcg', '-cpu', 'max', '-smp', '2', '-m', '1024', '-nic', 'none', '-no-reboot',
     '-drive', "if=pflash,format=raw,readonly=on,file=$share\edk2-x86_64-code.fd",
     '-drive', "if=virtio,format=raw,readonly=on,file=$PWD\$out\$name.img",
     '-vga', 'virtio', '-device', 'virtio-tablet-pci'
   )
 }
+
+# A network card. QEMU passes on what goes out, like any program in Windows. Nothing from outside
+# can come in, and no setting of Windows changes.
+$cable = '-netdev', 'user,id=cable', '-device', 'virtio-net-pci,netdev=cable'
 
 # A new data disk. The appliance only ever writes to a disk with this mark. An existing file is
 # never replaced.
@@ -115,7 +119,7 @@ if ($do -eq 'start') {
   # QEMU would let two virtual machines write to one disk, and that destroys it.
   try { [IO.File]::Open("$PWD\disk\mascot.img", 'Open', 'ReadWrite', 'None').Close() }
   catch { throw 'MascotOS is running already, or another program uses disk\mascot.img.' }
-  Run $qemu @(Get-Machine mascot-os) -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
+  Run $qemu @(Get-Machine mascot-os) @cable -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
   return
 }
 
@@ -134,10 +138,10 @@ Run cargo test --locked -p os-shell --test boot --no-run
 
 # Both virtual machines run at the same time.
 $log = "$out\inside.log"
-$options = @(Get-Machine tests-inside) + @('-display', 'none', '-serial', "file:$log")
+$options = @(Get-Machine tests-inside) + $cable + @('-display', 'none', '-serial', "file:$log")
 $machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru -WindowStyle Hidden
 try {
-  # The real image, used like a person does, without a disk and with one.
+  # The real image, used like a person does, without a disk or a network, and with them.
   if (Test-Path "$out\test-disk.img") { Remove-Item "$out\test-disk.img" }
   New-Disk "$out\test-disk.img" 64MB
   $env:MASCOT_DISK = "$PWD\$out\test-disk.img"
@@ -151,7 +155,7 @@ try {
 # The image in a real window, as "start" shows it.
 $log2 = "$out\window.log"
 if (Test-Path $log2) { Remove-Item $log2 }
-$options = @(Get-Machine mascot-os) + @('-name', 'MascotOS', '-serial', "file:$log2")
+$options = @(Get-Machine mascot-os) + $cable + @('-name', 'MascotOS', '-serial', "file:$log2")
 $machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru
 try {
   $end = (Get-Date).AddSeconds(60)

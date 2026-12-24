@@ -1,5 +1,5 @@
 //! Finds sources through Wikipedia's public interface.
-use crate::WRONG_PERMIT;
+use crate::{WRONG_PERMIT, os};
 use policy_engine::{Action, Permit};
 use serde_json::Value;
 use std::time::Duration;
@@ -24,9 +24,7 @@ pub fn search(permit: &Permit) -> Result<Vec<Source>, String> {
         .timeout_global(Some(Duration::from_secs(20)))
         .user_agent("MascotPrototype/0.1")
         .http_status_as_error(false);
-    #[cfg(windows)] // the appliance has no network yet
-    let http = http.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build());
-    let http: ureq::Agent = http.build().into();
+    let http = worker_adapters::web::agent(http)?;
     let address = std::env::var("MASCOT_WIKI").unwrap_or_else(|_| "https://en.wikipedia.org/w/api.php".into());
     let ask = || {
         http.get(&address)
@@ -35,7 +33,7 @@ pub fn search(permit: &Permit) -> Result<Vec<Source>, String> {
                 ("prop", "extracts|info"), ("inprop", "url"), ("exintro", "1"), ("explaintext", "1"), ("exlimit", "max"),
             ])
             .call()
-            .map_err(|e| format!("I could not reach Wikipedia: {e}"))
+            .map_err(|e| if os::online() { format!("I could not reach Wikipedia: {e}") } else { "This computer has no internet connection now.".into() })
     };
     let mut reply = ask()?;
     for _ in 0..3 {
