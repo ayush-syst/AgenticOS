@@ -22,7 +22,7 @@ fn raw(what: u64, with: &[u64]) -> Answer {
     unsafe { ask(what, all) }
 }
 
-fn main(from: Handle) {
+fn begin(from: Handle) {
     let Ok(mut m) = receive(&from) else { return };
     log_to(m.handles.remove(0));
     if !m.bytes.is_empty() {
@@ -57,7 +57,7 @@ fn main(from: Handle) {
     say!("PROGRAMS: all passed");
 }
 
-os_program::program!(main);
+os_program::program!(begin);
 
 /// The handle of all files, for a role that starts others.
 static FILES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -100,7 +100,7 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
             "read the kernel" => _ = black_box((0xFFFF_8000_0010_0000 as *const u8).read_volatile()),
             "read the kernel's code" => _ = black_box((0xFFFF_FFFF_8000_1000 as *const u8).read_volatile()),
             "write to the kernel" => write(0xFFFF_FFFF_8000_1000),
-            "write to code" => write(main as *const () as u64),
+            "write to code" => write(begin as *const () as u64),
             "write to a constant" => write(&raw const CONSTANT as u64),
             "run data" => run(&raw const DATA as u64),
             "read nothing" => _ = black_box((black_box(16) as *const u8).read_volatile()),
