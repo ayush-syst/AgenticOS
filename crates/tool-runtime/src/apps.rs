@@ -71,6 +71,8 @@ pub fn open_link(address: &str) -> Result<(), String> {
         return Err(format!("I can't open {address}."));
     }
     let is_text = path.extension().is_some_and(|e| !e.eq_ignore_ascii_case("html")) && path.is_file();
+    // With a backslash at the end, Windows can't take "game.bat" for the folder "game".
+    let address = &if path.is_dir() { format!("{}\\", address.trim_end_matches('\\')) } else { address.to_string() };
     let quoted = wide(format!("\"{address}\""));
     let (file, args) = if is_text { (wide("notepad.exe"), quoted.as_ptr()) } else { (wide(address), null()) };
     // SAFETY: all strings end with 0 and live through the call.

@@ -70,10 +70,15 @@ pub struct Page {
     pub robot_check: bool,
 }
 
+/// "https://a.com/b" gives "a.com".
+pub fn site(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |r| r.1);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest).to_lowercase()
+}
+
 impl Page {
     pub fn site(&self) -> String {
-        let rest = self.url.split_once("://").map_or(self.url.as_str(), |r| r.1);
-        rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
+        site(&self.url)
     }
 
     /// For the planning model. An online one gets `known`, what the user already shared, and then

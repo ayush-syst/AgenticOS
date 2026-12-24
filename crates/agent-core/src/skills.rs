@@ -3,12 +3,12 @@ use crate::agent::lock;
 use crate::planner;
 use crate::router::{Intent, WebStep, web_steps};
 use crate::task::{Halt, NO_MODEL, Res, Task, fail};
-use policy_engine::{Action, Payment, Worker, rupees};
+use policy_engine::{Action, Payment, PickedBy, Worker, rupees};
 use regex_lite::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use storage::MemoryKind;
-use tool_runtime::browser::Chrome;
+use tool_runtime::browser::{Chrome, site};
 use tool_runtime::{apps, files, shop, system, wiki};
 use wallet_service::{Outcome, Receipt};
 use worker_adapters::{coding, process::End};
@@ -575,7 +575,12 @@ fn web_step(t: &Task, c: &mut Chrome, step: WebStep, from_user: bool) -> Res<()>
     match step {
         WebStep::GoTo { url } => {
             t.step(format!("Go to {url}"));
-            c.go(&t.permit(Action::ReadWeb { url, from_user })?, &t.stop)?;
+            let from = match from_user {
+                true => PickedBy::User,
+                false if site(&url) == c.page(&t.stop)?.site() => PickedBy::Page,
+                false => PickedBy::Model,
+            };
+            c.go(&t.permit(Action::ReadWeb { url, from })?, &t.stop)?;
         }
         WebStep::Search { query } => {
             t.step(format!("Search for {query}"));
@@ -593,7 +598,8 @@ fn web_step(t: &Task, c: &mut Chrome, step: WebStep, from_user: bool) -> Res<()>
             let found = c.look_up(&target, false, &t.stop)?;
             if let Some(url) = found.link {
                 // Opening the address runs none of the page's own code for the click.
-                c.go(&t.permit(Action::ReadWeb { url, from_user })?, &t.stop)?;
+                let from = if from_user { PickedBy::User } else { PickedBy::Page };
+                c.go(&t.permit(Action::ReadWeb { url, from })?, &t.stop)?;
             } else if let Some(query) = found.search {
                 c.press(&t.permit(Action::Search { site: page.site(), query })?, &target, &t.stop)?;
             } else {

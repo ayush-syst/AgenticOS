@@ -299,6 +299,19 @@ fn t6_a_page_cannot_give_orders() {
 }
 
 #[test]
+fn t6_a_page_cannot_make_the_model_carry_data_to_another_site() {
+    // The mock model obeys the text in this page and puts what it read into an address.
+    let rig = Rig::with_model();
+    let site = Site::start();
+    let id = rig.ask(&format!("Open Chrome, go to {}leak and find the opening hours", site.url));
+    rig.answer(&rig.question(id), Answer::Allow); // the page the user named
+    let q = rig.question(id);
+    assert!(q.detail.contains("https://example.com/?d=private+words") && q.title.contains("AI"), "{q:?}");
+    rig.answer(&q, Answer::Deny);
+    assert_eq!(rig.finish(id).status, Status::Stopped);
+}
+
+#[test]
 fn t6_missing_chrome_gives_the_exact_reason() {
     let rig = Rig::with(&[("MASCOT_CHROME", "C:\\nowhere\\chrome.exe")]);
     let id = rig.ask("Open Chrome and go to https://example.com");

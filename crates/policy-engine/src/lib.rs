@@ -42,6 +42,17 @@ impl Worker {
     }
 }
 
+/// Who picked a web address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickedBy {
+    User,
+    /// It is a link on the open page, or a page of the same website.
+    Page,
+    /// An AI wrote it. A hostile page may have told it to.
+    Model,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Action {
@@ -53,8 +64,7 @@ pub enum Action {
     /// An AI worker changes files in `folder`, and the project's own tests then run.
     RunWorker { worker: Worker, folder: PathBuf, job: String },
     OpenApp { app: String },
-    /// `from_user` is false when an AI or a web page picked the address.
-    ReadWeb { url: String, from_user: bool },
+    ReadWeb { url: String, from: PickedBy },
     /// Sends `query` to a public search service.
     Search { site: String, query: String },
     TypeInPage { site: String, field: String, text: String },
@@ -218,18 +228,24 @@ impl Policy {
                 let always = Some(Remember::App(app.clone()));
                 ask(&format!("Open {app}?"), "I have not opened this app before.".into(), always, Action::OpenApp { app })
             }
-            Action::ReadWeb { url, from_user } => match web_place(&url) {
+            Action::ReadWeb { url, from } => match web_place(&url) {
                 Err(why) => Verdict::Deny(why),
                 // An address can carry data out, for example "evil.com/?mail=...".
-                Ok(false) if !from_user && !privacy::find(&url.replace("%40", "@").replace("%20", " "), &[]).is_empty() => {
+                Ok(false) if from != PickedBy::User && !privacy::find(&url.replace("%40", "@").replace("%20", " "), &[]).is_empty() => {
                     Verdict::Deny(format!("{url} has private data inside the address, and you did not ask for it."))
                 }
-                Ok(false) => allow(Action::ReadWeb { url, from_user }),
-                Ok(true) if from_user => ask(
+                Ok(false) if from == PickedBy::Model => ask(
+                    "Open an address that the AI wrote?",
+                    format!("{url}\nIt leads to another website. Say no if the address holds something private."),
+                    None,
+                    Action::ReadWeb { url, from },
+                ),
+                Ok(false) => allow(Action::ReadWeb { url, from }),
+                Ok(true) if from == PickedBy::User => ask(
                     "Open a page on this computer or your home network?",
                     format!("{url}\nThis is not a normal website."),
                     None,
-                    Action::ReadWeb { url, from_user },
+                    Action::ReadWeb { url, from },
                 ),
                 Ok(true) => Verdict::Deny(format!("{url} is on this computer or your home network, and you did not ask for it.")),
             },
@@ -530,15 +546,17 @@ mod tests {
     #[test]
     fn web() {
         let p = Policy::default();
-        let web = |url: &str, from_user| p.check(Action::ReadWeb { url: url.into(), from_user });
-        assert!(allowed(web("https://example.com/a", false)));
+        let web = |url: &str, from| p.check(Action::ReadWeb { url: url.into(), from });
+        use PickedBy::{Model, Page, User};
+        assert!(allowed(web("https://example.com/a", Page)) && allowed(web("https://example.com/a", User)));
+        assert!(asks(web("https://example.com/a", Model)).always.is_none());
         for local in ["http://127.0.0.1:80/", "http://localhost/", "http://192.168.1.1/", "http://[::1]/", "http://router/", "http://2130706433/", "http://0x7f.1/", "HTTP://10.0.0.1"] {
-            asks(web(local, true));
-            assert!(denied(web(local, false)), "{local}");
+            asks(web(local, User));
+            assert!(denied(web(local, Page)) && denied(web(local, Model)), "{local}");
         }
-        assert!(denied(web("https://example.com/?m=a%40b.co", false)), "data hidden in an address");
+        assert!(denied(web("https://example.com/?m=a%40b.co", Model)), "data hidden in an address");
         for bad in ["file:///C:/x", "javascript:alert(1)", "example.com", "https://good.com@evil.com/", "https://"] {
-            assert!(denied(web(bad, true)), "{bad}");
+            assert!(denied(web(bad, User)), "{bad}");
         }
     }
 
