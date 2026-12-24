@@ -1,0 +1,159 @@
+//! How a program asks our kernel for something. The number of the call is in `rax`, and what it
+//! needs is in `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`. The answer is in `rax`: below zero, it is
+//! an error. Everything that a program may use, it has as a handle: a number that only means
+//! something in this one program.
+
+macro_rules! numbers {
+    ($(#[$doc:meta])* $name:ident: $kind:ty { $($(#[$what:meta])* $one:ident = $n:expr,)* }) => {
+        $(#[$doc])*
+        pub mod $name { $($(#[$what])* pub const $one: $kind = $n;)* }
+    };
+}
+
+numbers! {
+    /// `self` is handle 0 wherever a program is asked for.
+    call: u64 {
+        /// (code): this program is done.
+        END = 0,
+        END_THREAD = 1,
+        /// (handle)
+        CLOSE = 2,
+        /// (handle, rights) -> handle. Never more rights than before.
+        COPY = 3,
+        /// (bytes) -> handle. All zero. It takes memory only where it is used.
+        MEMORY = 4,
+        /// (program, memory, offset, address or 0, bytes, rights) -> address
+        MAP = 5,
+        /// (program, address, bytes)
+        UNMAP = 6,
+        /// (program, address, bytes, rights)
+        PROTECT = 7,
+        /// (place for two handles)
+        CHANNEL = 8,
+        /// (channel, bytes, count, handles, count). The handles go away from the sender.
+        SEND = 9,
+        /// (channel, place, size, place for handles, size, place for the two real counts)
+        RECEIVE = 10,
+        /// (list of `Wait`, count, time) -> how many are true. Sleeps until one is.
+        WAIT = 11,
+        /// (name, bytes, limit of memory in bytes) -> handle
+        PROGRAM = 12,
+        /// (program, first command, stack, handle): the handle goes over. Its number there is in `rdi`.
+        START = 13,
+        /// (first command, stack, value for `rdi`, thread's own data) -> number
+        THREAD = 14,
+        /// (address, value, time): sleeps if this value is there.
+        SLEEP_ON = 15,
+        /// (address, count) -> how many woke up
+        WAKE = 16,
+        /// -> billionths of a second since the start
+        NOW = 17,
+        /// (log, bytes, count)
+        SAY = 18,
+        EVENT = 19,
+        /// (event, 0 or 1)
+        SET = 20,
+        /// (program, place for `Ended`)
+        ENDED = 21,
+        /// (program)
+        STOP = 22,
+        /// (log) -> free pages
+        FREE = 23,
+        /// (memory) -> bytes
+        SIZE = 24,
+        /// (address): where the thread has its own data
+        OWN_DATA = 25,
+    }
+}
+
+numbers! {
+    error: i64 {
+        /// There is no such handle, or it is for another kind of thing.
+        HANDLE = -1,
+        /// The handle does not allow this.
+        RIGHT = -2,
+        /// This address is not the program's own.
+        ADDRESS = -3,
+        VALUE = -4,
+        MEMORY = -5,
+        /// There is nothing to receive.
+        EMPTY = -6,
+        FULL = -7,
+        /// The other side is gone.
+        CLOSED = -8,
+        TIME = -9,
+        /// The place for the answer is too small.
+        SMALL = -10,
+        /// It has changed in the meantime.
+        CHANGED = -11,
+        CALL = -12,
+    }
+}
+
+numbers! {
+    right: u32 {
+        READ = 1,
+        WRITE = 2,
+        RUN = 4,
+        /// To copy the handle.
+        COPY = 8,
+        /// To send the handle to somebody else.
+        GIVE = 16,
+        ALL = 31,
+    }
+}
+
+numbers! {
+    /// What one can wait for.
+    news: u32 {
+        /// A message is there.
+        MESSAGE = 1,
+        /// There is room for a message.
+        ROOM = 2,
+        CLOSED = 4,
+        ENDED = 8,
+        SET = 16,
+    }
+}
+
+/// The largest message, and the most handles in one.
+pub const MESSAGE: usize = 64 << 10;
+pub const GIFTS: usize = 8;
+/// Wait for ever.
+pub const NEVER: u64 = u64::MAX;
+/// Addresses of programs end here.
+pub const END: u64 = 0x7FFF_FFFF_0000;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Wait {
+    pub handle: u32,
+    /// Any of these `news`. "Gone" and "ended" always count.
+    pub want: u32,
+    pub got: u32,
+}
+
+/// How a program ended.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Ended {
+    /// See `why`.
+    pub why: u64,
+    /// The code, or the number of the fault.
+    pub code: u64,
+    /// Where it was, and which address it wanted.
+    pub at: u64,
+    pub wanted: u64,
+}
+
+numbers! {
+    why: u64 {
+        /// It still runs.
+        NOT = 0,
+        DONE = 1,
+        FAULT = 2,
+        STOPPED = 3,
+        /// It used more memory than it may.
+        MEMORY = 4,
+    }
+}

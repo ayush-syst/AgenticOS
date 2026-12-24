@@ -1,5 +1,7 @@
 //! What our kernel does after it has the computer for itself.
 use crate::cpu::{self, Alone, Moment, in8, in16, in32, out8, out16};
+use crate::memory;
+use crate::system;
 use crate::start::{ALL, Found, KERNEL, MOST, Tables};
 use core::cell::OnceCell;
 use core::fmt::{self, Write};
@@ -56,7 +58,6 @@ macro_rules! say {
         let _ = writeln!($crate::kernel::Serial, $($what)*);
     }};
 }
-#[cfg(feature = "tries")]
 pub(crate) use say;
 
 /// A short text. What does not fit is left out.
@@ -84,6 +85,8 @@ fn write(screen: &mut Screen, at: (usize, usize), size: usize, what: fmt::Argume
 struct Time {
     start: u64,
     second: u64,
+    /// The timer's steps in a second.
+    steps: u64,
     power: Option<Power>,
 }
 
@@ -120,14 +123,24 @@ impl Time {
             second = both_ends.1 * u64::from(CLOCK) / both_ends.0;
             steps = (u64::from(steps) * u64::from(CLOCK) / both_ends.0) as u32;
         }
-        cpu::wake_every(if steps == 0 { 10_000_000 } else { steps / 10 });
-        Time { start, second: second.max(1), power }
+        Time { start, second: second.max(1), steps: if steps == 0 { 10_000_000 } else { steps.into() }, power }
     }
 }
 
 /// Thousandths of a second since the start.
 pub fn now() -> u64 {
     TIME.0.get().map_or(0, |t| (u128::from(cpu::count() - t.start) * 1000 / u128::from(t.second)) as u64)
+}
+
+pub fn nanos() -> u64 {
+    TIME.0.get().map_or(0, |t| (u128::from(cpu::count() - t.start) * 1_000_000_000 / u128::from(t.second)) as u64)
+}
+
+/// The timer interrupts us at this time, but at the latest after a tenth of a second.
+pub fn wake_at(nanos_then: u64) {
+    let Some(t) = TIME.0.get() else { return };
+    let wait = nanos_then.saturating_sub(nanos()).min(100_000_000);
+    cpu::wake_after((u128::from(wait) * u128::from(t.steps) / 1_000_000_000) as u32);
 }
 
 /// Thousandths of a second on the firmware's clock since `last`. It starts again after 4 seconds.
@@ -174,26 +187,38 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
     if let Some(p) = &time.power {
         listen(p);
     }
+    memory::begin(pages, found.root);
     // SAFETY: nobody else draws.
     let mut screen = unsafe { screen() };
-    let what = screen.as_mut().map(|s| picture(s, mb));
-    say!("screen: {}", if what.is_some() { "ready" } else { "none" });
+    let clock = screen.as_mut().map(|s| picture(s, mb));
+    say!("screen: {}", if clock.is_some() { "ready" } else { "none" });
+    // SAFETY: `start` has put all files there.
+    let files = unsafe { from_raw_parts((ALL + found.files.0) as *const u8, found.files.1) };
     #[cfg(feature = "tries")]
-    crate::tries::run(found.root, &mut pages);
-    say!("ready");
-    let mut shown = u64::MAX;
-    loop {
-        if time.power.as_ref().is_some_and(pressed) {
+    crate::tries::run();
+    system::begin(Desk { screen, clock, shown: u64::MAX }, files, found.files.0)
+}
+
+/// What the kernel itself still does beside the programs: the power button, and the clock.
+pub struct Desk {
+    screen: Option<Screen<'static>>,
+    /// Its place, and the size of its letters.
+    clock: Option<((usize, usize), usize)>,
+    shown: u64,
+}
+
+impl Desk {
+    pub fn look(&mut self) {
+        if TIME.0.get().and_then(|t| t.power.as_ref()).is_some_and(pressed) {
             say!("the power button: I turn off");
             leave(ResetType::SHUTDOWN);
         }
         let second = now() / 1000;
-        if let (Some(s), Some((at, size)), true) = (&mut screen, what, second != shown) {
-            shown = second;
+        if let (Some(s), Some((at, size)), true) = (&mut self.screen, self.clock, second != self.shown) {
+            self.shown = second;
             s.area([at.0, at.1, 30 * 8 * size, 8 * size], BACK);
             write(s, at, size, format_args!("Awake for {second} s"));
         }
-        cpu::sleep();
     }
 }
 
@@ -225,7 +250,7 @@ fn prepare(found: &mut Found, pages: &mut Pages) -> Result<(), &'static str> {
 }
 
 /// The place in the memory that this address means.
-pub fn place(root: u64, pages: &mut Pages, address: u64) -> Option<u64> {
+fn place(root: u64, pages: &mut Pages, address: u64) -> Option<u64> {
     look(&Tables { pages, offset: ALL }, root, address).map(|(at, _)| at)
 }
 
@@ -263,7 +288,7 @@ fn pressed(p: &Power) -> bool {
 }
 
 /// Turns the computer off, or starts it again.
-fn leave(how: ResetType) -> ! {
+pub fn leave(how: ResetType) -> ! {
     if let Some(found) = FOUND.0.get() {
         // SAFETY: the firmware works at its old addresses, so it gets them back. We never go on after
         // this. The upper half of all addresses has the same tables, but forbids to run anything.
@@ -310,7 +335,7 @@ fn panicked(info: &PanicInfo) -> ! {
 }
 
 /// Says what happened, waits so that somebody can read it, and starts again.
-fn broken(what: fmt::Arguments) -> ! {
+pub fn broken(what: fmt::Arguments) -> ! {
     static ONCE: AtomicBool = AtomicBool::new(false);
     if ONCE.swap(true, Ordering::Relaxed) {
         restart(); // even this went wrong

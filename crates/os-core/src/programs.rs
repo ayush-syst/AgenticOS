@@ -1,0 +1,486 @@
+//! Programs, and what they can have: memory, channels, events and other programs.
+use crate::cpu::{Alone, Fpu, Moment};
+use crate::memory::{self, Space};
+use crate::start::ALL;
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::rc::{Rc, Weak};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+use core::mem::take;
+use core::ptr::copy_nonoverlapping;
+use os_core::abi::{END, Ended, error, news, right};
+use os_core::maps::{NO_RUN, USER, WRITE};
+use os_core::pages::PAGE;
+
+pub type Answer<T = u64> = Result<T, i64>;
+
+/// Who waits for something. It may be old: whoever wakes up looks again.
+#[derive(Default)]
+pub struct Waiting(RefCell<Vec<u32>>);
+
+/// Threads that have to look again.
+static WOKEN: Alone<RefCell<Vec<u32>>> = Alone(RefCell::new(Vec::new()));
+
+impl Waiting {
+    pub fn add(&self, thread: u32) {
+        let mut all = self.0.borrow_mut();
+        if !all.contains(&thread) {
+            all.push(thread);
+        }
+    }
+
+    fn news(&self) {
+        WOKEN.0.borrow_mut().append(&mut self.0.borrow_mut());
+    }
+}
+
+pub fn woken() -> Vec<u32> {
+    take(&mut *WOKEN.0.borrow_mut())
+}
+
+/// How much memory a program may use.
+pub struct Limit {
+    pub pages: usize,
+    used: Cell<usize>,
+}
+
+impl Limit {
+    pub fn new(pages: usize) -> Rc<Limit> {
+        Rc::new(Limit { pages, used: Cell::new(0) })
+    }
+}
+
+/// Some memory. Whoever has a handle can put it at an address of a program. A page exists only when
+/// somebody used it.
+pub struct Memory {
+    pub size: u64,
+    pages: RefCell<BTreeMap<u64, u64>>,
+    /// It lies there all the time, and nobody gives it back.
+    fixed: Option<u64>,
+    limit: Rc<Limit>,
+}
+
+impl Memory {
+    pub fn new(size: u64, limit: &Rc<Limit>) -> Rc<Memory> {
+        Rc::new(Memory { size, pages: RefCell::default(), fixed: None, limit: limit.clone() })
+    }
+
+    pub fn fixed(place: u64, size: u64) -> Rc<Memory> {
+        Rc::new(Memory { size, pages: RefCell::default(), fixed: Some(place), limit: Limit::new(0) })
+    }
+
+    /// The place of a page.
+    pub fn page(&self, number: u64) -> Option<u64> {
+        if number >= self.size.div_ceil(PAGE as u64) {
+            return None;
+        }
+        if let Some(fixed) = self.fixed {
+            return Some(fixed + number * PAGE as u64);
+        }
+        let mut pages = self.pages.borrow_mut();
+        if let Some(place) = pages.get(&number) {
+            return Some(*place);
+        }
+        if self.limit.used.get() >= self.limit.pages {
+            return None;
+        }
+        let place = memory::page()?;
+        self.limit.used.set(self.limit.used.get() + 1);
+        pages.insert(number, place);
+        Some(place)
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        let pages = self.pages.get_mut();
+        self.limit.used.set(self.limit.used.get() - pages.len());
+        pages.values().for_each(|place| memory::give(*place));
+    }
+}
+
+pub struct Message {
+    pub bytes: Vec<u8>,
+    pub handles: Vec<Handle>,
+}
+
+/// Both together: no channel takes more messages than this.
+const MOST_MESSAGES: usize = 64;
+const MOST_BYTES: usize = 256 << 10;
+
+/// One of the two sides of a channel.
+pub struct Side {
+    inbox: RefCell<VecDeque<Message>>,
+    bytes: Cell<usize>,
+    other: RefCell<Weak<Side>>,
+    pub waiting: Waiting,
+}
+
+impl Side {
+    pub fn pair() -> [Rc<Side>; 2] {
+        let one = || Rc::new(Side { inbox: RefCell::default(), bytes: Cell::new(0), other: RefCell::default(), waiting: Waiting::default() });
+        let both = [one(), one()];
+        *both[0].other.borrow_mut() = Rc::downgrade(&both[1]);
+        *both[1].other.borrow_mut() = Rc::downgrade(&both[0]);
+        both
+    }
+
+    fn room(&self) -> bool {
+        self.inbox.borrow().len() < MOST_MESSAGES && self.bytes.get() < MOST_BYTES
+    }
+
+    fn news(&self) -> u32 {
+        let mut all = if self.inbox.borrow().is_empty() { 0 } else { news::MESSAGE };
+        match self.other.borrow().upgrade() {
+            Some(other) if other.room() => all |= news::ROOM,
+            Some(_) => {}
+            None => all |= news::CLOSED,
+        }
+        all
+    }
+
+    /// Says if a message can go out now.
+    pub fn may_send(&self) -> Answer<()> {
+        let other = self.other.borrow().upgrade().ok_or(error::CLOSED)?;
+        if other.room() { Ok(()) } else { Err(error::FULL) }
+    }
+
+    pub fn send(&self, m: Message) {
+        let Some(other) = self.other.borrow().upgrade() else { return };
+        other.bytes.set(other.bytes.get() + m.bytes.len());
+        other.inbox.borrow_mut().push_back(m);
+        other.waiting.news();
+    }
+
+    /// The size of the next message.
+    pub fn next(&self) -> Answer<(usize, usize)> {
+        match self.inbox.borrow().front() {
+            Some(m) => Ok((m.bytes.len(), m.handles.len())),
+            None if self.other.borrow().strong_count() == 0 => Err(error::CLOSED),
+            None => Err(error::EMPTY),
+        }
+    }
+
+    pub fn receive(&self) -> Option<Message> {
+        let m = self.inbox.borrow_mut().pop_front()?;
+        self.bytes.set(self.bytes.get() - m.bytes.len());
+        // Now there is room again.
+        if let Some(other) = self.other.borrow().upgrade() {
+            other.waiting.news();
+        }
+        Some(m)
+    }
+}
+
+impl Drop for Side {
+    fn drop(&mut self) {
+        if let Some(other) = self.other.get_mut().upgrade() {
+            other.waiting.news();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Event {
+    set: Cell<bool>,
+    waiting: Waiting,
+}
+
+impl Event {
+    pub fn set(&self, to: bool) {
+        self.set.set(to);
+        if to {
+            self.waiting.news();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Thing {
+    /// The right to write to the serial line, and to ask how much memory is free.
+    Log,
+    Memory(Rc<Memory>),
+    Channel(Rc<Side>),
+    Program(Rc<Program>),
+    Event(Rc<Event>),
+}
+
+impl Thing {
+    /// What has happened to it.
+    pub fn news(&self) -> u32 {
+        match self {
+            Thing::Channel(c) => c.news(),
+            Thing::Program(p) if p.ended.get().why != 0 => news::ENDED,
+            Thing::Event(e) if e.set.get() => news::SET,
+            _ => 0,
+        }
+    }
+
+    pub fn waiting(&self) -> Option<&Waiting> {
+        match self {
+            Thing::Channel(c) => Some(&c.waiting),
+            Thing::Program(p) => Some(&p.waiting),
+            Thing::Event(e) => Some(&e.waiting),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Handle {
+    pub thing: Thing,
+    pub rights: u32,
+}
+
+impl Handle {
+    pub fn new(thing: Thing) -> Handle {
+        Handle { thing, rights: right::ALL }
+    }
+}
+
+const MOST_HANDLES: usize = 4096;
+const MOST_AREAS: usize = 8192;
+
+/// The handles of one program. A number has the place in the list below, and above how often this
+/// place was used before. So an old number does not mean something new.
+#[derive(Default)]
+pub struct Handles(Vec<(u32, Option<Handle>)>);
+
+impl Handles {
+    pub fn room(&self, count: usize) -> Answer<()> {
+        let used = self.0.iter().filter(|(_, h)| h.is_some()).count();
+        if used + count > MOST_HANDLES { Err(error::MEMORY) } else { Ok(()) }
+    }
+
+    pub fn add(&mut self, h: Handle) -> u32 {
+        let at = self.0.iter().position(|(_, h)| h.is_none()).unwrap_or_else(|| {
+            self.0.push((0, None));
+            self.0.len() - 1
+        });
+        let (count, place) = &mut self.0[at];
+        *place = Some(h);
+        *count << 13 | (at as u32 + 1)
+    }
+
+    fn place(&mut self, number: u64) -> Answer<&mut (u32, Option<Handle>)> {
+        let at = (number & 0x1FFF).checked_sub(1).ok_or(error::HANDLE)?;
+        let one = self.0.get_mut(at as usize).ok_or(error::HANDLE)?;
+        if u64::from(one.0) << 13 == number & !0x1FFF && one.1.is_some() { Ok(one) } else { Err(error::HANDLE) }
+    }
+
+    pub fn get(&mut self, number: u64) -> Answer<&Handle> {
+        self.place(number)?.1.as_ref().ok_or(error::HANDLE)
+    }
+
+    pub fn remove(&mut self, number: u64) -> Answer<Handle> {
+        let one = self.place(number)?;
+        one.0 = (one.0 + 1) & 0x3FFFF; // so that a number stays below 2^31
+        one.1.take().ok_or(error::HANDLE)
+    }
+}
+
+/// A part of a program's addresses.
+#[derive(Clone)]
+struct Area {
+    size: u64,
+    memory: Rc<Memory>,
+    offset: u64,
+    rights: u32,
+    /// What the handle allowed. The rights can never become more than this.
+    most: u32,
+}
+
+/// Who has a wrong address, and who has not enough memory.
+pub enum Missing {
+    Address,
+    Memory,
+}
+
+pub struct Program {
+    pub name: String,
+    space: RefCell<Option<Space>>,
+    /// By their first address.
+    areas: RefCell<BTreeMap<u64, Area>>,
+    pub handles: RefCell<Handles>,
+    pub limit: Rc<Limit>,
+    pub ended: Cell<Ended>,
+    pub threads: Cell<usize>,
+    pub waiting: Waiting,
+}
+
+impl Program {
+    pub fn new(name: String, limit: usize) -> Answer<Rc<Program>> {
+        let space = Space::new().ok_or(error::MEMORY)?;
+        Ok(Rc::new(Program {
+            name,
+            space: RefCell::new(Some(space)),
+            areas: RefCell::default(),
+            handles: RefCell::default(),
+            limit: Limit::new(limit),
+            ended: Cell::default(),
+            threads: Cell::new(0),
+            waiting: Waiting::default(),
+        }))
+    }
+
+    pub fn root(&self) -> Option<u64> {
+        self.space.borrow().as_ref().map(Space::root)
+    }
+
+    pub fn put(&self, memory: &Rc<Memory>, offset: u64, address: u64, size: u64, rights: u32, most: u32) -> Answer {
+        let whole = |n: u64| n.is_multiple_of(PAGE as u64);
+        if self.ended.get().why != 0 {
+            return Err(error::CLOSED);
+        }
+        if size == 0 || !whole(offset) || !whole(address) || size > END {
+            return Err(error::VALUE);
+        }
+        let size = size.next_multiple_of(PAGE as u64);
+        if offset.checked_add(size).is_none_or(|end| end > memory.size.next_multiple_of(PAGE as u64)) {
+            return Err(error::VALUE);
+        }
+        let mut areas = self.areas.borrow_mut();
+        if areas.len() >= MOST_AREAS {
+            return Err(error::MEMORY);
+        }
+        let address = if address != 0 {
+            address
+        } else {
+            // The first gap that is large enough, with an empty page before and behind it.
+            let mut at = 0x10_0000_0000;
+            for (from, area) in areas.range(at..) {
+                if at + size + PAGE as u64 <= *from {
+                    break;
+                }
+                at = from + area.size + PAGE as u64;
+            }
+            at
+        };
+        let end = address.checked_add(size).filter(|end| address >= 0x1_0000 && *end <= END).ok_or(error::ADDRESS)?;
+        if areas.range(..end).next_back().is_some_and(|(from, a)| from + a.size > address) {
+            return Err(error::ADDRESS);
+        }
+        areas.insert(address, Area { size, memory: memory.clone(), offset, rights, most });
+        Ok(address)
+    }
+
+    /// Changes the rights of these addresses, or takes them away.
+    pub fn change(&self, from: u64, size: u64, rights: Option<u32>) -> Answer<()> {
+        let page = PAGE as u64;
+        if !from.is_multiple_of(page) || size == 0 || size > END {
+            return Err(error::VALUE);
+        }
+        let to = from.checked_add(size.next_multiple_of(page)).filter(|to| *to <= END).ok_or(error::ADDRESS)?;
+        let mut areas = self.areas.borrow_mut();
+        if areas.len() + 2 > MOST_AREAS {
+            return Err(error::MEMORY);
+        }
+        let before = areas.range(..=from).next_back().filter(|(start, a)| **start + a.size > from).map(|(start, _)| *start).unwrap_or(from);
+        if rights.is_some_and(|new| areas.range(before..to).any(|(_, a)| new & a.most != new)) {
+            return Err(error::RIGHT);
+        }
+        for cut in [from, to] {
+            if let Some((start, area)) = areas.range_mut(..cut).next_back().filter(|(start, a)| **start + a.size > cut) {
+                let mut rest = area.clone();
+                area.size = cut - start;
+                rest.offset += area.size;
+                rest.size -= area.size;
+                areas.insert(cut, rest);
+            }
+        }
+        let space = self.space.borrow();
+        let space = space.as_ref().ok_or(error::CLOSED)?;
+        let all: Vec<u64> = areas.range(from..to).map(|(start, _)| *start).collect();
+        for start in all {
+            let Some(area) = areas.get_mut(&start) else { continue };
+            // The pages come again with the new rights when somebody uses them.
+            (start..start + area.size).step_by(PAGE).for_each(|at| space.unmap(at));
+            match rights {
+                Some(new) => area.rights = new,
+                None => _ = areas.remove(&start),
+            }
+        }
+        Ok(())
+    }
+
+    /// The place in the memory of this address, if the program may do this there.
+    pub fn place(&self, address: u64, need: u32) -> Result<u64, Missing> {
+        let start = address & !(PAGE as u64 - 1);
+        let areas = self.areas.borrow();
+        let (from, area) = areas.range(..=address).next_back().filter(|(from, a)| address - **from < a.size).ok_or(Missing::Address)?;
+        if area.rights & need != need {
+            return Err(Missing::Address);
+        }
+        let place = area.memory.page((start - from + area.offset) / PAGE as u64).ok_or(Missing::Memory)?;
+        let space = self.space.borrow();
+        let space = space.as_ref().ok_or(Missing::Address)?;
+        if space.look(start).is_none() {
+            let may = USER | if area.rights & right::WRITE != 0 { WRITE } else { 0 } | if area.rights & right::RUN != 0 { 0 } else { NO_RUN };
+            if !space.map(start, place, may) {
+                return Err(Missing::Memory);
+            }
+        }
+        Ok(place + (address - start))
+    }
+
+    /// Goes through the pages of these addresses. `each` gets the place and which bytes of the
+    /// whole they are.
+    fn each(&self, address: u64, size: usize, need: u32, mut each: impl FnMut(*mut u8, usize, usize)) -> Answer<()> {
+        address.checked_add(size as u64).filter(|end| *end <= END).ok_or(error::ADDRESS)?;
+        let mut done = 0;
+        while done < size {
+            let at = address + done as u64;
+            let count = (PAGE - at as usize % PAGE).min(size - done);
+            let place = self.place(at, need).map_err(|m| if let Missing::Memory = m { error::MEMORY } else { error::ADDRESS })?;
+            each((ALL + place) as *mut u8, done, count);
+            done += count;
+        }
+        Ok(())
+    }
+
+    /// Reads from the program's memory.
+    pub fn read(&self, address: u64, to: &mut [u8]) -> Answer<()> {
+        // SAFETY: `each` gives real places, and `to` has room for all of it.
+        self.each(address, to.len(), right::READ, |from, at, count| unsafe { copy_nonoverlapping(from, to[at..at + count].as_mut_ptr(), count) })
+    }
+
+    /// Writes to the program's memory.
+    pub fn write(&self, address: u64, from: &[u8]) -> Answer<()> {
+        // SAFETY: the same.
+        self.each(address, from.len(), right::WRITE, |to, at, count| unsafe { copy_nonoverlapping(from[at..at + count].as_ptr(), to, count) })
+    }
+
+    /// The program is over. All that it had goes back.
+    pub fn end(&self, how: Ended) {
+        if self.ended.get().why != 0 {
+            return;
+        }
+        self.ended.set(how);
+        let handles = take(&mut *self.handles.borrow_mut());
+        drop(handles);
+        let areas = take(&mut *self.areas.borrow_mut());
+        drop(self.space.borrow_mut().take());
+        drop(areas);
+        self.waiting.news();
+    }
+}
+
+/// Why a thread does not run.
+pub enum Pause {
+    /// It asks again when something happened, or when the time is over.
+    Again,
+    /// It sleeps on this place of the memory until somebody wakes it.
+    On(u64),
+}
+
+pub struct Thread {
+    pub program: Rc<Program>,
+    pub moment: Moment,
+    pub fpu: Box<Fpu>,
+    /// The address of its own data.
+    pub own: u64,
+    /// `None`: it can run. With the time when it goes on in any case.
+    pub pause: Option<(Pause, u64)>,
+}

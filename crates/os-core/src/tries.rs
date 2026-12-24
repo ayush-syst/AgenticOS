@@ -1,7 +1,8 @@
 //! What our kernel tries for the tests in `os-shell/tests/kernel`. QEMU says which try. This is never
 //! in a real image.
 use crate::cpu;
-use crate::kernel::{now, place, run as kernel_run, say, slow_clock};
+use crate::kernel::{nanos, now, run as kernel_run, say, slow_clock, wake_at};
+use crate::memory;
 use crate::start::ALL;
 use core::hint::black_box;
 use os_core::pages::{PAGE, Pages};
@@ -27,21 +28,24 @@ fn wanted(to: &mut [u8]) -> &str {
     ""
 }
 
-pub fn run(root: u64, pages: &mut Pages) {
+pub fn run() {
     let mut text = [0; 50];
     let what = wanted(&mut text);
+    if what.is_empty() {
+        return; // the programs try something
+    }
     say!("try: {what}");
     let code = kernel_run as *const () as usize;
     // SAFETY: none of this is safe. That is what we want to see.
     unsafe {
         match what {
-            "pages" => all_pages(pages),
+            "pages" => memory::all_pages(all_pages),
             "clock" => clock(),
             "write to code" => (code as *mut u8).write_volatile(0xC3),
-            "write to code elsewhere" => ((ALL + place(root, pages, code as u64).unwrap_or(0)) as *mut u8).write_volatile(0xC3),
+            "write to code elsewhere" => ((ALL + memory::place(code as u64).unwrap_or(0)) as *mut u8).write_volatile(0xC3),
             "write to a constant" => (&raw const DATA).cast_mut().cast::<u8>().write_volatile(1),
             "run data" => core::mem::transmute::<usize, extern "C" fn()>(&raw const OTHER as usize)(),
-            "run memory" => core::mem::transmute::<u64, extern "C" fn()>(ALL + (pages.take().unwrap_or(0) * PAGE) as u64)(),
+            "run memory" => core::mem::transmute::<u64, extern "C" fn()>(ALL + memory::page().unwrap_or(0))(),
             "read nothing" => _ = black_box((black_box(8) as *const u8).read_volatile()),
             "endless stack" => _ = black_box(deeper(1)),
             "panic" => panic!("somebody wanted it"),
@@ -89,6 +93,7 @@ fn clock() {
     let (from, mut woke, mut slow, mut last) = (now(), 0, 0.0, 0);
     slow_clock(&mut last);
     while now() < from + 2000 {
+        wake_at(nanos() + 100_000_000);
         cpu::sleep();
         woke += 1;
         slow += slow_clock(&mut last);
