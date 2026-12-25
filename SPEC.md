@@ -392,7 +392,7 @@ Acceptance tests, in the virtual machine, with an image without Linux:
 
 Edge cases: the program that connects the others ends in the middle: new calls work again. The power button on the password screen, and while the disk is being opened. No mouse.
 
-Not yet: updates (they came with milestone 8), voice, battery and sleep (they came with milestone 9), the planning model (9). Until then, the window says so, or does not show it.
+Not yet: updates (they came with milestone 8), voice, battery and sleep (they came with milestone 9), the planning model (it came with milestone 9).
 
 #### Phase 2, milestone 7 — Online
 
@@ -465,8 +465,11 @@ Not yet: only one processor at a time works inside the kernel. The programs run 
 **Part 4, the planning model.**
 
 1. The same tests as in Phase 1 pass, with the same code: free requests, No and Yes, Stop, a damaged model and too little memory.
-2. The model has only its own disk, for reading, and the calls of the service. It can't see files, the screen or the internet.
+2. The model has only its own disk, for reading, and one address at which it answers. It can't call anybody, and it can't see files, the screen or the internet.
 3. The model ends by a mistake: it comes back, and all others go on.
+4. While the computer sleeps, the model does not run either.
+
+Edge cases: no model, a file that begins like a model and is none, a computer with too little memory.
 
 ### Phase 3 — Product
 

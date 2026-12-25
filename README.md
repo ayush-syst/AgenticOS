@@ -55,6 +55,7 @@ One script gets the base files (270 MB, checked by checksum), builds the image a
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1        # build it and start it in a window
+powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1 own    # the same with our own kernel, without Linux
 powershell -ExecutionPolicy Bypass -File scripts\appliance.ps1 test   # the acceptance tests, inside the virtual machine
 ```
 
