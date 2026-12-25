@@ -72,6 +72,20 @@ mod as_with_linux {
 
     #[test]
     #[ignore = "needs QEMU"]
+    fn it_sleeps() {
+        super::OURS.set(true);
+        super::it_sleeps_and_asks_for_the_password();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn an_empty_battery() {
+        super::OURS.set(true);
+        super::an_empty_battery_turns_it_off_cleanly();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
     fn a_forgotten_password() {
         super::OURS.set(true);
         super::a_forgotten_password_is_not_the_end();
@@ -271,6 +285,9 @@ fn drivers_come_back() {
         let (x, y) = (s.width / 4, s.dots.len() / s.width / 4);
         vm.click(x, y);
     }
+    vm.until("the end of the pictures", |vm| ["type now", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
+    vm.press(&"ab".repeat(50));
+    vm.click(5, 5);
     let all = vm.ends();
     assert!(all.contains("DRIVERS: all passed") && !all.contains("FAULT: "), "{all}");
     assert!(all.contains("disk1 ended 6 times, so I leave it"), "{all}");

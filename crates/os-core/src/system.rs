@@ -189,6 +189,18 @@ impl System {
         t.pause = Some((why, until));
     }
 
+    /// From now on, this program does not run, or it goes on. What happens to it in the meantime waits.
+    pub fn hold(&mut self, p: &Rc<Program>, yes: bool) {
+        if p.held.replace(yes) == yes {
+            return;
+        }
+        let of_it = |t: &Thread| Rc::ptr_eq(&t.program, p);
+        self.ready.retain(|id| self.threads.get(id).is_some_and(|t| !of_it(t)));
+        if !yes {
+            self.ready.extend(self.threads.iter().filter(|(_, t)| of_it(t) && t.pause.is_none()).map(|(id, _)| *id));
+        }
+    }
+
     /// Wakes threads that sleep on this place.
     pub fn wake(&mut self, place: u64, most: u64) -> u64 {
         let mut count = 0;
@@ -314,7 +326,7 @@ impl System {
                     }
                 }
             }
-            let runs = |s: &System, id: &u32| s.threads.get(id).is_some_and(|t| t.pause.is_none());
+            let runs = |s: &System, id: &u32| s.threads.get(id).is_some_and(|t| t.pause.is_none() && !t.program.held.get());
             if !self.turn_over && runs(self, &self.current) {
                 self.go(false);
             }

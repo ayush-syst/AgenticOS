@@ -1,19 +1,34 @@
 //! The firmware's lists about the computer ("ACPI"): where the clock and the power button are.
 use crate::number;
 
-/// Finds a list by its name. `bytes` gives this many bytes at a place in the memory.
-pub fn find<'a>(root: u64, name: &[u8; 4], mut bytes: impl FnMut(u64, usize) -> &'a [u8]) -> Option<&'a [u8]> {
+/// A list says how long it is. A wrong one must not lead us through the whole memory.
+fn list<'a>(at: u64, bytes: &mut impl FnMut(u64, usize) -> &'a [u8]) -> Option<&'a [u8]> {
+    let size = number::<4>(bytes(at, 8), 4)? as usize;
+    (36..1 << 20).contains(&size).then(|| bytes(at, size)).filter(|l| l.len() == size)
+}
+
+/// All lists. `bytes` gives this many bytes at a place in the memory.
+fn all<'a>(root: u64, mut bytes: impl FnMut(u64, usize) -> &'a [u8]) -> Option<impl Iterator<Item = &'a [u8]>> {
     if !bytes(root, 8).starts_with(b"RSD PTR ") {
         return None;
     }
     let first = number::<8>(bytes(root, 36), 24)?;
-    // A list says how long it is. A wrong one must not lead us through the whole memory.
-    let mut list = |at: u64| {
-        let size = number::<4>(bytes(at, 8), 4)? as usize;
-        (36..1 << 20).contains(&size).then(|| bytes(at, size))
-    };
-    let all = list(first)?;
-    all.get(36..)?.as_chunks::<8>().0.iter().filter_map(|at| list(u64::from_le_bytes(*at))).find(|l| l.starts_with(name))
+    Some(list(first, &mut bytes)?.get(36..)?.as_chunks::<8>().0.iter().filter_map(move |at| list(u64::from_le_bytes(*at), &mut bytes)))
+}
+
+/// Finds a list by its name.
+pub fn find<'a>(root: u64, name: &[u8; 4], bytes: impl FnMut(u64, usize) -> &'a [u8]) -> Option<&'a [u8]> {
+    all(root, bytes)?.find(|l| l.starts_with(name))
+}
+
+/// Puts all lists with code into `to`, the main one ("DSDT") first. How many there are.
+pub fn code<'a>(root: u64, to: &mut [&'a [u8]], mut bytes: impl FnMut(u64, usize) -> &'a [u8]) -> usize {
+    // Only this list says where the main one is, in a new way or in the old one.
+    let main = find(root, b"FACP", &mut bytes).and_then(|l| number::<8>(l, 140).filter(|at| *at != 0).or_else(|| number::<4>(l, 40)));
+    let main = main.and_then(|at| list(at, &mut bytes)).filter(|l| l.starts_with(b"DSDT"));
+    let Some(main) = main else { return 0 };
+    let others = all(root, bytes).into_iter().flatten().filter(|l| l.starts_with(b"SSDT"));
+    to.iter_mut().zip([main].into_iter().chain(others)).map(|(to, l)| *to = l).count()
 }
 
 /// Which old interrupt line arrives where ("MADT").
@@ -129,6 +144,21 @@ mod tests {
         let power = Power { happened: 0x600, wanted: 0x602, control: 0x604, clock: 0x608, clock_end: u32::MAX, ours: (0xB2, 2) };
         assert_eq!(Power::read(list), Some(power));
         assert_eq!(Power::read(&list[..80]), None);
+        // The lists with code: the main one, and one more. Without the main one, there are none.
+        let mut m = m.clone();
+        let mut set = |at: usize, bytes: &[u8]| m[at..at + bytes.len()].copy_from_slice(bytes);
+        set(0x100, b"SSDT");
+        set(0x200 + 40, &0x300u32.to_le_bytes());
+        set(0x300, b"DSDT");
+        set(0x304, &40u32.to_le_bytes());
+        let with_code = |m: &[u8]| {
+            let mut all = [&[][..]; 3];
+            let count = code(0, &mut all, |at, size| &m[at as usize..at as usize + size]);
+            all[..count].iter().map(|l| (l[0], l.len())).collect::<Vec<_>>()
+        };
+        assert_eq!(with_code(&m), [(b'D', 40), (b'S', 36)]);
+        m[0x300] = 0;
+        assert_eq!(with_code(&m), []);
         // The main list goes on where there is no memory.
         assert!(find(0, b"FACP", |at, size| if size == 52 { &[] } else { bytes(at, size) }).is_none());
         assert!(find(0, b"NONE", bytes).is_none() && find(8, b"FACP", bytes).is_none());

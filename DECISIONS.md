@@ -555,6 +555,20 @@ The image is the same for the same source, version, key and version of Rust. The
 
 The image with the voice needs more than 128 MB of memory to start. The test of small computers uses one without these files.
 
+## 41. Battery and sleep on our own kernel
+
+| Question | Decision | Why |
+|---|---|---|
+| Who understands the code of the firmware? | A small reader of our own (`aml.rs`) | The ready ones need a test version of Rust. Ours does only what a battery question needs |
+| What can this code do? | Count, and read the lists. It gets no port, no device and no memory. It also has a limit of steps, of depth and of size | It is the code of others, and it can be wrong or never end |
+| What if it wants to ask a device? | Then there is no answer, and we show no battery | An invented number would be worse |
+| How does the agent hear of the battery? | The program writes the same small files as Linux. Only it can write there, and the service, the window and the password screen can only read | The agent stays the same |
+| What does "sleep" mean? | "house" saves all files and holds the window and the service. The kernel does not let them run at all | They can't miss a step, because nothing goes on without them |
+| Who hears the keys then? | Only "house". Any key or the power button wakes it, and then it asks for the password. The mouse does not | Nobody types into a window that is not there |
+| Does it save power like Windows? | Not yet. The processor rests, and the rest stays on | Deep sleep depends on each laptop. It comes with the spare one |
+
+The reader was also tried with a copy of the lists of a real laptop. It read all 25 lists. But that battery can only be asked through a chip that has no driver yet.
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

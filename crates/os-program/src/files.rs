@@ -235,7 +235,7 @@ pub fn run(control: &Handle, [most, start]: [u64; 2], key: &[u8], manager: Handl
     let begin = now() + start;
     let (disk, state, first) = find_disk(Box::leak(Box::new(manager)));
     let memory = if state == state::NONE { &FOLDERS[..] } else { &[] };
-    for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755), ("/dev", 0o755)].iter().chain(memory) {
+    for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755), ("/dev", 0o755), ("/sys", 0o755)].iter().chain(memory) {
         let _ = tree.make_folder(&all, folder.as_bytes(), *rights, begin);
     }
     tree.closed = state != state::NONE;

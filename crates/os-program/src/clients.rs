@@ -32,7 +32,7 @@ impl<'a> Line<'a> {
     }
 
     /// Error `CLOSED`: the driver has ended.
-    fn once(&self, bytes: &[u8], things: Vec<Handle>) -> Answer<Vec<u8>> {
+    pub(crate) fn once(&self, bytes: &[u8], things: Vec<Handle>) -> Answer<Vec<u8>> {
         send(&self.to, bytes, things)?;
         let mut m = receive(&self.to)?;
         let ([code], _) = unpack::<1>(&m.bytes).ok_or(error::VALUE)?;

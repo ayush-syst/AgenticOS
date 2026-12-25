@@ -192,8 +192,7 @@ impl Net {
             let cable = n[0] == 1;
             if cable != self.cable {
                 self.cable = cable;
-                self.lose();
-                self.sockets.get_mut::<dhcpv4::Socket>(self.asks).reset();
+                self.ask_again();
             }
         }
         match self.sockets.get_mut::<dhcpv4::Socket>(self.asks).poll() {
@@ -242,6 +241,12 @@ impl Net {
                 return Ok(port);
             }
         }
+    }
+
+    /// We could be somewhere else now, so we ask for an address again.
+    fn ask_again(&mut self) {
+        self.lose();
+        self.sockets.get_mut::<dhcpv4::Socket>(self.asks).reset();
     }
 
     fn ask(&mut self, bytes: &[u8], mut given: Vec<Handle>) -> Answer<Vec<u64>> {
@@ -418,6 +423,12 @@ impl Call {
 }
 
 impl Service for Net {
+    fn comes(&mut self, _: &Handle, may: &str) {
+        if may == "woke" {
+            self.ask_again();
+        }
+    }
+
     fn also(&self) -> Vec<Wait> {
         let card = self.card.to.iter().map(|h| (h, news::MESSAGE | if self.card.full { news::ROOM } else { 0 }));
         let calls = self.calls.iter().filter(|c| !c.over).filter_map(|c| Some((&c.to, c.want?)));

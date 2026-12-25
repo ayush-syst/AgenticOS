@@ -4,7 +4,7 @@
 use crate::files::{self, how, state};
 use crate::linux::{self, Start};
 use crate::manager::{GIVEN_UP, find};
-use crate::{Answer, Handle, channel, ended, format, linux::SOUND, look, now, pack, receive, say, send, sleep, sound, unpack, update, wait};
+use crate::{Answer, Handle, channel, ended, format, hold, input, linux::SOUND, look, now, pack, receive, say, send, sleep, sound, unpack, update, wait};
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -12,11 +12,15 @@ use os_core::abi::{AGAIN, Ended, NEVER, SECOND, Wait, error, news, right, why};
 use zeroize::Zeroizing;
 
 /// What the window may use. It never sees the user's files or the agent's data.
-pub const WINDOW: [&str; 10] = ["sound0", "sound1", "sound2", "sound3", "screen0", "keys0", "mouse0", "power0", "talk0", "files0 /dev=r /run/meeting=r /run/update=r /run/screen=w"];
+pub const WINDOW: [&str; 10] = ["sound0", "sound1", "sound2", "sound3", "screen0", "keys0", "mouse0", "power0", "talk0", "files0 /dev=r /sys=r /run/meeting=r /run/update=r /run/screen=w"];
 /// The password screen: the same, but it can call nobody.
-pub const PASSWORD: [&str; 5] = ["screen0", "keys0", "mouse0", "power0", "files0 /dev=r /run/screen=w"];
+pub const PASSWORD: [&str; 5] = ["screen0", "keys0", "mouse0", "power0", "files0 /dev=r /sys=r /run/screen=w"];
 /// The service has the data and the way to the internet, and no device.
-pub const SERVICE: [&str; 3] = ["talk0 listen", "net0", "files0 /data=w /home/Mascot=w /run/mascot=w /run/meeting=w /tmp=w"];
+pub const SERVICE: [&str; 3] = ["talk0 listen", "net0", "files0 /sys=r /data=w /home/Mascot=w /run/mascot=w /run/meeting=w /tmp=w"];
+
+/// What the house itself may use, beside bringing others. "alone": while the computer sleeps, nobody else
+/// gets the keys. "woke": the network looks for its address again.
+pub const HOUSE: [&str; 11] = ["others", "screen0", "keys0 alone", "power0 alone", "net0 woke", "update0", "sound0", "sound1", "sound2", "sound3", "files0 /=w keys"];
 
 const OF_WINDOW: [&str; 4] = ["HOME=/run/screen", "XDG_RUNTIME_DIR=/run/screen", MEETING, TIME];
 const OF_SERVICE: [&str; 6] = ["HOME=/home/Mascot", "XDG_RUNTIME_DIR=/run/mascot", MEETING, TIME, "MASCOT_HOME=/data", "MASCOT_FOLDER=/home/Mascot"];
@@ -103,15 +107,19 @@ impl<'a> House<'a> {
             return self.repair();
         }
         let disk = self.state() != state::NONE;
-        if disk && !self.open(false) {
+        let mut service = Service::No;
+        if disk && !self.open(false, &service) {
             return self.save();
         }
-        let mut service = Service::No;
         // The service goes on while the window is closed, so no task is lost.
         let end = loop {
             let end = self.keep_running(&mut service)?;
-            // There is no real sleep yet. But whoever comes back has to know the password.
-            if end != SLEEP || (disk && !self.open(true)) {
+            if end != SLEEP {
+                break end;
+            }
+            if !disk {
+                self.sleep(&service, None); // there is no password to ask for
+            } else if !self.open(true, &service) {
                 break end;
             }
         };
@@ -209,7 +217,10 @@ impl<'a> House<'a> {
             }
             while let Ok(m) = receive(&ours) {
                 let answer = match &m.bytes[..] {
-                    b"sleep\n" => "awake".into(),
+                    b"sleep\n" => {
+                        self.sleep(&Service::No, Some(&screen));
+                        "awake".into()
+                    }
                     b"repair\n" => {
                         let why = self.ask_update(update::INSTALL).map_or("its program ended".into(), |(_, why)| why);
                         say!("recovery: {}", if why.is_empty() { "done" } else { &why });
@@ -233,6 +244,47 @@ impl<'a> House<'a> {
             Err(e) => say!("not all is saved: {e}"),
         }
         Ok(0)
+    }
+
+    /// The computer sleeps until somebody presses a key or the power button. The mouse does not wake it:
+    /// a closed laptop in a bag would never sleep.
+    fn sleep(&mut self, service: &Service, window: Option<&Handle>) {
+        let _ = self.ask(&[files::KEEP, files::BY_PATH], b""); // perhaps the battery gets empty
+        let held: Vec<&Handle> = window.into_iter().chain(if let Service::Yes(p) = service { Some(p) } else { None }).collect();
+        let hold = |yes| {
+            for p in &held {
+                let _ = hold(p, yes); // it can have ended
+            }
+        };
+        // From here on, only we hear the keys.
+        let lines: Vec<Handle> = ["keys0", "power0"].iter().filter_map(|name| one(&self.manager, name).ok()).collect();
+        hold(true);
+        say!("sleeping");
+        // Whoever holds the sleep key too long must not wake it with that.
+        let mut let_go = false;
+        'asleep: while !lines.is_empty() {
+            let mut all: Vec<Wait> = lines.iter().map(|h| Wait { handle: h.0, want: news::MESSAGE, got: 0 }).collect();
+            let _ = wait(&mut all, NEVER);
+            for line in &lines {
+                let m = match look(line) {
+                    Ok(m) => m,
+                    Err(error::EMPTY) => continue,
+                    Err(_) => break 'asleep, // the driver ended, so nobody else could wake us
+                };
+                let mut rest = &m.bytes[..];
+                while let Some(([kind, code, down], more)) = unpack::<3>(rest) {
+                    rest = more;
+                    let_go |= (code, down) == (input::SLEEP, 0);
+                    if (kind, down) == (input::KEY, 1) && (code != input::SLEEP || let_go) {
+                        break 'asleep;
+                    }
+                }
+            }
+        }
+        drop(lines);
+        hold(false);
+        let _ = find(&self.manager, "net0");
+        say!("awake");
     }
 
     /// Asks the program that keeps the files.
@@ -326,10 +378,10 @@ impl<'a> House<'a> {
 
     /// Shows the password screen until the disk is open. False: the user wants to turn it off.
     /// `asleep`: it is open already, and the screen hides the board.
-    fn open(&mut self, asleep: bool) -> bool {
+    fn open(&mut self, asleep: bool, service: &Service) -> bool {
         loop {
             self.refresh();
-            match self.password(asleep) {
+            match self.password(asleep, service) {
                 Ok(Some(open)) => return open,
                 Ok(None) => say!("window: it ended, starting it again"),
                 Err(e) => say!("window: error {e}"),
@@ -340,7 +392,7 @@ impl<'a> House<'a> {
 
     /// The screen sends lines, and gets one answer for each: see `ask` in `os-shell/src/init.rs`.
     /// `None`: the screen made a mistake.
-    fn password(&mut self, asleep: bool) -> Answer<Option<bool>> {
+    fn password(&mut self, asleep: bool, service: &Service) -> Answer<Option<bool>> {
         let state = self.state();
         say!("disk: {}", ["None", "New", "Locked", "Locked", "Damaged"][state as usize]);
         let page = if state == state::NEW { "choose-password" } else if asleep { "sleep" } else { "ask-password" };
@@ -362,6 +414,7 @@ impl<'a> House<'a> {
                     continue;
                 }
                 if **line == *b"sleep" {
+                    self.sleep(service, Some(&screen));
                     let _ = send(&ours, b"awake\n", vec![]);
                     continue;
                 }

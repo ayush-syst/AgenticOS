@@ -21,6 +21,8 @@ const YES: Color = [0x1d, 0x7a, 0x4b];
 const ASKING: Color = [0xff, 0xb8, 0x2e];
 const HAPPY: Color = [0x57, 0xd9, 0x8a];
 const SAD: Color = [0xe8, 0x5d, 0x4a];
+/// Red words.
+const WARNING: Color = [0xb5, 0x3a, 0x2a];
 
 const PASSWORD: &str = "three red buses";
 /// Words that must not come out of the machine: the password, and what the user writes.
@@ -307,10 +309,17 @@ impl Vm {
     /// After a new password: waits for the page with the code, reads it and goes on to the board.
     fn note_the_code(&mut self) -> String {
         self.says("disk: code");
-        // This takes a second. Before that, the page of before can still be on the screen, and its
-        // button is at another place.
         let code = self.code();
-        let (x, y) = self.button("the page with the code");
+        // The page of before can still be on the screen, or a half of it, and its button is at another
+        // place. The right one is just below the red words.
+        let mut place = None;
+        self.until("the page with the code", |vm| {
+            let s = vm.screen();
+            let red = s.dots.chunks_exact(s.width).rposition(|row| row.contains(&WARNING));
+            place = vm.blue().filter(|(_, y)| red.is_some_and(|red| (red..red + 60).contains(y)));
+            place.is_some()
+        });
+        let (x, y) = place.unwrap();
         self.picture("code");
         assert!(!self.serial().contains("the board") && !self.serial().contains(&code[..5]), "{}", self.serial());
         // A slow hand. A click that takes long still counts.
@@ -325,15 +334,19 @@ impl Vm {
     fn button(&mut self, what: &str) -> (usize, usize) {
         let mut place = None;
         self.until(what, |vm| {
-            // The mascot on the left has the same blue.
-            let mut s = vm.screen();
-            let half = s.width / 2;
-            s.dots = s.dots.chunks_exact(s.width).flat_map(|row| &row[half..]).copied().collect();
-            s.width = half;
-            place = s.area(BODY).map(|(left, right, y)| (half + (left + right) / 2, y));
+            place = vm.blue();
             place.is_some()
         });
         place.unwrap()
+    }
+
+    fn blue(&mut self) -> Option<(usize, usize)> {
+        // The mascot on the left has the same blue.
+        let mut s = self.screen();
+        let half = s.width / 2;
+        s.dots = s.dots.chunks_exact(s.width).flat_map(|row| &row[half..]).copied().collect();
+        s.width = half;
+        s.area(BODY).map(|(left, right, y)| (half + (left + right) / 2, y))
     }
 
     /// Opens a disk that has a password, and waits for the board.
@@ -830,7 +843,7 @@ fn battery(name: &str, full: u8) -> PathBuf {
 #[test]
 #[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
 fn an_empty_battery_turns_it_off_cleanly() {
-    let file = battery("battery", 20).display().to_string();
+    let file = battery(&own("battery"), 20).display().to_string();
     // For QEMU a ":" is the end of a name here, so the letter of the drive goes.
     let file = format!("file={}", file.split_once(':').map_or(&*file, |(_, path)| path));
     let mut vm = Vm::start_with("battery", None, &["-acpitable", &file]);

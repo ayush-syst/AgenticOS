@@ -462,6 +462,8 @@ pub struct Program {
     pub ran: Cell<u64>,
     /// So many tables its addresses need. They stay until it ends.
     tables: Cell<usize>,
+    /// It does not run now. See `abi::call::HOLD`.
+    pub held: Cell<bool>,
     pub waiting: Waiting,
     /// Who made it pays a little for it.
     maker: Rc<Limit>,
@@ -491,6 +493,7 @@ impl Program {
             helper: Cell::new(None),
             ran: Cell::new(0),
             tables: Cell::new(0),
+            held: Cell::new(false),
             waiting: Waiting::default(),
             maker: maker.clone(),
         }))
