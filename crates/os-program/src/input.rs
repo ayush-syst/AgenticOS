@@ -88,6 +88,8 @@ impl Alone {
     fn comes(&mut self, who: &Handle, may: &str) {
         if may == "alone" {
             self.0 = Some(who.0);
+        } else if self.0 == Some(who.0) {
+            self.0 = None; // the one before it had this number
         }
     }
 

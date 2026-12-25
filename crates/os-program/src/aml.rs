@@ -320,7 +320,7 @@ impl Names {
             Place::Here(v) => (**v).clone(),
             Place::Local(call, n) => self.calls.get(*call).ok_or(Wrong)?.locals[*n].clone(),
             Place::Given(call, n) => self.calls.get(*call).ok_or(Wrong)?.given[*n].clone(),
-            Place::Part(whole, n) => match self.read(whole)? {
+            Place::Part(whole, n) => match self.later(|s| s.read(whole))? {
                 Text(all) | Bytes(all) => Number((*all.get(*n).ok_or(Wrong)?).into()),
                 List(all) => all.get(*n).ok_or(Wrong)?.clone(),
                 _ => return Err(Wrong),
@@ -328,7 +328,7 @@ impl Names {
             Place::Name(path) => match self.all.get(path).ok_or(Wrong)?.clone() {
                 Thing::Value(v) => v,
                 Thing::Bits(of, from, count) => {
-                    let (Text(all) | Bytes(all)) = self.read(&of)? else { return Err(Wrong) };
+                    let (Text(all) | Bytes(all)) = self.later(|s| s.read(&of))? else { return Err(Wrong) };
                     let mut out = vec![0; count.div_ceil(8)];
                     for n in 0..count {
                         out[n / 8] |= (all.get((from + n) / 8).ok_or(Wrong)? >> ((from + n) % 8) & 1) << (n % 8);
@@ -1082,6 +1082,10 @@ pub mod tests {
         assert_eq!(does(&[0x92; 5000]), Err(Stop::TooLong));
         // Values that lead to each other.
         assert_eq!(does(b"\x70\x71\x61\x60\x70\x71\x60\x61\xA4\x72\x60\x01\0"), Err(Stop::TooLong));
+        // Two fields, each made of the other.
+        let bytes = |name: &[u8]| [b"\x08", name, b"\x11\x03\x01\0"].concat();
+        let two = [&bytes(b"AAAA")[..], &bytes(b"BBBB"), b"\x5B\x13BBBB\0\x0A\x50AAAA\x5B\x13AAAA\0\x0A\x50BBBB"].concat();
+        assert_eq!(names(&[&two]).ask(&[], b"AAAA"), Err(Stop::TooLong));
         // In the list itself, too.
         let mut n = names(&[&circle, &method(b"TEST", 0, b"\xA4\x01")]);
         assert_eq!(n.ask(&[], b"TEST"), Err(Wrong));
