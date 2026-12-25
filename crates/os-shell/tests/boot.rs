@@ -159,15 +159,16 @@ impl Vm {
         vm
     }
 
-    fn tell(&mut self, what: &str, how: Value) {
+    /// Gives QEMU a command, and returns its answer.
+    fn tell(&mut self, what: &str, how: Value) -> Value {
         writeln!(self.commands.get_mut(), "{}", json!({"execute": what, "arguments": how})).unwrap();
         loop {
             let mut line = String::new();
             assert!(self.commands.read_line(&mut line).unwrap() > 0, "QEMU ended. Serial line:\n{}", self.serial());
             let v: Value = serde_json::from_str(&line).unwrap();
             assert!(v.get("error").is_none(), "{what}: {line}");
-            if v.get("return").is_some() {
-                return;
+            if let Some(answer) = v.get("return") {
+                return answer.clone();
             }
         }
     }

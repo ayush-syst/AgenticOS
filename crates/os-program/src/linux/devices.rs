@@ -47,7 +47,7 @@ impl Sound {
                 Ok(mut m) => match unpack::<1>(&m.bytes).map(|([code], _)| code as i64) {
                     Some(0) => Ok(m.bytes.split_off(8)),
                     Some(error::EMPTY) => Err(no::NOT_FOUND),
-                    Some(error::FULL) => Err(16), // somebody else has it
+                    Some(error::FULL) => Err(16), // it is in use
                     Some(error::VALUE) => Err(no::WRONG),
                     _ => Err(no::BROKEN),
                 },
@@ -60,7 +60,13 @@ impl Sound {
         })
     }
 
+    /// Another file of this program may have this end. Only the one that chose a kind of sound uses it.
+    fn ready(&self) -> Answer<()> {
+        if self.channels.load(Ordering::Relaxed) == 0 { Err(77) } else { Ok(()) }
+    }
+
     pub fn read(&self, to: &mut [u8]) -> Answer {
+        self.ready()?;
         loop {
             let got = self.call(&[sound::READ, self.end, to.len() as u64, 0], b"")?;
             if !got.is_empty() || to.is_empty() {
@@ -72,6 +78,7 @@ impl Sound {
     }
 
     pub fn write(&self, from: &[u8]) -> Answer {
+        self.ready()?;
         let mut done = 0;
         while done < from.len() {
             let part = &from[done..from.len().min(done + files::MOST)];
@@ -97,18 +104,20 @@ impl Sound {
                 if number(4)? & 1 << 3 == 0 || number(36)? & 1 << 2 == 0 {
                     return Err(no::WRONG);
                 }
+                self.close()?;
                 self.call(&[sound::OPEN, self.end, speed.into(), channels.into()], b"")?;
                 self.channels.store(channels.into(), Ordering::Relaxed);
                 Ok(0)
             }
             // "Prepare": it is ready since the choice above.
-            0x4140 => if self.channels.load(Ordering::Relaxed) == 0 { Err(77) } else { Ok(0) },
+            0x4140 => self.ready().map(|()| 0),
             // "Drop": silence now.
             0x4143 => self.close(),
             // How much nobody heard yet, for each side.
             0x8008_4121 => {
+                self.ready()?;
                 let left = unpack::<1>(&self.call(&[sound::LEFT, self.end, 0, 0], b"")?).ok_or(no::BROKEN)?.0[0];
-                at(0, 8)?.copy_from_slice(&(left / (2 * self.channels.load(Ordering::Relaxed).max(1))).to_le_bytes());
+                at(0, 8)?.copy_from_slice(&(left / (2 * self.channels.load(Ordering::Relaxed))).to_le_bytes());
                 Ok(0)
             }
             _ => Err(no::NOT_A_SCREEN),

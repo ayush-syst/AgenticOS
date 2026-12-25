@@ -12,7 +12,7 @@ use os_core::pages::PAGE;
 /// -> what there is: `SPEAKER` and `MICROPHONE`
 pub const INFO: u64 = 0;
 /// (end, numbers in a second, channels): from now on it is ours, and a microphone listens. Error `VALUE`:
-/// the card can't do this. `FULL`: somebody else has it. `EMPTY`: there is none.
+/// the card can't do this. `FULL`: it is in use, perhaps by the same program. `EMPTY`: there is none.
 pub const OPEN: u64 = 1;
 /// (end)
 pub const CLOSE: u64 = 2;
@@ -102,6 +102,8 @@ fn place(end: usize, n: u16) -> usize {
 
 impl Sound {
     /// Tells the card something, and waits: it answers at once. `more`: bytes behind its answer.
+    /// If it does not, nobody knows what it does next, such as listen. So this driver ends, and the next
+    /// one begins with a fresh card.
     fn order(&mut self, words: &[u32], more: usize) -> Answer<()> {
         for (n, word) in words.iter().enumerate() {
             self.v.shared.set(TALK + 4 * n, *word);
@@ -111,7 +113,8 @@ impl Sound {
         let until = now() + 2_000_000_000;
         while self.v.done_in(0).is_none() {
             if now() > until {
-                return Err(error::TIME);
+                say!("the card does not answer");
+                crate::end(3);
             }
             sleep(100_000);
         }
@@ -153,7 +156,7 @@ impl Sound {
 
     fn open(&mut self, who: u32, n: usize, speed: u64, channels: u64) -> Answer<()> {
         let e = self.ends[n].as_mut().ok_or(error::EMPTY)?;
-        if e.owner.is_some_and(|o| o != who) {
+        if e.owner.is_some() {
             return Err(error::FULL);
         }
         let number = SPEEDS.iter().find(|s| s.0 == speed && e.speeds >> s.1 & 1 == 1).ok_or(error::VALUE)?.1;
@@ -162,8 +165,6 @@ impl Sound {
         if !fits || e.formats >> BITS_16 & 1 == 0 || piece > PLACE - HEAD - STATUS {
             return Err(error::VALUE);
         }
-        self.close(n)?;
-        let Some(e) = &mut self.ends[n] else { return Err(error::EMPTY) };
         let stream = e.stream;
         let kind = u32::from_le_bytes([channels as u8, BITS_16, number, 0]);
         self.order(&[SET, stream, (piece * self.places as usize) as u32, piece as u32, 0, kind], 0)?;
@@ -172,8 +173,11 @@ impl Sound {
         (e.owner, e.piece, e.moment) = (Some(who), piece, 2 * channels as usize);
         if n == 1 {
             self.listen();
-            self.begin(n)?;
             say!("the microphone is on");
+            if let Err(e) = self.begin(n) {
+                self.close(n)?;
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -206,7 +210,8 @@ impl Sound {
                 return Ok(());
             }
             if now() > until {
-                return Err(error::TIME);
+                say!("the card keeps our memory");
+                crate::end(3);
             }
             sleep(100_000);
         }

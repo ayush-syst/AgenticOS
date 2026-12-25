@@ -177,9 +177,10 @@ fn a_mistake_in_the_kernel_is_shown_and_it_starts_again() {
         ("endless stack", "an address without memory (number 14"),
         ("panic", "somebody wanted it"),
     ];
-    // A few at the same time, because each one waits for 10 seconds at the end.
+    // A few at the same time, because each one waits for 10 seconds and starts again. There, QEMU stands
+    // still ("-no-shutdown"), so the picture stays until somebody has looked at it.
     for some in all.chunks(3) {
-        let mut machines: Vec<_> = some.iter().map(|(what, says)| (try_it(what), what, says)).collect();
+        let mut machines: Vec<_> = some.iter().map(|(what, says)| (machine("MASCOT_TRIES", what, "256", &["-fw_cfg", &format!("name=opt/try,string={what}"), "-no-shutdown"], as_usual), what, says)).collect();
         for (vm, what, says) in &mut machines {
             vm.says("FAULT: ");
             vm.until("the reason", |vm| vm.serial().contains(**says));
@@ -187,8 +188,10 @@ fn a_mistake_in_the_kernel_is_shown_and_it_starts_again() {
             vm.until("the red screen", |vm| vm.screen().count([110, 20, 30]) > 100_000);
             vm.picture("fault");
         }
-        for (vm, ..) in machines {
-            vm.ends(); // "-no-reboot": QEMU ends when the machine starts again
+        for (mut vm, ..) in machines {
+            vm.until("the next start", |vm| vm.tell("query-status", json!({}))["status"] == "shutdown");
+            vm.tell("quit", json!({}));
+            vm.ends();
         }
     }
 }

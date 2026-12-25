@@ -186,6 +186,7 @@ fn hears(manager: &Handle) {
     let (speaker, microphone) = (sound::SPEAKER, sound::MICROPHONE);
     let listen = |to: &Handle, speed: u64| {
         ask(to, [sound::OPEN, microphone, speed, 1], b"").unwrap();
+        assert_eq!(ask(to, [sound::OPEN, microphone, speed, 1], b""), Err(error::FULL), "it is in use");
         let mut heard = 0;
         while heard < speed {
             let got = ask(to, [sound::READ, microphone, 1000, 0], b"").unwrap();
@@ -229,8 +230,10 @@ fn hears(manager: &Handle) {
             sleep(5_000_000);
         }
         listen(&to, speed);
+        try_it([sound::CLOSE, speaker, 0, 0], b"").unwrap();
+        try_it([sound::CLOSE, microphone, 0, 0], b"").unwrap();
     }
-    try_it([sound::CLOSE, speaker, 0, 0], b"").unwrap();
+    listen(&to, 48_000);
     assert_eq!(try_it([sound::WRITE, speaker, 0, 0], b"xx"), Err(error::RIGHT));
     // The driver ends while the microphone is on. The next one works.
     if let Some(driver) = found.pop() {

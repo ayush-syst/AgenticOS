@@ -117,6 +117,8 @@ function Build-Common {
   # The tests build it once more, with other options.
   Copy-Item "target\$linux\release\os-shell" "$out\mascot"
   # The voice, and the speech model without the parts for Windows.
+  if ($voice -eq 'voice') { & scripts\get-voice.ps1 }
+  if ($ears -eq 'ears') { & scripts\get-ears.ps1 }
   foreach ($name in 'ears', 'voice') {
     if (Test-Path "$out\$name") { Remove-Item "$out\$name" -Recurse }
     New-Item -ItemType Directory "$out\$name" | Out-Null
@@ -137,8 +139,6 @@ function Build-Core {
 }
 
 function Build-Image {
-  & scripts\get-voice.ps1
-  & scripts\get-ears.ps1
   Build-Common
   New-Image mascot-os.img $now "target\$linux\release\os-shell" @("$out\ears", "$out\voice")
 }
