@@ -569,6 +569,17 @@ The image with the voice needs more than 128 MB of memory to start. The test of 
 
 The reader was also tried with a copy of the lists of a real laptop. It read all 25 lists. But that battery can only be asked through a chip that has no driver yet.
 
+## 42. Several processors on our own kernel
+
+| Question | Decision | Why |
+|---|---|---|
+| Can two processors work in the kernel at the same time? | No. There is one lock for the whole kernel | It is simple, so it is easier to check. The kernel does only short things. Programs still run at the same time |
+| Who runs where? | There is one list of all that want to run. Each processor takes the next one | Nobody waits while a processor has nothing to do |
+| What if a program loses memory, is stopped or has to stand still? | First all other processors leave this program. Only then the kernel changes anything | Else another thread could still use memory that belongs to somebody else by now |
+| Does the start wait for the other processors? | No. Each one joins when it comes | One that never comes does no harm |
+| What if the clock of a processor says something else? | It has to stay away. The clock of the firmware shows this. Smaller differences never let the time go back | All programs trust the time |
+| How many do we use? | At most 64 | That is enough for laptops |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

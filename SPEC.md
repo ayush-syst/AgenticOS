@@ -453,12 +453,14 @@ Not yet: the battery of a real laptop. There, most batteries can only be asked t
 
 **Part 3, several processors.**
 
-1. With 1, 2 and 4 processors, all tests of the kernel pass.
-2. Two programs that only count need about half the time with two processors. The test compares the time that each processor worked, and not the clock on the wall.
+1. With 1, 2, 4 and more processors, all tests of the kernel pass.
+2. Two threads give each other a number 100,000 times, without the kernel. That only ends in time if both really run at the same moment.
 3. A program loses a part of its memory while another thread of it runs on another processor: after the call, no thread can use this memory any more.
 4. A program is stopped while it runs on another processor: it ends, and all its memory is free again, to the last page.
 
-Edge cases: more processors than we know, one that does not start.
+Edge cases: more processors than we use, one that does not start, one whose clock is wrong.
+
+Not yet: only one processor at a time works inside the kernel. The programs run at the same time.
 
 **Part 4, the planning model.**
 
