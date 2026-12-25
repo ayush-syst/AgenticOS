@@ -276,7 +276,13 @@ fn drivers_come_back() {
 #[test]
 #[ignore = "needs QEMU"]
 fn our_own_programs_run() {
-    let mut vm = with_our_programs("ours", "1024", &[]);
+    OURS.set(true);
+    // The system disk can be changed, but QEMU forgets it. There is a newer system on another disk.
+    let outside = format!("name=opt/far,string=10.0.2.2:{}", far::start().port());
+    let newer = format!("if=virtio,format=raw,readonly=on,file={}", update("newer.update").display());
+    let more = [&CABLE[..], &["-fw_cfg", &outside, "-drive", &newer]].concat();
+    let system = std::env::var("MASCOT_OURS").unwrap();
+    let mut vm = machine("MASCOT_OURS", "ours", "1024", &more, |o| Some(if o.contains(&system) { o.replace("readonly=on", "snapshot=on") } else { o.into() }));
     vm.until("the window and the service", |vm| ["the service came back: ok", "INSIDE: FAILED", "crashes: panicked", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
     vm.tell("system_powerdown", json!({}));
     let all = vm.stops();
@@ -286,6 +292,8 @@ fn our_own_programs_run() {
         let result = rest.lines().find(|l| l.contains("test result: ")).unwrap();
         assert!(result.contains("test result: ok. ") && !result.contains(" 0 passed"), "{name}: {result}");
     }
+    let (_, rest) = all.split_once("update0 ended, so I start it again").expect(&all);
+    assert!(rest.contains("house: update: there is"), "nobody asked the new one: {all}");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let there = all.split_once("the date is ").unwrap().1.lines().next().unwrap().trim().parse::<u64>().unwrap();
     assert!(now.abs_diff(there) < 3600, "{there} is not {now}");

@@ -535,7 +535,7 @@ Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kerne
 | Who may write a new system? | A program of its own ("update"). Only the house may ask it | The window only says that the user clicked |
 | What is the recovery image? | The usual image with a mark in its first bytes. The mark is not signed. It only decides which page comes first | No second system to build and to test. A false mark can do nothing without a click |
 | What does it repair? | The loader and the first place. It empties the second one | Else a broken but newer system there would start again |
-| Which disk does it write to? | Only one with our list of partitions. If it finds none or two, it writes nothing | A wrong disk would be lost for ever |
+| Which disk does it write to? | Only one with our list of partitions and the mark of our own kernel. If it finds none or two, it writes nothing | A wrong disk would be lost for ever. One with the Linux system has another kind of data disk |
 | And if the list of partitions is gone? | Then the user needs a new system disk. The data is on another one | Nothing on such a disk says that it is ours |
 | Can it bring back an old system? | Yes, the one from the day when it was made | Whoever holds the disks in their hands could do that anyway |
 | Why the same bytes twice? | So everybody can check that an image comes from this source, and from nothing else | The linker wrote the time into the programs, and the compiler the names of folders on this laptop. Both are gone |

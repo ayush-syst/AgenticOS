@@ -424,7 +424,7 @@ Acceptance tests:
 4. The recovery image writes only to our system disk. The data disk and a disk of somebody else stay as they are, to the last byte.
 5. Two builds of the same source, in two different folders, with the same version number and the same key, give the same image, to the last byte.
 
-Edge cases: the recovery image finds no system disk of ours, two of them, or one that is read-only: it says so in plain words and writes nothing. The recovery image is damaged itself: it writes nothing. A system disk whose list of partitions is gone is not found, because then nothing shows that it is ours; it needs a new system disk, and the data stays.
+Edge cases: the recovery image finds no system disk of ours, two of them, or one that is read-only: it says so in plain words and writes nothing. The recovery image is damaged itself: it writes nothing. A system disk with the Linux system is not touched, because its data disk is another kind. The program "update" ends by a mistake: the next one is asked again. A system disk whose list of partitions is gone is not found, because then nothing shows that it is ours; it needs a new system disk, and the data stays.
 
 Not here: an update from the internet, because that needs an account.
 

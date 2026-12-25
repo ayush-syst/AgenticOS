@@ -143,22 +143,33 @@ impl<'a> House<'a> {
         if is_good(&ended(&log)?) { Ok(()) } else { Err(error::VALUE) }
     }
 
-    /// Asks the program for a newer system, and waits. `None`: there is none, or it made a mistake.
+    /// Asks the program for a newer system, and waits. After a mistake it asks the next one: all that it
+    /// can do may be done twice. `None`: there is none, or it ended too often.
     fn ask_update(&mut self, what: u64) -> Option<(u64, String)> {
-        let to = self.update.as_ref()?;
-        let answer = send(to, &pack(&[what]), vec![]).and_then(|()| receive(to));
-        if answer.is_err() {
-            self.update = one(&self.manager, "update0").ok();
+        loop {
+            let to = self.update.as_ref()?;
+            match send(to, &pack(&[what]), vec![]).and_then(|()| receive(to)) {
+                Ok(m) => return update::answer(&m.bytes),
+                Err(_) => self.update = one(&self.manager, "update0").ok(),
+            }
         }
-        update::answer(&answer.ok()?.bytes)
     }
 
-    /// Looks for a newer system. This can take some seconds, so nobody waits for the answer. And says
-    /// that this one works, as soon as the board was on.
+    /// As soon as the board was on, says that this system works, and then looks for a newer one. That can
+    /// take some seconds, so nobody waits for the answer.
     fn look_for_update(&mut self) {
-        let Some(to) = self.update.as_ref() else { return };
+        if self.update.is_none() || (!self.works && self.ask(&[files::LOOK, files::BY_PATH, 1], SHOWN.as_bytes()).is_err()) {
+            return;
+        }
+        let Some(to) = &self.update else { return };
         let mut there = Ok(());
-        if self.asked {
+        if !self.works {
+            there = send(to, &pack(&[update::WORKS]), vec![]);
+            self.works = there.is_ok();
+        }
+        if there.is_err() {
+            // The next one comes below.
+        } else if self.asked {
             match look(to) {
                 Ok(m) => {
                     let (version, why) = update::answer(&m.bytes).unwrap_or_default();
@@ -179,9 +190,6 @@ impl<'a> House<'a> {
         if there.is_err() {
             // It ended. If it does that too often, there is no more of it.
             (self.update, self.asked) = (one(&self.manager, "update0").ok(), false);
-        }
-        if !self.works && self.ask(&[files::LOOK, files::BY_PATH, 1], SHOWN.as_bytes()).is_ok() {
-            self.works = self.update.as_ref().is_some_and(|to| send(to, &pack(&[update::WORKS]), vec![]).is_ok());
         }
     }
 
@@ -375,7 +383,7 @@ impl<'a> House<'a> {
             self.look_for_update();
             let all = [window.as_ref(), if let Service::Yes(p) = &*service { Some(p) } else { None }];
             // Something did not start, or the board is not there yet: again in a second.
-            let soon = self.update.is_some() && !self.works;
+            let soon = self.update.is_some() && !self.asked && self.offer.is_none();
             let until = if soon || window.is_none() || matches!(service, Service::No) { now() + SECOND } else { NEVER };
             let mut all: Vec<Wait> = all.into_iter().flatten().chain([&self.files]).map(|h| Wait { handle: h.0, want: 0, got: 0 }).collect();
             all.extend(self.update.iter().filter(|_| self.asked).map(|h| Wait { handle: h.0, want: news::MESSAGE, got: 0 }));

@@ -12,7 +12,7 @@ use os_core::abi::{Ended, Wait, SECOND, error, right, why};
 use os_core::archive;
 use os_program::linux::{self, Start};
 use os_program::machine::Machine;
-use os_program::manager::{Manager, drive, find, form, name};
+use os_program::manager::{Manager, drive, find, form, name, options};
 use os_program::{Handle, Message, channel, end, ended, files, format, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, start, stop, unpack, wait};
 
 fn begin(from: Handle) {
@@ -211,6 +211,8 @@ fn crashes(watch: &Handle, manager: &Handle) {
     };
     let runs = |p: &Handle| wait(&mut [Wait { handle: p.0, want: 0, got: 0 }], 0).is_err();
     let (service, window) = (next("service"), next("window"));
+    // The house has a channel to this one, and has to ask the next one.
+    stop(&find(manager, "update0").unwrap()[1]).unwrap();
     sleep(3 * SECOND);
     stop(&window).unwrap();
     let window = next("window");
@@ -255,7 +257,8 @@ fn first(m: Message) {
     say!("INSIDE: the date is {date}");
     let started = date * SECOND - now();
     let far = far(&machine);
-    let manager = Manager::new(machine.0, Some([48 * MB as u64, started]), things.next().zip(form(&m.bytes)), me);
+    let mut manager = Manager::new(machine.0, Some([48 * MB as u64, started]), things.next().zip(form(&m.bytes)), me);
+    manager.may_change(options(&m.bytes));
     let mut i = Inside { me, files, started, manager, far };
     let good = |e: &Ended| (e.why, e.code) == (why::DONE, 0);
 
@@ -347,14 +350,14 @@ fn first(m: Message) {
     }
     if state == files::state::NONE && archive::file(files, "mascot").is_some() {
         let ([here, there], [side, begin], [tells, hears]) = (channel().unwrap(), channel().unwrap(), channel().unwrap());
-        i.manager.serve(here, &["others", "screen0", "power0", "files0 /=w keys"]);
+        i.manager.serve(here, &["others", "screen0", "power0", "update0", "files0 /=w keys"]);
         let mut first = b"house\0\0\0".to_vec();
         first.extend(pack(&[started]));
         send(&side, &first, vec![log_copy().unwrap(), there, archive.copy(right::READ | right::GIVE).unwrap(), tells]).unwrap();
         let house = start("house", me, house::MEMORY, begin).unwrap();
         let [side, begin] = channel().unwrap();
         let [here, there] = channel().unwrap();
-        i.manager.serve(here, &["files0 /tmp=r"]);
+        i.manager.serve(here, &["files0 /tmp=r", "update0"]);
         i.manager.open = true; // so it can end the program with the files
         send(&side, b"crashes\0", vec![log_copy().unwrap(), hears, there]).unwrap();
         let crashes = start("crashes", me, 16 * MB, begin).unwrap();

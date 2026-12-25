@@ -181,6 +181,9 @@ pub fn places(first: &[u8; SECTOR]) -> Option<[Place; 2]> {
     apart.then_some([one, two])
 }
 
+/// The first bytes of a system disk with our own kernel. The ones with Linux don't have it. The data
+/// disks are different, so nobody may put one system in the place of the other.
+pub const CORE: &[u8; 16] = b"MASCOT CORE    \n";
 /// The first bytes of a recovery disk. Nobody signs them. They only choose what the user sees first.
 pub const RECOVERY: &[u8; 16] = b"MASCOT RECOVERY\n";
 
@@ -314,7 +317,7 @@ impl System {
 
 /// The places of a system disk that a recovery disk may repair.
 pub fn damaged(first: &[u8; SECTOR]) -> Option<[Place; 2]> {
-    places(first).filter(|_| !is_recovery(first) && loader(first).is_some())
+    places(first).filter(|_| first.starts_with(CORE) && loader(first).is_some())
 }
 
 /// Puts the system that begins there into this place. Until all is there, the place is empty.
@@ -477,6 +480,7 @@ mod tests {
     fn disk() -> Vec<u8> {
         let mut disk = vec![0xEE; 8192 * SECTOR];
         disk[..SECTOR].fill(0);
+        disk[..16].copy_from_slice(CORE);
         for (n, kind, place) in [(0, 0xEF, LOADER), (1, KIND, ONE), (2, KIND, TWO)] {
             let at = 446 + 16 * n;
             disk[at + 4] = kind;
@@ -547,14 +551,14 @@ mod tests {
         assert!(broken == wanted);
         assert_eq!(on(&mut broken, false).unwrap().version(), 5);
 
-        // Another recovery disk, one without our places, and one where our loader has too little room.
+        // Another recovery disk, one with Linux, one without our places, and one where our loader has too little room.
         let foreign = |change: &dyn Fn(&mut Vec<u8>)| {
             let mut d = disk();
             change(&mut d);
             d
         };
         let smaller = |d: &mut Vec<u8>| d[458] = 99;
-        for mut other in [stick.clone(), foreign(&|d| d[466] = 7), foreign(&|d| d[450] = 7), foreign(&smaller)] {
+        for mut other in [stick.clone(), foreign(&|d| d[..16].fill(0)), foreign(&|d| d[466] = 7), foreign(&|d| d[450] = 7), foreign(&smaller)] {
             let before = other.clone();
             assert!(s.repair(&mut stick, &mut other, room).is_err() && other == before);
         }

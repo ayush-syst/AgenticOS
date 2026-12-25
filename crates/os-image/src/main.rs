@@ -3,7 +3,7 @@
 //! archive that the kernel unpacks into memory. It signs the system, and it also makes updates.
 use ed25519_dalek::{Signer, SigningKey};
 use fatfs::{FileSystem, FormatVolumeOptions, FsOptions};
-use os_update::{Head, KIND, PAYLOAD, PLACE, RECOVERY};
+use os_update::{CORE, Head, KIND, PAYLOAD, PLACE, RECOVERY};
 use std::error::Error;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Write};
@@ -62,6 +62,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut image = if out.ends_with(".update") { place } else { disk(&fs::read(loader)?, &place)? };
     if out.ends_with(".recovery.img") {
         image[..RECOVERY.len()].copy_from_slice(RECOVERY);
+    } else if drivers == "-" && !out.ends_with(".update") {
+        image[..CORE.len()].copy_from_slice(CORE);
     }
     fs::write(out, &image)?;
     println!("{out}: {} MB", image.len() / 1_000_000);
