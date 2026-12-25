@@ -33,6 +33,11 @@ trait Page {
     fn sleep(&mut self, ctx: &Context);
     /// Nobody touched anything since then. Is it time to sleep, to save the battery?
     fn bored(&self, since: Instant) -> bool;
+    /// The computer sleeps or just woke. The power button did that, so it does not turn off now. On a busy
+    /// computer, the kernel tells us of the button only after it woke.
+    fn wakes(&self) -> bool {
+        false
+    }
     /// Comes every five seconds.
     fn battery(&mut self, now: Option<Battery>);
 }
@@ -116,7 +121,7 @@ struct Password {
     sleep_first: bool,
     /// The first process was told to sleep, and did not say "awake" yet.
     asleep: bool,
-    woke: Instant,
+    woke: Option<Instant>,
 }
 
 impl Page for Password {
@@ -132,7 +137,7 @@ impl Page for Password {
                 "done" => self.lock.repaired(),
                 "awake" => {
                     self.lock.awake(ui.ctx());
-                    (self.asleep, self.woke) = (false, Instant::now());
+                    (self.asleep, self.woke) = (false, Some(Instant::now()));
                 }
                 other => match other.strip_prefix("code ") {
                     Some(code) => self.lock.code(code),
@@ -165,7 +170,11 @@ impl Page for Password {
     }
 
     fn bored(&self, since: Instant) -> bool {
-        !self.asleep && since.max(self.woke).elapsed() > 60 * SECOND
+        !self.asleep && Some(since).max(self.woke).is_some_and(|s| s.elapsed() > 60 * SECOND)
+    }
+
+    fn wakes(&self) -> bool {
+        self.asleep || self.woke.is_some_and(|w| w.elapsed() < 3 * SECOND)
     }
 
     fn battery(&mut self, now: Option<Battery>) {
@@ -206,7 +215,7 @@ fn page(lock: impl FnOnce(&Context) -> Lock, sleep: bool) -> Result<(), String> 
                 ctx2.request_repaint();
             }
         });
-        Password { lock: lock(ctx), first, answers, told: false, sleep_first: sleep, asleep: false, woke: Instant::now() }
+        Password { lock: lock(ctx), first, answers, told: false, sleep_first: sleep, asleep: false, woke: None }
     })
     .map(drop)
 }
@@ -311,7 +320,7 @@ fn show<P: Page>(make: impl FnOnce(&Context) -> P) -> Result<P, String> {
             devices.look();
             let left = due.saturating_duration_since(Instant::now());
             let pressed = devices.wait(&woken, left.min(SECOND), &mut input, &mut events);
-            if pressed.power {
+            if pressed.power && !page.wakes() {
                 page.power(&ctx);
             }
             if watch.look() {

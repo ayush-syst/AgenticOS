@@ -30,7 +30,7 @@ fn batteries(n: &mut Names) -> Vec<Device> {
 fn look(n: &mut Names, device: &Device) -> Option<State> {
     let known = |n: Option<&u64>| n.copied().filter(|n| *n < 0x7FFF_FFFF);
     // Without this answer, it is there.
-    if n.numbers(device, b"_STA").is_some_and(|s| s[0] >> 4 & 1 == 0) {
+    if n.numbers(device, b"_STA").is_some_and(|s| s.first().is_some_and(|s| s >> 4 & 1 == 0)) {
         return None;
     }
     // The newer answer has one more number at the start.
@@ -143,10 +143,10 @@ mod tests {
     }
 
     /// A list with one battery. It counts how often somebody looked.
-    fn battery(there: u8, facts: &[u32], state: &[u32]) -> Vec<u8> {
+    fn battery(there: &[u8], facts: &[u32], state: &[u32]) -> Vec<u8> {
         let looks = [&b"\x75LOOK\x70"[..], &numbers(state), b"\x60\x70\x74\x83\x88\x60\x0A\x02\0LOOK\0\x88\x60\x0A\x02\0\xA4\x60"].concat();
         let facts = [&b"\x08_BIF"[..], &numbers(facts)].concat();
-        let device = long(&[b"BAT0\x08_HID\x0C\x41\xD0\x0C\x0A\x08LOOK\0\x08_STA\x0A", &[there], &facts, &method(b"_BST", 0, &looks)]);
+        let device = long(&[b"BAT0\x08_HID\x0C\x41\xD0\x0C\x0A\x08LOOK\0\x08_STA", there, &facts, &method(b"_BST", 0, &looks)]);
         list(2, &[&[0x10], &long(&[b"\\_SB_", &[0x5B, 0x82], &device])])
     }
 
@@ -160,7 +160,7 @@ mod tests {
     fn it_says_how_full_it_is() {
         let some = |percent, says| Some(State { percent, says });
         let facts = [0, 200, 100, 1, 12_000];
-        let mut all = battery(0x1F, &facts, &[1, 10, 21, 12_000]);
+        let mut all = battery(&[0x0A, 0x1F], &facts, &[1, 10, 21, 12_000]);
         let size = all.len() as u32;
         all[4..8].copy_from_slice(&size.to_le_bytes());
         let mut n = Names::new(parts(&all));
@@ -168,27 +168,29 @@ mod tests {
         // It gets less each time, so the code really runs.
         assert_eq!([look(&mut n, &device), look(&mut n, &device)], [some(20, "Discharging"), some(19, "Discharging")]);
 
-        let with = |there, facts: &[u32], state: &[u32]| {
+        let with = |there: &[u8], facts: &[u32], state: &[u32]| {
             let mut all = battery(there, facts, state);
             let size = all.len() as u32;
             all[4..8].copy_from_slice(&size.to_le_bytes());
             first(&all)
         };
-        assert_eq!(with(0x1F, &facts, &[2, 10, 51, 0]), some(50, "Charging"));
-        assert_eq!(with(0x1F, &facts, &[0, 10, 101, 0]), some(100, "Full"));
-        assert_eq!(with(0x1F, &facts, &[0, 10, 999, 0]), some(100, "Full"));
-        assert_eq!(with(0x1F, &[0, 200, u32::MAX], &[1, 10, 101, 0]), some(50, "Discharging"));
+        assert_eq!(with(&[0x0A, 0x1F], &facts, &[2, 10, 51, 0]), some(50, "Charging"));
+        assert_eq!(with(&[0x0A, 0x1F], &facts, &[0, 10, 101, 0]), some(100, "Full"));
+        assert_eq!(with(&[0x0A, 0x1F], &facts, &[0, 10, 999, 0]), some(100, "Full"));
+        assert_eq!(with(&[0x0A, 0x1F], &[0, 200, u32::MAX], &[1, 10, 101, 0]), some(50, "Discharging"));
+        // An empty list says nothing about being there.
+        assert_eq!(with(&[0x12, 2, 0], &facts, &[1, 10, 21, 0]), some(20, "Discharging"));
         // It is not there, or it says nonsense.
-        assert_eq!(with(0x0F, &facts, &[1, 10, 21, 0]), None);
-        assert_eq!(with(0x1F, &[0, 0, 0], &[1, 10, 21, 0]), None);
-        assert_eq!(with(0x1F, &[], &[1, 10, 21, 0]), None);
-        assert_eq!(with(0x1F, &facts, &[1, 10, u32::MAX, 0]), None);
-        assert_eq!(with(0x1F, &facts, &[1]), None);
+        assert_eq!(with(&[0x0A, 0x0F], &facts, &[1, 10, 21, 0]), None);
+        assert_eq!(with(&[0x0A, 0x1F], &[0, 0, 0], &[1, 10, 21, 0]), None);
+        assert_eq!(with(&[0x0A, 0x1F], &[], &[1, 10, 21, 0]), None);
+        assert_eq!(with(&[0x0A, 0x1F], &facts, &[1, 10, u32::MAX, 0]), None);
+        assert_eq!(with(&[0x0A, 0x1F], &facts, &[1]), None);
     }
 
     #[test]
     fn a_damaged_list_does_no_harm() {
-        let mut good = battery(0x1F, &[0, 100, 100], &[1, 10, 21, 0]);
+        let mut good = battery(&[0x0A, 0x1F], &[0, 100, 100], &[1, 10, 21, 0]);
         let size = good.len() as u32;
         good[4..8].copy_from_slice(&size.to_le_bytes());
         assert!(first(&good).is_some());
