@@ -136,22 +136,16 @@ fn greedy(manager: &Handle) {
         assert_eq!(Line::new(manager, name).err(), Some(error::RIGHT), "{name}");
     }
     let lines: Vec<_> = (0..70).map(|_| Line::new(manager, "disk0").unwrap()).collect();
-    let open = lines.iter().filter(|l| receive_soon(&l.to) != Some(error::CLOSED)).count();
-    assert_eq!(open, 1, "one place for each program");
-    assert!(Disk(lines.into_iter().last().unwrap()).read(0, 1).is_ok());
+    // When the newest line answers, the driver has closed the ones before.
+    let mut lines = lines;
+    assert!(Disk(lines.pop().unwrap()).read(0, 1).is_ok());
+    assert!(lines.iter().all(|l| os_program::look(&l.to).err() == Some(error::CLOSED)), "one place for each program");
     say!("TEST a program that wants too much: ok");
     // It can't pay for the memory in which it paints. The test outside counts the ends of the driver.
     match Picture::new(manager) {
         Err(e) => assert!([error::MEMORY, GIVEN_UP].contains(&e), "{e}"),
         Ok(_) => panic!("2 MB are not enough for that"),
     }
-}
-
-/// The error of this channel after a moment, if there is one.
-fn receive_soon(from: &Handle) -> Option<i64> {
-    let mut one = [Wait { handle: from.0, want: news::MESSAGE, got: 0 }];
-    let _ = wait(&mut one, now() + SECOND / 100);
-    os_program::look(from).err()
 }
 
 fn drivers(manager: &Handle) -> Answer<()> {

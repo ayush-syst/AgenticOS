@@ -111,6 +111,11 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// A file of our system. Everybody who sees it can read it.
+    pub fn of_system(size: usize) -> Facts {
+        Facts { node: 1, kind: FILE, mode: 0o444, names: 1, size: size as u64, time: 0 }
+    }
+
     pub fn read(bytes: &[u8]) -> Option<Facts> {
         unpack(bytes).map(|([node, kind, mode, names, size, time], _)| Facts { node, kind, mode, names, size, time })
     }

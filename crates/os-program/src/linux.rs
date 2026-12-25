@@ -17,8 +17,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use devices::Screen;
+use devices::{Screen, Sound};
 use os_core::abi::{error, right};
+pub use devices::SOUND;
 use talk::{Stream, Talk};
 
 /// The numbers of Linux errors that we use here.
@@ -67,6 +68,8 @@ pub struct Start<'a> {
     pub first: Option<Handle>,
     /// What it says about its mistakes is thrown away: there could be words of the user in it.
     pub quiet: bool,
+    /// The files of our signed system. It can read those that lie in a folder there, such as the ears.
+    pub system: Option<Handle>,
 }
 
 const ROLE: &[u8; 8] = b"linux\0\0\0";
@@ -76,7 +79,7 @@ const ROLE: &[u8; 8] = b"linux\0\0\0";
 /// the file that has the helper, in memory.
 fn message(start: &Start, size: usize, started: u64) -> Vec<u8> {
     let mut all = ROLE.to_vec();
-    all.extend(pack(&[size as u64, started, start.words.len() as u64, start.quiet.into()]));
+    all.extend(pack(&[size as u64, started, start.words.len() as u64, u64::from(start.quiet) | u64::from(start.first.is_some()) << 1]));
     for word in start.words.iter().chain(start.settings) {
         all.extend(word.as_bytes());
         all.push(0);
@@ -99,6 +102,7 @@ pub fn launch(helper: &[u8], file: &[u8], words: Start, started: u64, limit: usi
     let first = message(&words, size, started);
     let mut things = vec![crate::log_copy()?, code, manager];
     things.extend(words.first);
+    things.extend(words.system);
     send(&here, &first, things)?;
     crate::start(words.words.first().unwrap_or(&"?"), helper, limit, there)
 }
@@ -112,6 +116,9 @@ enum What {
     Random,
     /// A file that we make, and how much of it was read.
     Text(Vec<u8>, Lock<usize>),
+    /// A file of our system.
+    Part(&'static [u8], Lock<usize>),
+    Sound(Sound),
     File(File),
     Talk(Talk),
     Screen(Screen),
@@ -151,6 +158,9 @@ struct Linux {
     talk: Lock<Option<Handle>>,
     /// To the program that speaks with the internet.
     net: Lock<Option<Handle>>,
+    /// To each sound card. Its speaker and its microphone share the line.
+    sound: Lock<Vec<Option<Handle>>>,
+    system: &'static [u8],
     open: Lock<Vec<Option<Open>>>,
     folder: Lock<Vec<u8>>,
     mask: AtomicU32,
@@ -265,7 +275,7 @@ pub fn run(m: Message) -> ! {
 fn start(m: Message) -> Result<Moment, &'static str> {
     const WRONG: &str = "the first message is wrong";
     const FULL: &str = "there is not enough memory";
-    let ([size, started, words, quiet], rest) = unpack::<4>(m.bytes.get(ROLE.len()..).ok_or(WRONG)?).ok_or(WRONG)?;
+    let ([size, started, words, how], rest) = unpack::<4>(m.bytes.get(ROLE.len()..).ok_or(WRONG)?).ok_or(WRONG)?;
     let mut things = m.handles.into_iter();
     let (file, manager) = (things.next().ok_or(WRONG)?, things.next().ok_or(WRONG)?);
     let mut all: Vec<&[u8]> = rest.split_inclusive(|c| *c == 0).collect();
@@ -273,7 +283,16 @@ fn start(m: Message) -> Result<Moment, &'static str> {
     let name = all.first().map(|n| n[..n.len() - 1].to_vec()).unwrap_or_default();
     let open = |what| Some(Open { what: Arc::new(what), own: false });
     let out = || open(What::Out(Lock::new(vec![])));
-    let first = open(things.next().map_or(What::Nothing, |h| What::Talk(Talk::of(Stream::new(h, true, true)))));
+    let first = if how & 2 != 0 { things.next() } else { None };
+    let first = open(first.map_or(What::Nothing, |h| What::Talk(Talk::of(Stream::new(h, true, true)))));
+    let system = match things.next() {
+        Some(all) => {
+            let size = crate::size(&all).map_err(|_| WRONG)?;
+            // SAFETY: nobody can change it, and it stays there as long as we do.
+            unsafe { core::slice::from_raw_parts(map(&all, size, right::READ).map_err(|_| WRONG)?, size) }
+        }
+        None => &[],
+    };
     let the = Linux {
         manager,
         name,
@@ -281,7 +300,9 @@ fn start(m: Message) -> Result<Moment, &'static str> {
         files: Lock::new(None),
         talk: Lock::new(None),
         net: Lock::new(None),
-        open: Lock::new(vec![first, out(), if quiet == 1 { open(What::Nothing) } else { out() }]),
+        sound: Lock::new(vec![]),
+        system,
+        open: Lock::new(vec![first, out(), if how & 1 != 0 { open(What::Nothing) } else { out() }]),
         folder: Lock::new(b"/".to_vec()),
         mask: AtomicU32::new(0o022),
         stacks: Lock::new(vec![]),
@@ -352,6 +373,9 @@ impl Linux {
     }
 
     fn facts(&self, number: u64, follow: bool, path: &[u8]) -> Answer<Facts> {
+        if let (files::BY_PATH, Some(part)) = (number, self.part(path)) {
+            return Ok(Facts::of_system(part.len()));
+        }
         Facts::read(&self.files(&[files::LOOK, number, follow.into()], path)?).ok_or(no::BROKEN)
     }
 
@@ -385,12 +409,19 @@ impl Linux {
         }
     }
 
+    /// A file in a folder of our system.
+    fn part(&self, path: &[u8]) -> Option<&'static [u8]> {
+        let name = core::str::from_utf8(path).ok()?.strip_prefix('/').filter(|n| n.contains('/'))?;
+        os_core::archive::file(self.system, name)
+    }
+
     fn open(&self, path: Vec<u8>, flags: u64, mode: u64) -> Answer {
         let has = |bit: u64| flags & bit != 0;
         let what = match &path[..] {
             b"/dev/null" => What::Nothing,
             b"/dev/urandom" | b"/dev/random" => What::Random,
             _ if let Some(device) = devices::open(&path) => device?,
+            _ if let Some(part) = self.part(&path) => What::Part(part, Lock::new(0)),
             _ if let Some(text) = online::file(&path) => What::Text(text?, Lock::new(0)),
             _ => {
                 let kinds = [

@@ -301,7 +301,7 @@ Acceptance tests, with an image that has no Linux in it:
 5. A fault in the kernel does not hang: the screen and the serial line say what happened, and the computer starts again.
 6. The power button turns it off.
 
-Edge cases: a small and a large memory (128 MB and 3 GB). A changed kernel is not started. No screen: the serial line still works.
+Edge cases: a small and a large memory (128 MB and 3 GB; since milestone 9, the image with the voice needs more than 128 MB, so this test uses one without it). A changed kernel is not started. No screen: the serial line still works.
 
 #### Phase 2, milestone 2 — Programs apart
 
@@ -392,7 +392,7 @@ Acceptance tests, in the virtual machine, with an image without Linux:
 
 Edge cases: the program that connects the others ends in the middle: new calls work again. The power button on the password screen, and while the disk is being opened. No mouse.
 
-Not yet: updates (they came with milestone 8), voice, the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
+Not yet: updates (they came with milestone 8), voice (it came with milestone 9), the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
 
 #### Phase 2, milestone 7 — Online
 
@@ -427,6 +427,42 @@ Acceptance tests:
 Edge cases: the recovery image finds no system disk of ours, two of them, or one that is read-only: it says so in plain words and writes nothing. The recovery image is damaged itself: it writes nothing. A system disk with the Linux system is not touched, because its data disk is another kind. The program "update" ends by a mistake: the next one is asked again. A system disk whose list of partitions is gone is not found, because then nothing shows that it is ours; it needs a new system disk, and the data stays.
 
 Not here: an update from the internet, because that needs an account.
+
+#### Phase 2, milestone 9 — The rest of Phase 1
+
+Four parts, one after the other. Each part is finished and merged by itself.
+
+**Part 1, voice.** A new small program ("sound") drives the sound card of the virtual machine. The helper shows it to a Linux program as usual.
+
+1. The same test as in Phase 1 passes, with the same code: somebody speaks, the words are in the box, nothing runs before the user sends them, and the answer comes aloud. Our own ears understand the answer.
+2. Only the window can listen and speak. The service, the password screen and all others can't.
+3. The microphone is on only while the button is held. After that, and also when the window ends by a mistake in the middle, the card stops listening.
+4. The driver ends by a mistake while the microphone is on: whoever listens gets an error, and the next try works.
+
+Edge cases: no sound card, a card with only a speaker or only a microphone, a kind of sound that the card does not know.
+
+**Part 2, battery and sleep.**
+
+1. The same tests as in Phase 1 pass, with the same code: how full the battery is, the warning, turning off when it is empty, and sleep that a key or the power button ends and that asks for the password.
+2. While it sleeps, the window, the service and the model do not run at all.
+3. The program that reads the battery runs code from the firmware. It gets the firmware's lists to read, and no port, no device and no memory of others.
+
+Edge cases: no battery, lists of the firmware that are damaged, a battery that says nonsense.
+
+**Part 3, several processors.**
+
+1. With 1, 2 and 4 processors, all tests of the kernel pass.
+2. Two programs that only count need about half the time with two processors. The test compares the time that each processor worked, and not the clock on the wall.
+3. A program loses a part of its memory while another thread of it runs on another processor: after the call, no thread can use this memory any more.
+4. A program is stopped while it runs on another processor: it ends, and all its memory is free again, to the last page.
+
+Edge cases: more processors than we know, one that does not start.
+
+**Part 4, the planning model.**
+
+1. The same tests as in Phase 1 pass, with the same code: free requests, No and Yes, Stop, a damaged model and too little memory.
+2. The model has only its own disk, for reading, and the calls of the service. It can't see files, the screen or the internet.
+3. The model ends by a mistake: it comes back, and all others go on.
 
 ### Phase 3 — Product
 

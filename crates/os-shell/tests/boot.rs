@@ -159,15 +159,16 @@ impl Vm {
         vm
     }
 
-    fn tell(&mut self, what: &str, how: Value) {
+    /// Gives QEMU a command, and returns its answer.
+    fn tell(&mut self, what: &str, how: Value) -> Value {
         writeln!(self.commands.get_mut(), "{}", json!({"execute": what, "arguments": how})).unwrap();
         loop {
             let mut line = String::new();
             assert!(self.commands.read_line(&mut line).unwrap() > 0, "QEMU ended. Serial line:\n{}", self.serial());
             let v: Value = serde_json::from_str(&line).unwrap();
             assert!(v.get("error").is_none(), "{what}: {line}");
-            if v.get("return").is_some() {
-                return;
+            if let Some(answer) = v.get("return") {
+                return answer.clone();
             }
         }
     }
@@ -1143,14 +1144,17 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     // QEMU plays a file in place of the microphone, and then silence.
     let talk = std::fs::read(std::env::var("MASCOT_TALK").expect("start this with scripts\\appliance.ps1 test")).unwrap();
     let start = talk.windows(4).position(|w| w == b"data").unwrap() + 8;
-    let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("talk.raw");
-    std::fs::write(&sound, &talk[start..]).unwrap();
+    let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if ours() { "talk-ours.raw" } else { "talk.raw" });
+    // With a second of silence at the end: some sound is still on its way when the file is over.
+    std::fs::write(&sound, [&talk[start..], &vec![0; 96_000]].concat()).unwrap();
     // What the speaker says goes into this file. The script gives it to our ears afterwards. The speaker is
     // a card of its own, with QEMU's own recorder: the one that plays the file above stops for ever when
     // Windows refuses to write once.
-    let speaker = PathBuf::from(std::env::var("MASCOT_SPEAKER").unwrap());
+    let mut speaker = PathBuf::from(std::env::var("MASCOT_SPEAKER").unwrap());
+    if ours() {
+        speaker.set_extension("ours.wav");
+    }
     let _ = std::fs::remove_file(&speaker);
-    let seconds = Duration::from_secs_f32((talk.len() - start) as f32 / 96_000.0);
     // SAFETY: the other tests do not look at these two.
     unsafe {
         std::env::set_var("SDL_AUDIODRIVER", "disk");
@@ -1176,10 +1180,16 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
         s.area(BODY).map(|a| a.0)
     };
     vm.hold(button, true);
-    vm.until("the sound arrives", |vm| blue(vm).is_some());
-    std::thread::sleep(seconds);
+    // While QEMU reads the file, nobody can give it another name. So this does not depend on a clock: on a
+    // busy computer, all takes longer.
+    let is_free = || std::fs::rename(&sound, sound.with_extension("over")).is_ok();
+    let begin = Instant::now();
+    while std::fs::OpenOptions::new().write(true).open(&sound).is_ok() {
+        assert!(begin.elapsed() < vm.patience, "nobody listens. Serial line:\n{}", vm.serial());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     vm.picture("1-talking");
-    std::thread::sleep(Duration::from_millis(500));
+    vm.until("the end of the sound", |_| is_free());
     vm.hold(button, false);
     let start = Instant::now();
     // The words are in the box, and nothing runs before the user sends them.
@@ -1188,6 +1198,10 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     vm.picture("2-heard");
     let serial = vm.serial();
     assert!(!serial.contains("task 2") && !serial.contains("storage"), "{serial}");
+    if ours() {
+        let (_, after) = serial.split_once("the microphone is on").expect(&serial);
+        assert!(after.contains("the microphone is off"), "{serial}");
+    }
     vm.write("");
     vm.state("Done");
     let start = Instant::now();

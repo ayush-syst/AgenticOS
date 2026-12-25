@@ -9,7 +9,8 @@
 #   appliance.ps1 core      only build the images with our own kernel (Phase 2). The same source, version
 #                           and key always give the same bytes, in any folder.
 param([ValidateSet('start', 'build', 'test', 'get', 'core')][string]$do = 'start',
-  [long]$version = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), [string]$key = 'keys\system.key')
+  [long]$version = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), [string]$key = 'keys\system.key',
+  [string]$ears = 'ears', [string]$voice = 'voice')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very slow
 Set-Location (Split-Path $PSScriptRoot)
@@ -115,6 +116,15 @@ function Build-Common {
   Run cargo build --locked --release -p os-boot --target x86_64-unknown-uefi
   # The tests build it once more, with other options.
   Copy-Item "target\$linux\release\os-shell" "$out\mascot"
+  # The voice, and the speech model without the parts for Windows.
+  if ($voice -eq 'voice') { & scripts\get-voice.ps1 }
+  if ($ears -eq 'ears') { & scripts\get-ears.ps1 }
+  foreach ($name in 'ears', 'voice') {
+    if (Test-Path "$out\$name") { Remove-Item "$out\$name" -Recurse }
+    New-Item -ItemType Directory "$out\$name" | Out-Null
+  }
+  Copy-Item $ears\*.ort, $ears\tokenizer.bin, $ears\LICENSE-moonshine.txt "$out\ears"
+  Copy-Item $voice\* "$out\voice"
 }
 
 # An image or an update with our own kernel, this first program and these files.
@@ -125,18 +135,12 @@ function New-Core($name, $version, $first, [string[]]$more) {
 function Build-Core {
   Run cargo build --locked --release -p os-program --target x86_64-unknown-uefi
   Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi
-  foreach ($name in 'core.img', 'core.recovery.img') { New-Core $name $now $uefi\first.efi "$out\mascot" }
+  foreach ($name in 'core.img', 'core.recovery.img') { New-Core $name $now $uefi\first.efi @("$out\mascot", "$out\ears", "$out\voice") }
 }
 
 function Build-Image {
   Build-Common
-  # The voice, and the speech model without the parts for Windows.
-  & scripts\get-voice.ps1
-  & scripts\get-ears.ps1
-  if (Test-Path "$out\ears") { Remove-Item "$out\ears" -Recurse }
-  New-Item -ItemType Directory "$out\ears" | Out-Null
-  Copy-Item ears\*.ort, ears\tokenizer.bin, ears\LICENSE-moonshine.txt "$out\ears"
-  New-Image mascot-os.img $now "target\$linux\release\os-shell" @("$out\ears", 'voice')
+  New-Image mascot-os.img $now "target\$linux\release\os-shell" @("$out\ears", "$out\voice")
 }
 
 # The virtual machine. The image is read-only. It uses the processor's
@@ -226,6 +230,7 @@ Run cargo build --locked --release -p os-program --target x86_64-unknown-uefi
 Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi --features tries
 New-Core tries.img $now $uefi\tries.efi @()
 Build-Core
+New-Core core-small.img $now $uefi\first.efi "$out\mascot"
 New-Core ours-newer.update ($now + 86400) $uefi\first.efi "$out\mascot"
 New-Core ours-broken.update ($now + 86401) scripts\appliance.ps1 @()
 New-Core ours-large.update ($now + 86402) $uefi\first.efi @("$out\mascot", "$out\ears", 'voice')
@@ -242,7 +247,7 @@ foreach ($f in git ls-files) {
   New-Item -ItemType Directory -Force (Split-Path "$copy\$f") | Out-Null
   Copy-Item $f "$copy\$f"
 }
-Run powershell -ExecutionPolicy Bypass -File "$copy\scripts\appliance.ps1" core -version $now -key "$PWD\keys\system.key"
+Run powershell -ExecutionPolicy Bypass -File "$copy\scripts\appliance.ps1" core -version $now -key "$PWD\keys\system.key" -ears "$PWD\ears" -voice "$PWD\voice"
 foreach ($name in 'core.img', 'core.recovery.img') {
   if ((Get-FileHash "$out\$name").Hash -ne (Get-FileHash "$copy\$out\$name").Hash) { throw "The second build of $name is not the same." }
 }
@@ -250,6 +255,7 @@ Remove-Item $copy -Recurse -Force
 'Built twice: the images with our own kernel are the same, to the last byte'
 $env:MASCOT_OURS = "$PWD\$out\ours.img"
 $env:MASCOT_CORE = "$PWD\$out\core.img"
+$env:MASCOT_SMALL = "$PWD\$out\core-small.img"
 $env:MASCOT_TRIES = "$PWD\$out\tries.img"
 
 # Both virtual machines run at the same time.
@@ -271,15 +277,18 @@ try {
   $env:MASCOT_IMAGE = "$PWD\$out\mascot-os.img"
   # Somebody who talks to the appliance.
   Add-Type -AssemblyName System.Speech
-  $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
-  $voice.SetOutputToWaveFile("$PWD\$out\talk.wav", (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 48000, 'Sixteen', 'Mono'))
-  $voice.Speak('How much battery and storage do I have?')
-  $voice.Dispose()
+  $somebody = New-Object System.Speech.Synthesis.SpeechSynthesizer
+  $somebody.SetOutputToWaveFile("$PWD\$out\talk.wav", (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 48000, 'Sixteen', 'Mono'))
+  $somebody.Speak('How much battery and storage do I have?')
+  $somebody.Dispose()
   $env:MASCOT_TALK = "$PWD\$out\talk.wav"
   $env:MASCOT_SPEAKER = "$PWD\$out\speaker.wav"
   # Each virtual machine takes 1 GB, so only a few run at the same time.
   Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture --test-threads=4 --skip it_plans
-  Run cargo test --locked --release -p voice the_appliance_says '--' --ignored --nocapture
+  foreach ($name in 'speaker.wav', 'speaker.ours.wav') {
+    $env:MASCOT_SPEAKER = "$PWD\$out\$name"
+    Run cargo test --locked --release -p voice the_appliance_says '--' --ignored --nocapture
+  }
   [void]$machine.WaitForExit(300000)
 } finally {
   if (-not $machine.HasExited) { $machine.Kill() }

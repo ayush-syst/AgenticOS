@@ -2,7 +2,7 @@
 //! drivers have in common.
 use crate::machine::{Device, Machine, Pci};
 use crate::picture::Form;
-use crate::{Answer, Handle, Lock, Message, card, channel, disk, end, files, input, log_copy, look, net, now, pack, picture, receive, say, send, start, talk, unpack, update, virtio, wait};
+use crate::{Answer, Handle, Lock, Message, card, channel, disk, end, files, input, log_copy, look, net, now, pack, picture, receive, say, send, sound, start, talk, unpack, update, virtio, wait};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -110,6 +110,7 @@ pub fn drive(name: &str, control: &Handle, m: Message) -> ! {
         "card" => unpack(numbers).map(|(n, _)| card::run(control, [next(), next(), next()], n)),
         "net" => Some(net::run(control, next())),
         "update" => unpack(numbers).map(|(n, _)| update::run(control, n, next())),
+        "sound" => unpack(numbers).map(|(n, _)| sound::run(control, [next(), next(), next()], n)),
         "power" => Some(input::power(control, next())),
         "talk" => Some(talk::run(control)),
         "files" => unpack(numbers).map(|(n, more)| files::run(control, n, more, next())),
@@ -201,6 +202,7 @@ impl<'a> Manager<'a> {
                     1 => ("card", card::SHARED),
                     2 => ("disk", virtio::SHARED),
                     18 => ("mouse", virtio::SHARED),
+                    25 => ("sound", sound::SHARED),
                     _ => return None,
                 };
                 Some((d, name, p.open(&machine, d, shared)))

@@ -4,7 +4,7 @@
 use crate::files::{self, how, state};
 use crate::linux::{self, Start};
 use crate::manager::{GIVEN_UP, find};
-use crate::{Answer, Handle, channel, ended, format, look, now, pack, receive, say, send, sleep, unpack, update, wait};
+use crate::{Answer, Handle, channel, ended, format, linux::SOUND, look, now, pack, receive, say, send, sleep, sound, unpack, update, wait};
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -12,7 +12,7 @@ use os_core::abi::{AGAIN, Ended, NEVER, SECOND, Wait, error, news, right, why};
 use zeroize::Zeroizing;
 
 /// What the window may use. It never sees the user's files or the agent's data.
-pub const WINDOW: [&str; 6] = ["screen0", "keys0", "mouse0", "power0", "talk0", "files0 /dev=r /run/meeting=r /run/update=r /run/screen=w"];
+pub const WINDOW: [&str; 10] = ["sound0", "sound1", "sound2", "sound3", "screen0", "keys0", "mouse0", "power0", "talk0", "files0 /dev=r /run/meeting=r /run/update=r /run/screen=w"];
 /// The password screen: the same, but it can call nobody.
 pub const PASSWORD: [&str; 5] = ["screen0", "keys0", "mouse0", "power0", "files0 /dev=r /run/screen=w"];
 /// The service has the data and the way to the internet, and no device.
@@ -25,7 +25,7 @@ const MEETING: &str = "MASCOT_MEETING=/run/meeting";
 const TIME: &str = "TZ=IST-5:30"; // India, until there is a place to choose it
 
 /// So much memory the window may use, and also the service.
-const LIMIT: usize = 384 << 20;
+const LIMIT: usize = 768 << 20;
 /// So much the house needs. What the programs use that it starts counts for it, too.
 pub const MEMORY: usize = (32 << 20) + 2 * LIMIT;
 /// The window ends with this number when the user wants the computer to sleep.
@@ -47,6 +47,8 @@ pub struct House<'a> {
     /// This program's file, for the helper, and the one with the window and the service.
     me: &'a [u8],
     mascot: &'a [u8],
+    /// All files of our system.
+    system: Handle,
     started: u64,
     files: Handle,
     /// The program with the files is a new one, and has forgotten all that was only in memory.
@@ -70,8 +72,8 @@ pub struct House<'a> {
 }
 
 /// Returns when the computer should turn off (0) or start again.
-pub fn run(manager: Handle, me: &[u8], mascot: &[u8], started: u64) -> Answer<u64> {
-    House::new(manager, me, mascot, started)?.run()
+pub fn run(manager: Handle, me: &[u8], mascot: &[u8], system: Handle, started: u64) -> Answer<u64> {
+    House::new(manager, me, mascot, system, started)?.run()
 }
 
 fn random(to: &mut [u8]) -> Result<(), String> {
@@ -83,9 +85,9 @@ fn is_good(e: &Ended) -> bool {
 }
 
 impl<'a> House<'a> {
-    pub fn new(manager: Handle, me: &'a [u8], mascot: &'a [u8], started: u64) -> Answer<House<'a>> {
+    pub fn new(manager: Handle, me: &'a [u8], mascot: &'a [u8], system: Handle, started: u64) -> Answer<House<'a>> {
         let files = one(&manager, "files0")?;
-        Ok(House { manager, me, mascot, started, files, lost: true, stale: false, gone: false, key: None, update: None, asked: false, offer: None, works: false, watch: None })
+        Ok(House { manager, me, mascot, system, started, files, lost: true, stale: false, gone: false, key: None, update: None, asked: false, offer: None, works: false, watch: None })
     }
 
     pub fn run(&mut self) -> Answer<u64> {
@@ -266,11 +268,14 @@ impl<'a> House<'a> {
     fn refresh(&mut self) {
         self.state();
         while core::mem::take(&mut self.lost) {
-            for (folder, mode) in [("/run/mascot", 0o700), ("/run/screen", 0o700), ("/run/meeting", 0o750), ("/dev/input", 0o755)] {
+            for (folder, mode) in [("/run/mascot", 0o700), ("/run/screen", 0o700), ("/run/meeting", 0o750), ("/dev/input", 0o755), ("/dev/snd", 0o755)] {
                 let _ = self.ask(&[files::FOLDER, mode], folder.as_bytes());
             }
             for n in 0..3 {
                 self.write(&format!("/dev/input/event{n}"), &[]);
+            }
+            for (n, end) in self.sounds() {
+                self.write(&format!("{SOUND}{n}D0{end}"), &[]);
             }
             if let Some(offer) = self.offer.clone() {
                 self.write(OFFER, offer.as_bytes());
@@ -280,6 +285,18 @@ impl<'a> House<'a> {
                 self.write("/run/mascot/mascot.key", &key);
             }
         }
+    }
+
+    /// Each speaker ("p") and microphone ("c"), with the number of its card.
+    fn sounds(&self) -> Vec<(usize, char)> {
+        let mut all = vec![];
+        for n in 0..4 {
+            let Ok(card) = one(&self.manager, &format!("sound{n}")) else { continue };
+            let there = send(&card, &pack(&[sound::INFO, 0, 0, 0]), vec![]).and_then(|()| receive(&card));
+            let there = there.ok().and_then(|m| Some(unpack::<2>(&m.bytes)?.0[1])).unwrap_or(0);
+            all.extend([(sound::SPEAKER, 'p'), (sound::MICROPHONE, 'c')].iter().filter(|e| there & e.0 != 0).map(|e| (n, e.1)));
+        }
+        all
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) {
@@ -298,7 +315,9 @@ impl<'a> House<'a> {
         let [here, there] = channel()?;
         send(&self.manager, may.join("\n").as_bytes(), vec![here])?;
         receive(&self.manager)?;
-        let p = linux::launch(self.me, self.mascot, Start { words, settings, first, quiet }, self.started, LIMIT, there)?;
+        // Only the board hears and speaks, and needs the files for it.
+        let system = if words == ["window", "shell"] { Some(self.system.copy(right::READ | right::GIVE)?) } else { None };
+        let p = linux::launch(self.me, self.mascot, Start { words, settings, first, quiet, system }, self.started, LIMIT, there)?;
         if let Some(to) = &self.watch {
             let _ = send(to, words[0].as_bytes(), vec![p.copy(right::ALL)?]);
         }

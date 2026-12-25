@@ -19,7 +19,8 @@ const VOICE: &str = "/voice";
 /// The microphone never stays open longer than this, even if the "let go" gets lost.
 const LONGEST: Duration = Duration::from_secs(60);
 
-/// Listens until `release` is set, but at most one minute. The microphone is off right after that.
+/// Listens until `release` is set, but at most one minute. The microphone is off right after that. What
+/// it heard before still counts, also if the computer was too busy to take it.
 /// `changed` is called when there is something new in `live`.
 pub fn listen(release: &AtomicBool, live: &Mutex<Live>, changed: impl Fn() + Sync) -> Result<Heard, String> {
     let show = |edit: &dyn Fn(&mut Live)| {
@@ -34,11 +35,21 @@ pub fn listen(release: &AtomicBool, live: &Mutex<Live>, changed: impl Fn() + Syn
             let (mut mic, times) = microphone()?;
             show(&|l| l.ready = true);
             let (start, mut raw) = (Instant::now(), vec![0; RATE / 50 * times * 2]);
-            while !release.load(Ordering::SeqCst) && start.elapsed() < LONGEST {
+            // So many pieces are left to take after the end.
+            let mut rest = None;
+            while rest != Some(0) {
+                if rest.is_none() && (release.load(Ordering::SeqCst) || start.elapsed() > LONGEST) {
+                    rest = Some(left(&mic) / (RATE / 50 * times));
+                    continue;
+                }
+                rest = rest.map(|n| n - 1);
                 if let Err(e) = mic.read_exact(&mut raw) {
                     // "Broken pipe" means that some sound was lost, because the computer was busy.
                     if e.kind() != io::ErrorKind::BrokenPipe {
                         return Err(format!("The microphone stopped working: {e}"));
+                    }
+                    if rest.is_some() {
+                        break;
                     }
                     tell(&mic, PREPARE, std::ptr::null_mut()).map_err(|e| e.to_string())?;
                     continue;
@@ -116,10 +127,11 @@ fn stopped(e: io::Error) -> String {
     format!("The speaker stopped working: {e}")
 }
 
-/// So many numbers for each side nobody has heard yet. 0 after an error, too.
-fn left(speaker: &File) -> usize {
+/// So many numbers for each side wait in the kernel: for the speaker, or from the microphone. 0 after an
+/// error, too.
+fn left(device: &File) -> usize {
     let mut left: libc::c_long = 0;
-    let good = tell(speaker, LEFT, (&raw mut left).cast()).is_ok();
+    let good = tell(device, LEFT, (&raw mut left).cast()).is_ok();
     if good { left.max(0) as usize } else { 0 }
 }
 

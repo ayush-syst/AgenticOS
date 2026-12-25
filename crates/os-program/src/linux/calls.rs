@@ -282,6 +282,10 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
                 bytes_mut(c, size as u64).copy_from_slice(&unsafe { all.align_to::<u8>() }.1[..size]);
                 Ok(0)
             }
+            What::Sound(s) => s.ask(b, &mut |at, size| {
+                let from = c.checked_add(at).ok_or(no::ADDRESS)?;
+                Ok(bytes_mut(from, size))
+            }),
             What::Talk(t) if b == 0x5421 => {
                 t.quick.store(get::<u32>(c) != 0, Ordering::Relaxed);
                 Ok(0)
@@ -570,20 +574,25 @@ fn close(number: u64) -> Answer {
     Ok(0)
 }
 
+/// Reads from a text, at `at` or where the last one ended.
+fn part_of(text: &[u8], place: &mut usize, at: Option<u64>, to: &mut [u8]) -> u64 {
+    let rest = &text[at.map_or(*place, |at| at as usize).min(text.len())..];
+    let count = to.len().min(rest.len());
+    to[..count].copy_from_slice(&rest[..count]);
+    if at.is_none() {
+        *place += count;
+    }
+    count as u64
+}
+
 fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
     match &*linux().get(number)? {
         What::Nothing => Ok(0),
         What::Out(_) => Err(no::BAD_NUMBER),
         What::Random => random(to).map(|()| to.len() as u64),
-        What::Text(text, place) => place.with(|place| {
-            let rest = &text[at.map_or(*place, |at| at as usize).min(text.len())..];
-            let count = to.len().min(rest.len());
-            to[..count].copy_from_slice(&rest[..count]);
-            if at.is_none() {
-                *place += count;
-            }
-            Ok(count as u64)
-        }),
+        What::Text(text, place) => place.with(|place| Ok(part_of(text, place, at, to))),
+        What::Part(all, place) => place.with(|place| Ok(part_of(all, place, at, to))),
+        What::Sound(s) => s.read(to),
         What::Talk(t) => if at.is_some() { Err(no::NO_SEEK) } else { t.read(to, false) },
         What::Screen(_) => Err(no::WRONG),
         What::File(f) => {
@@ -613,7 +622,8 @@ fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
 
 fn write(number: u64, at: Option<u64>, from: &[u8]) -> Answer {
     match &*linux().get(number)? {
-        What::Text(..) => return Err(no::BAD_NUMBER),
+        What::Text(..) | What::Part(..) => return Err(no::BAD_NUMBER),
+        What::Sound(s) => return s.write(from),
         What::Nothing | What::Random => {}
         What::Talk(t) => return if at.is_some() { Err(no::NO_SEEK) } else { t.write(from) },
         What::Screen(s) => return s.write(at.ok_or(no::WRONG)?, from),
@@ -812,6 +822,7 @@ fn stat_open(number: u64, to: u64) -> Answer {
     let l = linux();
     match &*l.get(number)? {
         What::File(f) => l.facts(f.number, true, b"").map(|f| stat(to, &f)),
+        What::Part(all, _) => Ok(stat(to, &Facts::of_system(all.len()))),
         _ => {
             put(to, [0u8; 144]);
             put(to + 24, 0o020_666u32); // something like a screen
