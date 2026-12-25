@@ -72,7 +72,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | 9 and 10. Voice and planning model, security check | Not done |
 | 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
 
-The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk, the internet and updates. The voice, the planning model and sleep are still missing there. So the MascotOS that you start is still the one with Linux, and it stays like that until our own kernel can do the same.
+The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk, the internet, updates and the voice. The planning model, the battery and sleep are still missing there. So the MascotOS that you start is still the one with Linux, and it stays like that until our own kernel can do the same.
 
 ## Who is in charge
 

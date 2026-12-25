@@ -13,7 +13,7 @@ use os_core::archive;
 use os_program::linux::{self, Start};
 use os_program::machine::Machine;
 use os_program::manager::{Manager, drive, find, form, name, options};
-use os_program::{Handle, Message, channel, end, ended, files, format, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, start, stop, unpack, wait};
+use os_program::{Handle, Message, channel, end, ended, files, format, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, sound, start, stop, unpack, wait};
 
 fn begin(from: Handle) {
     let Ok(mut m) = receive(&from) else { return };
@@ -23,7 +23,8 @@ fn begin(from: Handle) {
         "linux" => linux::run(m),
         "stops" => stops(&m.handles[0], core::str::from_utf8(&m.bytes[8..]).unwrap()),
         "user" => user(&m.handles[0]),
-        "asks" => asks(&m.handles[0]),
+        "asks" => asks(&m.handles[0], m.bytes.len() > 8),
+        "hears" => hears(&m.handles[0]),
         "house" => keep_house(m),
         "crashes" => crashes(&m.handles[0], &m.handles[1]),
         name => drive(name, &from, m),
@@ -67,7 +68,7 @@ impl Inside<'_> {
                 self.manager.serve(here, &may.split("; ").collect::<Vec<_>>());
                 let mut settings = SETTINGS.to_vec();
                 settings.push(&self.far);
-                linux::launch(self.me, file, Start { words, settings: &settings, first: None, quiet: false }, self.started, limit, there).unwrap()
+                linux::launch(self.me, file, Start { words, settings: &settings, first: None, quiet: false, system: None }, self.started, limit, there).unwrap()
             })
             .collect();
         self.manager.run();
@@ -171,8 +172,76 @@ fn stops(manager: &Handle, name: &str) {
     }
 }
 
+/// Uses the sound card, and ends while the microphone is on. The next one has to get it.
+fn hears(manager: &Handle) {
+    let mut found = find(manager, "sound0").unwrap();
+    let ask = |to: &Handle, numbers: [u64; 4], bytes: &[u8]| -> Result<Vec<u8>, i64> {
+        let mut all = pack(&numbers);
+        all.extend(bytes);
+        send(to, &all, vec![])?;
+        let mut m = receive(to)?;
+        let ([code], _) = unpack::<1>(&m.bytes).unwrap();
+        if code == 0 { Ok(m.bytes.split_off(8)) } else { Err(code as i64) }
+    };
+    let (speaker, microphone) = (sound::SPEAKER, sound::MICROPHONE);
+    let listen = |to: &Handle, speed: u64| {
+        ask(to, [sound::OPEN, microphone, speed, 1], b"").unwrap();
+        let mut heard = 0;
+        while heard < speed {
+            let got = ask(to, [sound::READ, microphone, 1000, 0], b"").unwrap();
+            assert!(got.len() <= 1000);
+            heard += got.len() as u64;
+            if got.is_empty() {
+                sleep(5_000_000);
+            }
+        }
+    };
+    let to = found.remove(0);
+    let try_it = |numbers, bytes: &[u8]| ask(&to, numbers, bytes);
+    let there = try_it([sound::INFO, 0, 0, 0], b"").unwrap();
+    if there == pack(&[speaker]) {
+        assert_eq!(try_it([sound::OPEN, microphone, 48_000, 1], b""), Err(error::EMPTY));
+        try_it([sound::OPEN, speaker, 48_000, 1], b"").unwrap();
+        return say!("this card has only a speaker");
+    }
+    assert_eq!(there, pack(&[speaker + microphone]));
+    for (order, why) in [
+        ([sound::READ, microphone, 100, 0], error::RIGHT),
+        ([sound::WRITE, speaker, 0, 0], error::RIGHT),
+        ([sound::OPEN, 3, 48_000, 1], error::VALUE),
+        ([sound::OPEN, microphone, 12_345, 1], error::VALUE),
+        ([sound::OPEN, microphone, 48_000, 0], error::VALUE),
+        ([sound::OPEN, microphone, 48_000, 200], error::VALUE),
+        ([sound::OPEN, microphone, 48_000, u64::MAX], error::VALUE),
+        ([99, speaker, 0, 0], error::RIGHT),
+    ] {
+        assert_eq!(try_it(order, b""), Err(why), "{order:?}");
+    }
+    let number = |a: Result<Vec<u8>, i64>| unpack::<1>(&a.unwrap()).unwrap().0[0];
+    for speed in [48_000, 16_000] {
+        // An odd rest, and a last piece that is a short one.
+        try_it([sound::OPEN, speaker, speed, 2], b"").unwrap();
+        let all = vec![0u8; 50_004];
+        assert_eq!(try_it([sound::WRITE, speaker, 0, 0], &all[1..]), Err(error::VALUE));
+        let took = number(try_it([sound::WRITE, speaker, 0, 0], &all));
+        assert!((1..=50_004).contains(&took));
+        while number(try_it([sound::LEFT, speaker, 0, 0], b"")) > 0 {
+            sleep(5_000_000);
+        }
+        listen(&to, speed);
+    }
+    try_it([sound::CLOSE, speaker, 0, 0], b"").unwrap();
+    assert_eq!(try_it([sound::WRITE, speaker, 0, 0], b"xx"), Err(error::RIGHT));
+    // The driver ends while the microphone is on. The next one works.
+    if let Some(driver) = found.pop() {
+        stop(&driver).unwrap();
+        assert!(try_it([sound::READ, microphone, 1000, 0], b"").is_err());
+        listen(&find(manager, "sound0").unwrap()[0], 48_000);
+    }
+}
+
 /// Has the rights of the window or of the service, and asks for more.
-fn asks(manager: &Handle) {
+fn asks(manager: &Handle, sound: bool) {
     let to = find(manager, "files0").unwrap().remove(0);
     for what in [files::STATE, files::UNLOCK, files::NEW_KEYS] {
         send(&to, &pack(&[what, 0]), vec![]).unwrap();
@@ -181,6 +250,7 @@ fn asks(manager: &Handle) {
     for name in ["disk0", "update0"] {
         assert_eq!(find(manager, name).err(), Some(error::RIGHT), "{name}");
     }
+    assert_eq!(find(manager, "sound0").err(), if sound { None } else { Some(error::RIGHT) });
     // Nobody but the house brings others.
     let [here, _there] = channel().unwrap();
     send(manager, b"files0 /=w keys", vec![here]).unwrap();
@@ -193,10 +263,12 @@ fn keep_house(m: Message) {
     let mut given = m.handles.into_iter();
     let (manager, files, watch) = (given.next().unwrap(), given.next().unwrap(), given.next());
     let whole = size(&files).unwrap();
+    let system = files;
+    let files = &system;
     // SAFETY: as in `first`.
-    let files = unsafe { core::slice::from_raw_parts(map(&files, whole, right::READ).unwrap(), whole) };
+    let files = unsafe { core::slice::from_raw_parts(map(files, whole, right::READ).unwrap(), whole) };
     let file = |name| archive::file(files, name).unwrap();
-    let mut h = house::House::new(manager, file("init"), file("mascot"), started).unwrap();
+    let mut h = house::House::new(manager, file("init"), file("mascot"), system, started).unwrap();
     h.watch = watch;
     assert_eq!(h.run(), Ok(0));
 }
@@ -337,9 +409,15 @@ fn first(m: Message) {
     let how = i.run(64 * MB, &[(&one("walls::window"), &window), (&one("walls::service"), &service)]);
     check("the walls between the window and the service", how.iter().all(good));
     for may in [&house::WINDOW[..], &house::PASSWORD, &house::SERVICE] {
-        let who = i.role("asks", "", may);
+        let who = i.role("asks", if may.contains(&"sound0") { "sound" } else { "" }, may);
         i.manager.run();
         check("nobody else gets the keys", good(&ended(&who).unwrap()));
+    }
+    for open in [false, true, false] {
+        i.manager.open = open;
+        let who = i.role("hears", "", &["sound0"]);
+        i.manager.run();
+        check("somebody hears and ends", good(&ended(&who).unwrap()));
     }
     // This one takes all files away, so it comes last.
     if state == files::state::NONE {
@@ -350,10 +428,10 @@ fn first(m: Message) {
     }
     if state == files::state::NONE && archive::file(files, "mascot").is_some() {
         let ([here, there], [side, begin], [tells, hears]) = (channel().unwrap(), channel().unwrap(), channel().unwrap());
-        i.manager.serve(here, &["others", "screen0", "power0", "update0", "files0 /=w keys"]);
+        i.manager.serve(here, &["others", "screen0", "power0", "update0", "sound0", "sound1", "sound2", "sound3", "files0 /=w keys"]);
         let mut first = b"house\0\0\0".to_vec();
         first.extend(pack(&[started]));
-        send(&side, &first, vec![log_copy().unwrap(), there, archive.copy(right::READ | right::GIVE).unwrap(), tells]).unwrap();
+        send(&side, &first, vec![log_copy().unwrap(), there, archive.copy(right::READ | right::COPY | right::GIVE).unwrap(), tells]).unwrap();
         let house = start("house", me, house::MEMORY, begin).unwrap();
         let [side, begin] = channel().unwrap();
         let [here, there] = channel().unwrap();
@@ -367,7 +445,7 @@ fn first(m: Message) {
     }
     // Not for Linux, and damaged ones.
     let [_here, there] = channel().unwrap();
-    let words = Start { words: &["damaged"], settings: &[], first: None, quiet: false };
+    let words = Start { words: &["damaged"], settings: &[], first: None, quiet: false, system: None };
     let p = linux::launch(me, me, words, started, 16 * MB, there).unwrap();
     check("a file that is no Linux program", (ended(&p).unwrap().why, ended(&p).unwrap().code) == (why::DONE, 127));
     if state == files::state::NEW && failed == 0 {

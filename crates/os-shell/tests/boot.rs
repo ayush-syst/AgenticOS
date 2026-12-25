@@ -1143,12 +1143,15 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     // QEMU plays a file in place of the microphone, and then silence.
     let talk = std::fs::read(std::env::var("MASCOT_TALK").expect("start this with scripts\\appliance.ps1 test")).unwrap();
     let start = talk.windows(4).position(|w| w == b"data").unwrap() + 8;
-    let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("talk.raw");
+    let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if ours() { "talk-ours.raw" } else { "talk.raw" });
     std::fs::write(&sound, &talk[start..]).unwrap();
     // What the speaker says goes into this file. The script gives it to our ears afterwards. The speaker is
     // a card of its own, with QEMU's own recorder: the one that plays the file above stops for ever when
     // Windows refuses to write once.
-    let speaker = PathBuf::from(std::env::var("MASCOT_SPEAKER").unwrap());
+    let mut speaker = PathBuf::from(std::env::var("MASCOT_SPEAKER").unwrap());
+    if ours() {
+        speaker.set_extension("ours.wav");
+    }
     let _ = std::fs::remove_file(&speaker);
     let seconds = Duration::from_secs_f32((talk.len() - start) as f32 / 96_000.0);
     // SAFETY: the other tests do not look at these two.
@@ -1188,6 +1191,10 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     vm.picture("2-heard");
     let serial = vm.serial();
     assert!(!serial.contains("task 2") && !serial.contains("storage"), "{serial}");
+    if ours() {
+        let (_, after) = serial.split_once("the microphone is on").expect(&serial);
+        assert!(after.contains("the microphone is off"), "{serial}");
+    }
     vm.write("");
     vm.state("Done");
     let start = Instant::now();

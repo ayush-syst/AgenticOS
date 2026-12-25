@@ -57,7 +57,7 @@ fn first(m: Message) -> Answer<u64> {
     let mut manager = Manager::new(machine.0, Some([FILES, started]), given.next().zip(form), me);
     manager.may_change(options(&m.bytes));
     let ([here, there], [side, begin]) = (channel()?, channel()?);
-    manager.serve(here, &["others", "screen0", "power0", "update0", "files0 /=w keys"]);
+    manager.serve(here, &["others", "screen0", "power0", "update0", "sound0", "sound1", "sound2", "sound3", "files0 /=w keys"]);
     let mut first = vec![0; 8];
     first[..5].copy_from_slice(b"house");
     first.extend(pack(&[started]));
@@ -71,7 +71,8 @@ fn keep_house(m: Message) -> Answer<u64> {
     let ([started], _) = unpack(m.bytes.get(8..).ok_or(WRONG)?).ok_or(WRONG)?;
     let mut given = m.handles.into_iter();
     let (manager, files) = (given.next().ok_or(WRONG)?, given.next().ok_or(WRONG)?);
-    let files = all(&files)?;
+    let system = files;
+    let files = all(&system)?;
     let file = |name| os_core::archive::file(files, name).ok_or(WRONG);
-    house::run(manager, file("init")?, file("mascot")?, started)
+    house::run(manager, file("init")?, file("mascot")?, system, started)
 }

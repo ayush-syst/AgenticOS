@@ -36,6 +36,7 @@ pub mod machine;
 pub mod manager;
 pub mod net;
 pub mod picture;
+pub mod sound;
 pub mod store;
 pub mod talk;
 pub mod tree;

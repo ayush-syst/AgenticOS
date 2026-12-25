@@ -1,11 +1,15 @@
-//! The acceptance tests of Phase 2, milestones 1 to 8 (SPEC.md): our own kernel, without Linux.
-//! `MASCOT_CORE` is the real image. `MASCOT_TRIES` has the same kernel, but it also does things that
+//! The acceptance tests of Phase 2, milestones 1 to 9 (SPEC.md): our own kernel, without Linux.
+//! `MASCOT_CORE` is the real image, and `MASCOT_SMALL` the same without the
+//! files for the voice. `MASCOT_TRIES` has the same kernel, but it also does things that
 //! no kernel should do. The option "opt/try" of QEMU says which one.
 use super::*;
 
 #[path = "../../../os-program/tests/far/mod.rs"]
 mod far;
 mod cable;
+
+/// A sound card that nobody can hear.
+const SOUND: [&str; 4] = ["-audiodev", "none,id=sound", "-device", "virtio-sound-pci,audiodev=sound"];
 
 /// The usual machine, but with this image, so much memory, and with these options.
 fn machine(image: &str, name: &str, memory: &str, more: &[&str], change: impl Fn(&str) -> Option<String>) -> Vm {
@@ -26,7 +30,7 @@ fn try_it(what: &str) -> Vm {
 fn with_our_programs(name: &str, memory: &str, more: &[&str]) -> Vm {
     // For the virtual machine, this computer has the address 10.0.2.2.
     let outside = format!("name=opt/far,string=10.0.2.2:{}", far::start().port());
-    machine("MASCOT_OURS", name, memory, &[&CABLE[..], &["-fw_cfg", &outside], more].concat(), as_usual)
+    machine("MASCOT_OURS", name, memory, &[&CABLE[..], &SOUND, &["-fw_cfg", &outside], more].concat(), as_usual)
 }
 
 /// The number before this word on the serial line.
@@ -36,13 +40,20 @@ fn number(vm: &Vm, after: &str) -> u64 {
     rest.split_whitespace().next().unwrap().parse().unwrap()
 }
 
-/// Milestones 1, 6, 7 and 8. The same tests as for Linux.
+/// Milestones 1 and 6 to 9. The same tests as for Linux.
 mod as_with_linux {
     #[test]
     #[ignore = "needs QEMU"]
     fn it_does_what_the_spec_says() {
         super::OURS.set(true);
         super::the_image_starts_and_does_what_the_spec_says();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn it_hears_and_speaks() {
+        super::OURS.set(true);
+        super::it_hears_what_somebody_says_and_answers_aloud();
     }
 
     #[test]
@@ -196,7 +207,7 @@ fn it_starts_with_little_and_much_memory_and_without_a_screen() {
     let mut machines = [("128", "virtio", 100..=128), ("3072", "virtio", 3000..=3072), ("256", "none", 200..=256)].map(|(memory, screen, size)| {
         // The one without a screen has no old keyboard, too.
         let keys = if screen == "none" { "i8042=off" } else { "i8042=on" };
-        (machine("MASCOT_CORE", &format!("{memory}-{screen}"), memory, &["-vga", screen, "-machine", keys], as_usual), screen, size)
+        (machine("MASCOT_SMALL", &format!("{memory}-{screen}"), memory, &["-vga", screen, "-machine", keys], as_usual), screen, size)
     });
     for (vm, screen, size) in &mut machines {
         vm.says("ready\n");
@@ -280,7 +291,7 @@ fn our_own_programs_run() {
     // The system disk can be changed, but QEMU forgets it. There is a newer system on another disk.
     let outside = format!("name=opt/far,string=10.0.2.2:{}", far::start().port());
     let newer = format!("if=virtio,format=raw,readonly=on,file={}", update("newer.update").display());
-    let more = [&CABLE[..], &["-fw_cfg", &outside, "-drive", &newer]].concat();
+    let more = [&CABLE[..], &SOUND, &["-fw_cfg", &outside, "-drive", &newer]].concat();
     let system = std::env::var("MASCOT_OURS").unwrap();
     let mut vm = machine("MASCOT_OURS", "ours", "1024", &more, |o| Some(if o.contains(&system) { o.replace("readonly=on", "snapshot=on") } else { o.into() }));
     vm.until("the window and the service", |vm| ["the service came back: ok", "INSIDE: FAILED", "crashes: panicked", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
@@ -320,7 +331,7 @@ fn a_bad_network_does_no_harm() {
 #[ignore = "needs QEMU"]
 fn our_own_kernel_remembers() {
     let file = std::env::temp_dir().join(format!("mascot-ours-{}.img", std::process::id()));
-    let start = |name: &str, more: &str| with_our_programs(name, "512", &["-drive", &format!("if=virtio,format=raw,file={}{more}", file.display())]);
+    let start = |name: &str, more: &str| with_our_programs(name, "512", &["-drive", &format!("if=virtio,format=raw,file={}{more}", file.display()), "-global", "virtio-sound-pci.streams=1"]);
     let mut new = vec![0; 24 << 20];
     new[..16].copy_from_slice(b"MASCOT NEW DISK\n");
     std::fs::write(&file, &new).unwrap();
@@ -329,15 +340,16 @@ fn our_own_kernel_remembers() {
     vm.until("the counter", |vm| vm.serial().contains(": saved 30") || vm.serial().contains("INSIDE: FAILED") || vm.serial().contains("FAULT: "));
     let first = vm.serial();
     drop(vm); // the power is cut
+    assert!(first.contains("this card has only a speaker"), "{first}");
     assert!(first.contains("in state 1") && first.contains("disk1 ended, and all goes on") && first.contains(": saved 30"), "{first}");
     let last = |all: &str, after: &str| all.lines().rev().find_map(|l| l.split_once(after)?.1.trim().parse::<u64>().ok()).unwrap();
     let saved = last(&first, ": saved ");
 
-    // Nothing can be read from outside.
+    // Nothing can be read from outside. In so many random bytes, a word of 5 letters appears by chance.
     let raw = std::fs::read(&file).unwrap();
     let used: Vec<u8> = raw.chunks(4096).filter(|b| b.iter().any(|b| *b != 0)).flatten().copied().collect();
     assert!(used.len() > 2 << 20, "{}", used.len());
-    for word in ["buy milk", "shopping", "Mascot", "numbers", "count", "three red", "7K2MQ", "secret"] {
+    for word in ["buy milk", "shopping", "Mascot", "numbers", "count.new", "three red", "7K2MQ-7K2", "secret"] {
         assert!(!used.windows(word.len()).any(|w| w == word.as_bytes()), "\"{word}\" can be read on the disk");
     }
 

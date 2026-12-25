@@ -20,7 +20,9 @@ pub fn number(n: usize) -> u8 {
 
 /// The same port for calls and for single messages. It answers until the program ends.
 pub fn start() -> SocketAddr {
-    let (calls, mail) = (0..100)
+    // Windows gives out one port after the other, and keeps blocks of 100 or more closed for messages.
+    // So this goes through all of them once.
+    let (calls, mail) = (0..16_384)
         .find_map(|_| {
             let calls = TcpListener::bind("127.0.0.1:0").ok()?;
             let mail = UdpSocket::bind(calls.local_addr().ok()?).ok()?;
