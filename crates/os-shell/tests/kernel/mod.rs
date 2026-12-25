@@ -343,7 +343,11 @@ fn our_own_programs_run() {
     // The system disk can be changed, but QEMU forgets it. There is a newer system on another disk.
     let outside = format!("name=opt/far,string=10.0.2.2:{}", far::start().port());
     let newer = format!("if=virtio,format=raw,readonly=on,file={}", update("newer.update").display());
-    let more = [&CABLE[..], &SOUND, &["-fw_cfg", &outside, "-drive", &newer]].concat();
+    // And a disk that begins like a planning model, and is not one.
+    let model = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ours-model.gguf");
+    std::fs::write(&model, [&b"GGUF"[..], &[0; 1 << 20]].concat()).unwrap();
+    let model = format!("if=virtio,format=raw,readonly=on,file={}", model.display());
+    let more = [&CABLE[..], &SOUND, &["-fw_cfg", &outside, "-drive", &newer, "-drive", &model]].concat();
     let system = std::env::var("MASCOT_OURS").unwrap();
     let mut vm = machine("MASCOT_OURS", "ours", "1024", &more, |o| Some(if o.contains(&system) { o.replace("readonly=on", "snapshot=on") } else { o.into() }));
     vm.until("the window and the service", |vm| ["the service came back: ok", "INSIDE: FAILED", "crashes: panicked", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
@@ -355,6 +359,7 @@ fn our_own_programs_run() {
         let result = rest.lines().find(|l| l.contains("test result: ")).unwrap();
         assert!(result.contains("test result: ok. ") && !result.contains(" 0 passed"), "{name}: {result}");
     }
+    assert!(all.contains("model: its file is damaged"), "{all}");
     let (_, rest) = all.split_once("update0 ended, so I start it again").expect(&all);
     assert!(rest.contains("house: update: there is"), "nobody asked the new one: {all}");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
