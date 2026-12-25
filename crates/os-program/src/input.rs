@@ -6,7 +6,9 @@ use crate::manager::{Service, serve};
 use crate::virtio::{DATA, Virtio};
 use crate::{Answer, Handle, now, pack, send};
 use alloc::vec;
-use os_core::abi::error;
+use alloc::vec::Vec;
+use core::mem::ManuallyDrop;
+use os_core::abi::{Wait, error, news};
 
 pub const KEY: u64 = 1;
 pub const PLACE: u64 = 3;
@@ -18,7 +20,7 @@ pub const SLEEP: u64 = 142;
 struct Keys {
     ports: Ports,
     event: Handle,
-    alone: Alone,
+    listeners: Listeners,
     /// The byte before said that this is one of the additional keys.
     more: bool,
 }
@@ -65,7 +67,7 @@ impl Keys {
 }
 
 pub fn keys(control: &Handle, ports: Handle, event: Handle) -> Answer<()> {
-    let k = &mut Keys { ports: Ports(ports), event, alone: Alone(None), more: false };
+    let k = &mut Keys { ports: Ports(ports), event, listeners: Listeners::default(), more: false };
     if k.ports.get(4, 1) == 0xFF {
         return Err(error::EMPTY);
     }
@@ -80,30 +82,59 @@ pub fn keys(control: &Handle, ports: Handle, event: Handle) -> Answer<()> {
     serve(control, k)
 }
 
-/// The one who may be the only one ("alone"), as long as it listens. While the computer sleeps, the house
-/// hears the keys and nobody else does: so the one that wakes it is no part of a password.
-struct Alone(Option<u32>);
+/// Who hears of what happens.
+#[derive(Default)]
+struct Listeners {
+    /// The one who may be the only one ("alone"), as long as it listens. While the computer sleeps, the
+    /// house hears the keys and nobody else does: so the one that wakes it is no part of a password.
+    alone: Option<u32>,
+    /// What did not fit into the channels of those who are busy. It goes out when there is room.
+    late: Vec<(u32, Vec<u64>)>,
+}
 
-impl Alone {
+/// So many numbers wait for one listener. They fit into one message. Whoever is away for longer misses the
+/// rest.
+const MOST_LATE: usize = 3 * 2000;
+
+impl Listeners {
     fn comes(&mut self, who: &Handle, may: &str) {
         if may == "alone" {
-            self.0 = Some(who.0);
-        } else if self.0 == Some(who.0) {
-            self.0 = None; // the one before it had this number
+            self.alone = Some(who.0);
+        } else if self.alone == Some(who.0) {
+            self.alone = None; // the one before it had this number
         }
+    }
+
+    fn gone(&mut self, who: &Handle) {
+        self.late.retain(|l| l.0 != who.0);
     }
 
     fn of<'a>(&self, all: &'a [Handle]) -> &'a [Handle] {
-        all.iter().position(|h| Some(h.0) == self.0).map_or(all, |n| &all[n..=n])
+        all.iter().position(|h| Some(h.0) == self.alone).map_or(all, |n| &all[n..=n])
     }
-}
 
-fn tell(to: &[Handle], all: &[u64]) {
-    if !all.is_empty() {
-        for one in to {
-            // Whoever does not listen misses it.
-            let _ = send(one, &pack(all), vec![]);
+    fn tell(&mut self, clients: &[Handle], all: &[u64]) {
+        if all.is_empty() {
+            return;
         }
+        for one in self.of(clients) {
+            if let Some((_, late)) = self.late.iter_mut().find(|l| l.0 == one.0) {
+                if late.len() + all.len() <= MOST_LATE {
+                    late.extend(all);
+                }
+            } else if send(one, &pack(all), vec![]) == Err(error::FULL) {
+                self.late.push((one.0, all.to_vec()));
+            }
+        }
+    }
+
+    fn room(&self) -> Vec<Wait> {
+        self.late.iter().map(|l| Wait { handle: l.0, want: news::ROOM, got: 0 }).collect()
+    }
+
+    fn again(&mut self) {
+        // The handles belong to `serve`, so they must not be closed here.
+        self.late.retain(|(to, all)| send(&ManuallyDrop::new(Handle(*to)), &pack(all), vec![]) == Err(error::FULL));
     }
 }
 
@@ -118,24 +149,37 @@ impl Service for Keys {
         while let Some(byte) = self.read() {
             all.extend(key(&mut self.more, byte).into_iter().flatten());
         }
-        tell(self.alone.of(clients), &all);
+        self.listeners.tell(clients, &all);
     }
 
     fn comes(&mut self, who: &Handle, may: &str) {
-        self.alone.comes(who, may);
+        self.listeners.comes(who, may);
+    }
+
+    fn gone(&mut self, who: &Handle) {
+        self.listeners.gone(who);
+    }
+
+    fn also(&self) -> Vec<Wait> {
+        self.listeners.room()
+    }
+
+    fn turn(&mut self) -> Answer<()> {
+        self.listeners.again();
+        Ok(())
     }
 }
 
 /// The power button. `true`: nobody has heard of it yet.
-struct Power(Handle, bool, Alone);
+struct Power(Handle, bool, Listeners);
 
 pub fn power(control: &Handle, event: Handle) -> Answer<()> {
-    serve(control, &mut Power(event, false, Alone(None)))
+    serve(control, &mut Power(event, false, Listeners::default()))
 }
 
 impl Power {
     fn tell(&mut self, clients: &[Handle]) {
-        tell(self.2.of(clients), &[KEY, POWER, 1, KEY, POWER, 0]);
+        self.2.tell(clients, &[KEY, POWER, 1, KEY, POWER, 0]);
         self.1 = clients.is_empty();
         if !self.1 {
             let _ = ask!(SET, self.0.0, 0);
@@ -160,9 +204,22 @@ impl Service for Power {
             self.tell(core::slice::from_ref(who));
         }
     }
+
+    fn gone(&mut self, who: &Handle) {
+        self.2.gone(who);
+    }
+
+    fn also(&self) -> Vec<Wait> {
+        self.2.room()
+    }
+
+    fn turn(&mut self) -> Answer<()> {
+        self.2.again();
+        Ok(())
+    }
 }
 
-struct Mouse(Virtio);
+struct Mouse(Virtio, Listeners);
 
 /// Each thing that happened has 8 bytes.
 const SIZE: usize = 8;
@@ -172,7 +229,7 @@ pub fn mouse(control: &Handle, given: [Handle; 3], parts: [u64; 5]) -> Answer<()
     for n in 0..v.room {
         v.order(n, &[(DATA + SIZE * n as usize, SIZE, true)]);
     }
-    serve(control, &mut Mouse(v))
+    serve(control, &mut Mouse(v, Listeners::default()))
 }
 
 impl Service for Mouse {
@@ -191,7 +248,20 @@ impl Service for Mouse {
             }
             self.0.order(n, &[(at, SIZE, true)]);
         }
-        tell(clients, &all);
+        self.1.tell(clients, &all);
+    }
+
+    fn gone(&mut self, who: &Handle) {
+        self.1.gone(who);
+    }
+
+    fn also(&self) -> Vec<Wait> {
+        self.1.room()
+    }
+
+    fn turn(&mut self) -> Answer<()> {
+        self.1.again();
+        Ok(())
     }
 }
 
