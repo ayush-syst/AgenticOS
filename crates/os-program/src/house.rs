@@ -45,6 +45,10 @@ pub struct House<'a> {
     files: Handle,
     /// The program with the files is a new one, and has forgotten all that was only in memory.
     lost: bool,
+    /// The same, until the service knows it, too: what it had open is gone.
+    stale: bool,
+    /// Nobody keeps the files any more, and nobody will.
+    gone: bool,
     /// The key for the agent's own files, if the disk is open.
     key: Option<Zeroizing<Vec<u8>>>,
     /// For tests: who gets each program that we start.
@@ -67,7 +71,7 @@ fn is_good(e: &Ended) -> bool {
 impl<'a> House<'a> {
     pub fn new(manager: Handle, me: &'a [u8], mascot: &'a [u8], started: u64) -> Answer<House<'a>> {
         let files = one(&manager, "files0")?;
-        Ok(House { manager, me, mascot, started, files, lost: true, key: None, watch: None })
+        Ok(House { manager, me, mascot, started, files, lost: true, stale: false, gone: false, key: None, watch: None })
     }
 
     pub fn run(&mut self) -> Answer<()> {
@@ -84,7 +88,7 @@ impl<'a> House<'a> {
         }
         let mut service = Service::No;
         // The service goes on while the window is closed, so no task is lost.
-        while self.keep_running(&mut service) == SLEEP {
+        while self.keep_running(&mut service)? == SLEEP {
             // There is no real sleep yet. But whoever comes back has to know the password.
             if disk && !self.open(true) {
                 break;
@@ -96,12 +100,18 @@ impl<'a> House<'a> {
             let _ = crate::stop(&p);
         }
         self.refresh();
-        let log = self.start(&["log", "check-log"], &SERVICE, &OF_SERVICE, None, false)?;
-        if wait(&mut [Wait { handle: log.0, want: news::ENDED, got: 0 }], now() + PATIENCE).is_err() || !is_good(&ended(&log)?) {
-            say!("audit log: I could not check it");
-            let _ = crate::stop(&log);
+        if let Err(e) = self.check_log() {
+            say!("audit log: I could not check it: {e}");
         }
         self.save()
+    }
+
+    fn check_log(&self) -> Answer<()> {
+        let log = self.start(&["log", "check-log"], &SERVICE, &OF_SERVICE, None, false)?;
+        let done = wait(&mut [Wait { handle: log.0, want: news::ENDED, got: 0 }], now() + PATIENCE);
+        let _ = crate::stop(&log);
+        done?;
+        if is_good(&ended(&log)?) { Ok(()) } else { Err(error::VALUE) }
     }
 
     fn save(&mut self) -> Answer<()> {
@@ -127,8 +137,11 @@ impl<'a> House<'a> {
                     };
                 }
                 Err(_) => match one(&self.manager, "files0") {
-                    Ok(new) => (self.files, self.lost) = (new, true),
-                    Err(_) => return Err(5),
+                    Ok(new) => (self.files, self.lost, self.stale) = (new, true, true),
+                    Err(_) => {
+                        self.gone = true;
+                        return Err(5);
+                    }
                 },
             }
         }
@@ -138,10 +151,9 @@ impl<'a> House<'a> {
         self.ask(&[files::STATE], b"").ok().and_then(|a| Some(unpack::<1>(&a)?.0[0])).unwrap_or(state::BAD)
     }
 
-    /// Makes what is only in memory, if it is not there. True: it was not there.
-    fn refresh(&mut self) -> bool {
+    /// Makes what is only in memory, if it is not there.
+    fn refresh(&mut self) {
         self.state();
-        let lost = self.lost;
         while core::mem::take(&mut self.lost) {
             for (folder, mode) in [("/run/mascot", 0o700), ("/run/screen", 0o700), ("/run/meeting", 0o750), ("/dev/input", 0o755)] {
                 let _ = self.ask(&[files::FOLDER, mode], folder.as_bytes());
@@ -154,7 +166,6 @@ impl<'a> House<'a> {
                 self.write("/run/mascot/mascot.key", &key);
             }
         }
-        lost
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) {
@@ -233,10 +244,15 @@ impl<'a> House<'a> {
     }
 
     /// Keeps the window and the service running until the window ends on purpose.
-    fn keep_running(&mut self, service: &mut Service) -> u64 {
+    fn keep_running(&mut self, service: &mut Service) -> Answer<u64> {
         let mut window: Option<Handle> = None;
         loop {
-            if self.refresh() && let Service::Yes(p) = service {
+            self.refresh();
+            if self.gone {
+                return Err(GIVEN_UP); // the whole computer has to start again
+            }
+            // Perhaps this happened while the password screen was there.
+            if core::mem::take(&mut self.stale) && let Service::Yes(p) = service {
                 say!("the files were away, so the service starts again");
                 let _ = crate::stop(p);
                 *service = Service::No;
@@ -261,7 +277,7 @@ impl<'a> House<'a> {
             };
             if let Some(e) = window.as_ref().and_then(how) {
                 if e.why == why::DONE && [0, SLEEP].contains(&e.code) {
-                    return e.code;
+                    return Ok(e.code);
                 }
                 say!("window: it ended, starting it again");
                 window = None;

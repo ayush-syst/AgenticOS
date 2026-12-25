@@ -24,7 +24,7 @@ fn begin(from: Handle) {
         "user" => user(&m.handles[0]),
         "asks" => asks(&m.handles[0]),
         "house" => keep_house(m),
-        "crashes" => crashes(&m.handles[0]),
+        "crashes" => crashes(&m.handles[0], &m.handles[1]),
         name => drive(name, &from, m),
     }
 }
@@ -179,8 +179,9 @@ fn keep_house(m: Message) {
     h.run().unwrap();
 }
 
-/// Ends the window and then the service. Each has to come back alone.
-fn crashes(watch: &Handle) {
+/// Ends the window and then the service. Each has to come back alone. Then the program with the files:
+/// after that, the service has to begin again, because what it had open is gone.
+fn crashes(watch: &Handle, manager: &Handle) {
     let next = |name: &str| {
         let mut m = receive(watch).unwrap();
         assert_eq!(m.bytes, name.as_bytes());
@@ -193,8 +194,12 @@ fn crashes(watch: &Handle) {
     let window = next("window");
     assert!(runs(&service), "a mistake of the window ended the service");
     stop(&service).unwrap();
-    let service = next("service");
+    let mut service = next("service");
     assert!(runs(&window), "a mistake of the service ended the window");
+    sleep(3 * SECOND);
+    stop(&find(manager, "files0").unwrap()[1]).unwrap();
+    let old = core::mem::replace(&mut service, next("service"));
+    assert!(!runs(&old) && runs(&window), "after a mistake of the files, only the service begins again");
     // Nobody does anything now. The first picture is over soon.
     sleep(5 * SECOND);
     let (begin, before) = (now(), [&window, &service].map(|p| ran(p).unwrap()));
@@ -313,7 +318,10 @@ fn first(m: Message) {
         send(&side, &first, vec![log_copy().unwrap(), there, archive.copy(right::READ | right::GIVE).unwrap(), tells]).unwrap();
         let house = start("house", me, house::MEMORY, begin).unwrap();
         let [side, begin] = channel().unwrap();
-        send(&side, b"crashes\0", vec![log_copy().unwrap(), hears]).unwrap();
+        let [here, there] = channel().unwrap();
+        i.manager.serve(here, &["files0 /tmp=r"]);
+        i.manager.open = true; // so it can end the program with the files
+        send(&side, b"crashes\0", vec![log_copy().unwrap(), hears, there]).unwrap();
         let crashes = start("crashes", me, 16 * MB, begin).unwrap();
         // The house goes on until somebody presses the button. Its test ends before that, if it fails.
         let how = i.manager.run_for(&house);

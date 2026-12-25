@@ -195,7 +195,7 @@ foreach ($kind in 'tries', 'core') {
   $program = if ($kind -eq 'tries') { 'tries' } else { 'first' }
   $uefi = 'target\x86_64-unknown-uefi\release'
   # The window and the service are the same file as on Linux.
-  $files = if ($kind -eq 'core') { @("$inside\mascot") } else { @() }
+  [string[]]$files = if ($kind -eq 'core') { @("$inside\mascot") } else { @() }
   Run cargo run --locked --release -q -p os-image '--' "$out\$kind.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\$program.efi" @files
 }
 # The rules, the storage, the wallet and the mascot on our own kernel: the same files as above.
