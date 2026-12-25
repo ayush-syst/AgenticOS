@@ -59,8 +59,9 @@ impl ModelConfig {
     /// A model that Ollama already has on this computer.
     pub fn find_local() -> Option<ModelConfig> {
         let url = ollama();
-        // No Ollama shows at once, because nothing accepts the call. A busy one gets time to answer.
-        let ask = agent(Duration::from_millis(700), Duration::from_secs(5)).ok()?;
+        // No Ollama shows at once, because nothing accepts the call. A busy one, or a busy computer,
+        // gets time to answer. Otherwise the user would read that there is no model.
+        let ask = agent(Duration::from_millis(700), Duration::from_secs(60)).ok()?;
         let tags: Value = ask.get(format!("{url}/api/tags")).call().ok()?.body_mut().read_json().ok()?;
         tags["models"].as_array()?.iter().filter(|m| m["remote_host"].is_null() && m["remote_model"].is_null()).find_map(|m| {
             let model = m["name"].as_str()?.to_string();
