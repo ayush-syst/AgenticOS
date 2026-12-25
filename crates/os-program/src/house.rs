@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 pub const WINDOW: [&str; 6] = ["screen0", "keys0", "mouse0", "power0", "talk0", "files0 /dev=r /run/meeting=r /run/screen=w"];
 /// The password screen: the same, but it can call nobody.
 pub const PASSWORD: [&str; 5] = ["screen0", "keys0", "mouse0", "power0", "files0 /dev=r /run/screen=w"];
-/// The service has the data, and no device.
-pub const SERVICE: [&str; 2] = ["talk0 listen", "files0 /data=w /home/Mascot=w /run/mascot=w /run/meeting=w /tmp=w"];
+/// The service has the data and the way to the internet, and no device.
+pub const SERVICE: [&str; 3] = ["talk0 listen", "net0", "files0 /data=w /home/Mascot=w /run/mascot=w /run/meeting=w /tmp=w"];
 
 const OF_WINDOW: [&str; 4] = ["HOME=/run/screen", "XDG_RUNTIME_DIR=/run/screen", MEETING, TIME];
 const OF_SERVICE: [&str; 6] = ["HOME=/home/Mascot", "XDG_RUNTIME_DIR=/run/mascot", MEETING, TIME, "MASCOT_HOME=/data", "MASCOT_FOLDER=/home/Mascot"];

@@ -444,6 +444,181 @@ fn a_locked_file_is_taken() {
     open().try_lock_shared().unwrap();
 }
 
+mod far;
+
+/// On our own kernel, `FAR` says where somebody outside of the virtual machine is.
+mod online {
+    use super::*;
+    use std::net::{Shutdown, SocketAddr, ToSocketAddrs, UdpSocket};
+    use std::sync::LazyLock;
+
+    static FAR: LazyLock<SocketAddr> = LazyLock::new(|| std::env::var("FAR").map_or_else(|_| far::start(), |at| at.parse().unwrap()));
+
+    fn call(what: u8) -> TcpStream {
+        let mut s = TcpStream::connect(*FAR).unwrap();
+        s.write_all(&[what]).unwrap();
+        s
+    }
+
+    #[test]
+    fn much_goes_there_and_back() {
+        let mut s = call(far::ECHO);
+        assert_eq!(s.peer_addr().unwrap(), *FAR);
+        let mine = s.local_addr().unwrap();
+        assert!(mine.port() != 0 && !mine.ip().is_unspecified());
+        let mut to = s.try_clone().unwrap();
+        let writer = thread::spawn(move || {
+            to.write_all(&(0..far::MUCH).map(far::number).collect::<Vec<u8>>()).unwrap();
+            // We are done, but we still want to hear.
+            to.shutdown(Shutdown::Write).unwrap();
+            assert_eq!(to.write(b"x").unwrap_err().kind(), ErrorKind::BrokenPipe);
+        });
+        let mut all = vec![];
+        s.read_to_end(&mut all).unwrap();
+        writer.join().unwrap();
+        assert!(all.len() == far::MUCH && all.iter().enumerate().all(|(n, b)| *b == far::number(n)));
+        assert_eq!(s.read(&mut [0; 9]).unwrap(), 0, "it stays at its end");
+    }
+
+    #[test]
+    fn a_slow_reader_gets_all() {
+        let mut s = call(far::GIVES);
+        let mut first = [0; 10];
+        s.read_exact(&mut first).unwrap();
+        thread::sleep(Duration::from_millis(300)); // all places on the way are full now
+        let mut all = first.to_vec();
+        s.read_to_end(&mut all).unwrap();
+        assert!(all.len() == far::MUCH && all.iter().enumerate().all(|(n, b)| *b == far::number(n)));
+        // Whoever goes away early does no harm.
+        for _ in 0..5 {
+            call(far::GIVES).read_exact(&mut first).unwrap();
+        }
+    }
+
+    #[test]
+    fn many_calls_at_the_same_time() {
+        // They are all open together, and more than one `wait` could take before.
+        let mut all: Vec<_> = (0..70).map(|_| call(far::ECHO)).collect();
+        for (n, s) in all.iter_mut().enumerate() {
+            s.write_all(&[n as u8; 1000]).unwrap();
+        }
+        for (n, mut s) in all.into_iter().enumerate() {
+            let mut back = [0; 1000];
+            s.read_exact(&mut back).unwrap();
+            assert!(back == [n as u8; 1000]);
+        }
+    }
+
+    #[test]
+    fn errors_have_the_right_names() {
+        // Nobody is there.
+        let nobody = SocketAddr::new(FAR.ip(), 1);
+        assert_eq!(TcpStream::connect(nobody).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+        assert_eq!(TcpStream::connect_timeout(&nobody, Duration::from_secs(30)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+        // The other side breaks it off. This must not look like a good end.
+        let mut s = call(far::BREAKS);
+        let mut word = [0; 4];
+        s.read_exact(&mut word).unwrap();
+        assert_eq!(&word, b"word");
+        s.write_all(b"more than anybody reads").unwrap();
+        assert_eq!(s.read(&mut word).unwrap_err().kind(), ErrorKind::ConnectionReset);
+        // Nobody says anything.
+        let mut s = call(far::SILENT);
+        s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        assert_eq!(s.read(&mut word).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(ready(&[(s.as_raw_fd(), 1)], 20), [0]);
+        assert_eq!(ready(&[(s.as_raw_fd(), 5)], 20), [4]);
+        s.set_nonblocking(true).unwrap();
+        assert_eq!(s.read(&mut word).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn a_call_can_begin_without_waiting() {
+        let mut s = TcpStream::connect_timeout(&FAR, Duration::from_secs(30)).unwrap();
+        assert!(s.take_error().unwrap().is_none());
+        s.write_all(&[far::ECHO, 7]).unwrap();
+        let mut one = [0];
+        s.read_exact(&mut one).unwrap();
+        assert_eq!(one, [7]);
+    }
+
+    #[test]
+    fn single_messages() {
+        let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+        assert_ne!(s.local_addr().unwrap().port(), 0);
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (mut to, mut tries) = ([0; 1500], 0);
+        // Such messages may get lost.
+        let mut ask = |bytes: &[u8]| {
+            loop {
+                tries += 1;
+                assert!(tries < 20);
+                assert_eq!(s.send_to(bytes, *FAR).unwrap(), bytes.len());
+                match s.recv_from(&mut to) {
+                    Ok((n, from)) => {
+                        assert_eq!(from, *FAR);
+                        return to[..n].to_vec();
+                    }
+                    Err(e) => assert_eq!(e.kind(), ErrorKind::WouldBlock),
+                }
+            }
+        };
+        assert_eq!(ask(b"one"), b"one");
+        assert_eq!(ask(&[9; 1400]), [9; 1400]);
+        // With one partner only.
+        let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+        assert_eq!(s.send(b"x").unwrap_err().raw_os_error(), Some(89));
+        s.connect(*FAR).unwrap();
+        s.send(b"two").unwrap();
+        assert_eq!(ready(&[(s.as_raw_fd(), 1)], 10_000), [1]);
+        assert_eq!((s.recv(&mut to).unwrap(), &to[..3]), (3, &b"two"[..]));
+        s.set_nonblocking(true).unwrap();
+        assert_eq!(s.recv(&mut to).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn this_computer_has_a_name() {
+        let all: Vec<_> = "localhost:80".to_socket_addrs().unwrap().collect();
+        assert!(all.iter().any(|a| a.to_string() == "127.0.0.1:80"), "{all:?}");
+    }
+
+    /// Only on our kernel. Meanwhile, `src/bin/inside.rs` ends the driver of the card and the one that
+    /// speaks with the internet.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn comes_back() {
+        // The new driver of the card goes on where the old one was, so nobody notices.
+        let mut s = call(far::ECHO);
+        fs::write("/data/ready-card", "").unwrap();
+        for n in 0..200u32 {
+            let mut back = [0; 4];
+            s.write_all(&n.to_le_bytes()).unwrap();
+            s.read_exact(&mut back).unwrap();
+            assert_eq!(back, n.to_le_bytes());
+            thread::sleep(Duration::from_millis(5));
+        }
+        // After the other one, the open calls are broken. New ones work as soon as there is an address.
+        let mut s = call(far::SILENT);
+        fs::write("/data/ready-net", "").unwrap();
+        assert_eq!(s.read(&mut [0]).unwrap_err().kind(), ErrorKind::ConnectionReset);
+        while let Err(e) = TcpStream::connect(*FAR) {
+            assert_eq!(e.kind(), ErrorKind::NetworkUnreachable);
+            thread::sleep(Duration::from_millis(50));
+        }
+        a_call_can_begin_without_waiting();
+    }
+
+    /// Only on our kernel, where this program has no right to the internet.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn may_not() {
+        let at: SocketAddr = std::env::var("FAR").unwrap().parse().unwrap();
+        assert_eq!(TcpStream::connect(at).unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(UdpSocket::bind("0.0.0.0:0").unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert!(!Path::new("/proc/net/route").exists());
+    }
+}
+
 /// These run only on our own kernel. `src/bin/inside.rs` starts them, each with other folders.
 mod walls {
     use super::*;

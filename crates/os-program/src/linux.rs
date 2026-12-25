@@ -4,6 +4,7 @@
 mod calls;
 mod devices;
 mod load;
+mod online;
 mod talk;
 
 use crate::files::{self, Facts, how};
@@ -40,11 +41,18 @@ pub mod no {
     pub const NOBODY_READS: i64 = 32;
     pub const NO_SUCH_KIND: i64 = 97;
     pub const IN_USE: i64 = 98;
+    pub const NOT_OURS: i64 = 99;
     pub const NO_WAY: i64 = 101;
     pub const CONNECTED: i64 = 106;
     pub const NOT_CONNECTED: i64 = 107;
+    pub const NO_PARTNER: i64 = 89;
+    pub const TOO_LONG: i64 = 90;
+    pub const NOT_KNOWN: i64 = 92;
+    pub const BROKEN_OFF: i64 = 104;
     pub const TIME: i64 = 110;
     pub const REFUSED: i64 = 111;
+    pub const ALREADY: i64 = 114;
+    pub const BEGINS: i64 = 115;
 }
 
 type Answer<T = u64> = Result<T, i64>;
@@ -102,6 +110,8 @@ enum What {
     /// Nothing comes from there, and what goes there is gone.
     Nothing,
     Random,
+    /// A file that we make, and how much of it was read.
+    Text(Vec<u8>, Lock<usize>),
     File(File),
     Talk(Talk),
     Screen(Screen),
@@ -139,6 +149,8 @@ struct Linux {
     files: Lock<Option<Handle>>,
     /// To the program that brings others together.
     talk: Lock<Option<Handle>>,
+    /// To the program that speaks with the internet.
+    net: Lock<Option<Handle>>,
     open: Lock<Vec<Option<Open>>>,
     folder: Lock<Vec<u8>>,
     mask: AtomicU32,
@@ -268,6 +280,7 @@ fn start(m: Message) -> Result<Moment, &'static str> {
         started,
         files: Lock::new(None),
         talk: Lock::new(None),
+        net: Lock::new(None),
         open: Lock::new(vec![first, out(), if quiet == 1 { open(What::Nothing) } else { out() }]),
         folder: Lock::new(b"/".to_vec()),
         mask: AtomicU32::new(0o022),
@@ -378,6 +391,7 @@ impl Linux {
             b"/dev/null" => What::Nothing,
             b"/dev/urandom" | b"/dev/random" => What::Random,
             _ if let Some(device) = devices::open(&path) => device?,
+            _ if let Some(text) = online::file(&path) => What::Text(text?, Lock::new(0)),
             _ => {
                 let kinds = [
                     (flags & 3 != 1, how::READ),

@@ -730,7 +730,7 @@ fn wrong_calls(_: &[u8]) {
         assert_eq!(raw(call::HELPER, &[at | 1 << 62, 4096, 0]), Err(error::ADDRESS), "{at:x}");
         assert!(raw(call::HELPER_STACK, &[at | 1 << 63]).is_err());
     }
-    assert_eq!(raw(call::WAIT, &[0, 65, 0]), Err(error::VALUE));
+    assert_eq!(raw(call::WAIT, &[0, os_core::abi::MOST_WAITS + 1, 0]), Err(error::VALUE));
     assert_eq!(raw(call::MAP, &[0, m.0.into(), 0, 0, 2 * PAGE as u64, 1]), Err(error::VALUE), "more than there is");
     assert_eq!(raw(call::MAP, &[0, m.0.into(), u64::MAX - 4095, 0, PAGE as u64, 1]), Err(error::VALUE));
     assert_eq!(look(&a).map(|m| m.bytes), Ok(b"something".to_vec()), "it is still there after all this");

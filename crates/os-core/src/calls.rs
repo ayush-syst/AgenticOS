@@ -8,7 +8,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{BUTTON, END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, Wait, call, error, news, right, why};
+use os_core::abi::{BUTTON, END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, MOST_WAITS, Wait, call, error, news, right, why};
 use os_core::maps::DEVICE;
 use os_core::pages::PAGE;
 
@@ -350,7 +350,7 @@ fn protect(p: &Program, from: u64, size: u64, rights: u64) -> Answer {
 
 /// `None`: nothing is true yet, so the thread sleeps and asks again later.
 fn wait(s: &mut System, me: &Program, list: u64, count: u64, until: u64) -> Answer<Option<u64>> {
-    if count > 64 {
+    if count > MOST_WAITS {
         return Err(error::VALUE);
     }
     let mut all = vec![Wait::default(); count as usize];

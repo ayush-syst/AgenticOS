@@ -143,7 +143,7 @@ struct Mouse(Virtio);
 const SIZE: usize = 8;
 
 pub fn mouse(control: &Handle, given: [Handle; 3], parts: [u64; 5]) -> Answer<()> {
-    let mut v = Virtio::start(given, parts, 0)?;
+    let mut v = Virtio::start(given, parts, 0, 1)?;
     for n in 0..v.room {
         v.order(n, &[(DATA + SIZE * n as usize, SIZE, true)]);
     }
