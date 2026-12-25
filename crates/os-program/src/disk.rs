@@ -26,11 +26,12 @@ const HEAD: usize = DATA;
 const STATUS: usize = DATA + 16;
 const SECTORS: usize = DATA + SECTOR;
 
-struct Disk(Virtio);
+/// And who may only read.
+struct Disk(Virtio, Vec<u32>);
 
 pub fn run(control: &Handle, given: [Handle; 3], parts: [u64; 5]) -> Answer<()> {
     let v = Virtio::start(given, parts, READ_ONLY | CAN_KEEP, 1)?;
-    serve(control, &mut Disk(v))
+    serve(control, &mut Disk(v, vec![]))
 }
 
 impl Disk {
@@ -84,8 +85,20 @@ impl Disk {
 }
 
 impl Service for Disk {
-    fn message(&mut self, _: &Handle, bytes: &[u8], _: Vec<Handle>) -> Option<Vec<u8>> {
-        Some(match self.ask(bytes) {
+    fn comes(&mut self, who: &Handle, may: &str) {
+        if may == "read" {
+            self.1.push(who.0);
+        }
+    }
+
+    fn gone(&mut self, who: &Handle) {
+        self.1.retain(|n| *n != who.0);
+    }
+
+    fn message(&mut self, who: &Handle, bytes: &[u8], _: Vec<Handle>) -> Option<Vec<u8>> {
+        let reads = unpack::<1>(bytes).is_some_and(|([what], _)| [READ, INFO].contains(&what));
+        let answer = if reads || !self.1.contains(&who.0) { self.ask(bytes) } else { Err(error::RIGHT) };
+        Some(match answer {
             Ok(mut answer) => {
                 answer.splice(0..0, [0; 8]);
                 answer

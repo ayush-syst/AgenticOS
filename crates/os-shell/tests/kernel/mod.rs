@@ -85,6 +85,20 @@ mod as_with_linux {
     }
 
     #[test]
+    #[ignore = "needs QEMU and the planning model"]
+    fn it_plans() {
+        super::OURS.set(true);
+        super::it_plans_inside_the_virtual_machine();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU and the planning model"]
+    fn a_bad_model() {
+        super::OURS.set(true);
+        super::a_model_that_can_not_be_used_is_no_harm();
+    }
+
+    #[test]
     #[ignore = "needs QEMU"]
     fn a_forgotten_password() {
         super::OURS.set(true);

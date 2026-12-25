@@ -20,8 +20,8 @@ const MOST: usize = 64;
 struct Talk {
     /// Port, the channel of the one who asked, and where the calls go.
     ports: Vec<(u16, u32, Handle)>,
-    /// Who may also listen.
-    listen: Vec<u32>,
+    /// Who may also listen. With a port, that is all that it may.
+    listen: Vec<(u32, Option<u16>)>,
     next: u16,
 }
 
@@ -50,9 +50,15 @@ impl Talk {
         let port = u16::try_from(port).map_err(|_| error::VALUE)?;
         let line = given.pop().ok_or(error::VALUE)?;
         self.ports.retain(|p| !is_gone(&p.2));
+        let may = self.listen.iter().find(|l| l.0 == who.0).map(|l| l.1);
+        if let Some(Some(only)) = may
+            && (what, port) != (LISTEN, only)
+        {
+            return Err(error::RIGHT);
+        }
         match what {
             LISTEN => {
-                if !self.listen.contains(&who.0) || self.ports.iter().filter(|p| p.1 == who.0).count() >= MOST {
+                if may.is_none() || self.ports.iter().filter(|p| p.1 == who.0).count() >= MOST {
                     return Err(error::RIGHT);
                 }
                 if self.ports.iter().any(|p| p.0 == port) {
@@ -76,13 +82,13 @@ impl Talk {
 
 impl Service for Talk {
     fn comes(&mut self, who: &Handle, may: &str) {
-        if may == "listen" {
-            self.listen.push(who.0);
+        if let Some(only) = may.strip_prefix("listen") {
+            self.listen.push((who.0, only.strip_prefix('=').and_then(|n| n.parse().ok())));
         }
     }
 
     fn gone(&mut self, who: &Handle) {
-        self.listen.retain(|n| *n != who.0);
+        self.listen.retain(|l| l.0 != who.0);
         self.ports.retain(|p| p.1 != who.0);
     }
 

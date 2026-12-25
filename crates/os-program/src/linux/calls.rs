@@ -2,6 +2,7 @@
 use super::online::Place;
 use super::talk::{IN, OUT, Talk};
 use super::{Answer, File, Moment, Open, Thread, What, error_of, go, linux, no, print, random, sleep_until, text, until};
+use crate::disk::{self, SECTOR};
 use crate::files::{self, AT_END, BY_PATH, Facts, NOW};
 use crate::{end, map, memory, now, say, sleep, unpack, wait};
 use alloc::sync::Arc;
@@ -115,6 +116,11 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
             }
             Ok(all)
         }
+        8 if let What::Disk(_, size, at) = &*l.get(a)? => at.with(|at| {
+            let from = [0, *at, *size].get(c as usize).copied().ok_or(no::WRONG)?;
+            *at = from.checked_add_signed(b as i64).ok_or(no::WRONG)?;
+            Ok(*at)
+        }),
         8 => file(a, |f| {
             let from = match c {
                 0 => 0,
@@ -529,6 +535,9 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
         39 => Ok(PROGRAM.into()),
         110 => Ok(1),
         102 | 104 | 107 | 108 => Ok(USER),
+        // Another user, other groups, or a network of its own: a program has only what it was given, so
+        // there is nothing more to give away.
+        105 | 106 | 116 | 272 => Ok(0),
         63 => {
             bytes_mut(a, 390).fill(0);
             for (n, one) in ["Linux", "mascot", "6.0.0", "our own kernel", "x86_64"].iter().enumerate() {
@@ -593,6 +602,24 @@ fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
         What::Text(text, place) => place.with(|place| Ok(part_of(text, place, at, to))),
         What::Part(all, place) => place.with(|place| Ok(part_of(all, place, at, to))),
         What::Sound(s) => s.read(to),
+        What::Disk(disk, size, place) => place.with(|place| {
+            let from = at.unwrap_or(*place).min(*size);
+            let count = (to.len() as u64).min(size - from) as usize;
+            let mut done = 0;
+            while done < count {
+                let (first, skip) = ((from + done as u64) / SECTOR as u64, (from + done as u64) as usize % SECTOR);
+                let sectors = (skip + count - done).div_ceil(SECTOR).min(disk::MOST);
+                let all = disk.with(|d| d.read(first, sectors)).map_err(|_| no::BROKEN)?;
+                let part = all.get(skip..).ok_or(no::BROKEN)?;
+                let part = &part[..part.len().min(count - done)];
+                to[done..done + part.len()].copy_from_slice(part);
+                done += part.len();
+            }
+            if at.is_none() {
+                *place += count as u64;
+            }
+            Ok(count as u64)
+        }),
         What::Talk(t) => if at.is_some() { Err(no::NO_SEEK) } else { t.read(to, false) },
         What::Screen(_) => Err(no::WRONG),
         What::File(f) => {
@@ -622,7 +649,7 @@ fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
 
 fn write(number: u64, at: Option<u64>, from: &[u8]) -> Answer {
     match &*linux().get(number)? {
-        What::Text(..) | What::Part(..) => return Err(no::BAD_NUMBER),
+        What::Text(..) | What::Part(..) | What::Disk(..) => return Err(no::BAD_NUMBER),
         What::Sound(s) => return s.write(from),
         What::Nothing | What::Random => {}
         What::Talk(t) => return if at.is_some() { Err(no::NO_SEEK) } else { t.write(from) },
