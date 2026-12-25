@@ -1,9 +1,9 @@
 //! The kernel's own memory, and the tables of the programs.
 use crate::cpu::Alone;
-use crate::start::{ALL, MOST, Tables};
+use crate::start::{ALL, MOST, ROOM, STACK, STACK_PAGES, Tables};
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use os_core::heap::Heap;
 use os_core::maps::{self, Memory, NO_RUN, WRITE, look, map, unmap};
 use os_core::pages::{PAGE, Pages};
@@ -22,8 +22,11 @@ struct Store {
 static STORE: Alone<RefCell<Option<Store>>> = Alone(RefCell::new(None));
 /// A table that the processor knows has changed.
 static CHANGED: AtomicBool = AtomicBool::new(false);
+/// The kernel's own tables.
+static ROOT: AtomicU64 = AtomicU64::new(0);
 
 pub fn begin(pages: Pages<'static>, root: u64) {
+    ROOT.store(root, Ordering::Relaxed);
     *STORE.0.borrow_mut() = Some(Store { pages, root });
     // Every program shares the upper half of the first table with us, so this part has to be there
     // before the first program.
@@ -74,8 +77,20 @@ pub fn changed() -> bool {
     CHANGED.swap(false, Ordering::Relaxed)
 }
 
+/// Also for who does not have the lock.
 pub fn root() -> u64 {
-    with(|_, root| root)
+    ROOT.load(Ordering::Relaxed)
+}
+
+/// The two stacks of another processor, see `cpu::start`. Below each one is a page that is not there.
+pub fn stacks(processor: usize) -> bool {
+    let top = STACK - processor as u64 * ROOM;
+    with(|t, root| {
+        (1..=STACK_PAGES).chain(STACK_PAGES + 2..STACK_PAGES + 10).all(|n| {
+            let Some(page) = t.empty() else { return false };
+            map(t, root, top - n * PAGE as u64, page, PAGE, WRITE | NO_RUN).is_ok()
+        })
+    })
 }
 
 /// The place in the memory that an address of the kernel means.

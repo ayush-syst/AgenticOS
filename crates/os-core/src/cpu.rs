@@ -1,13 +1,15 @@
 //! Everything that only the processor itself understands.
-use crate::start::STACK;
+use crate::start::{ROOM, STACK, STACK_PAGES};
 use crate::{kernel, system};
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use os_core::pages::PAGE;
 
-/// Something that only one part of the kernel uses. Only one processor runs.
+/// Something that only one processor uses at a time: the one with the kernel's lock (see `system`), or, at
+/// the start, the only one that runs.
 pub struct Alone<T>(pub T);
 // SAFETY: see above.
 unsafe impl<T> Sync for Alone<T> {}
@@ -165,9 +167,13 @@ global_asm!(
     ".balign 16",
     ".globl call_in",
     "call_in:",
-    "mov [rip + {theirs}], rsp",
-    "mov rsp, {stack}",
-    "push {data}", "push [rip + {theirs}]", "push r11", "push {code}", "push rcx", "push 0", "push 256",
+    // "gs" is ours only here, and nothing can interrupt us: it shows what this processor has for itself.
+    "swapgs",
+    "mov gs:[8], rsp",
+    "mov rsp, gs:[0]",
+    "push {data}", "push gs:[8]",
+    "swapgs",
+    "push r11", "push {code}", "push rcx", "push 0", "push 256",
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
     "mov rdi, rsp",
@@ -182,11 +188,8 @@ global_asm!(
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "add rsp, 16",
     "iretq",
-    theirs = sym THEIRS, stack = const STACK, data = const USER_DATA, code = const USER_CODE, happened = sym happened,
+    data = const USER_DATA, code = const USER_CODE, happened = sym happened,
 );
-
-/// The stack of the program that calls. Only for one moment.
-static THEIRS: AtomicU64 = AtomicU64::new(0);
 
 unsafe extern "C" {
     static ways_in: u8;
@@ -194,21 +197,26 @@ unsafe extern "C" {
     fn way_out();
 }
 
-/// The timer's number, and the one for an interrupt that went away again.
+/// The timer's number, the one for a word from another processor, and the one for an interrupt that went
+/// away again.
 const TIMER: u8 = 32;
+pub const WORD: u8 = 33;
 const NOTHING: u8 = 255;
 
 /// The number for a call of a program.
 pub const CALL: u64 = 256;
-/// The timer woke us while nothing was to do.
-static WOKE: AtomicBool = AtomicBool::new(false);
+/// All processors have to stop for ever.
+static OVER: AtomicBool = AtomicBool::new(false);
 
 extern "sysv64" fn happened(m: &Moment) {
+    if m.number == 2 && OVER.load(Ordering::Relaxed) {
+        stop();
+    }
     let device = (m.number as usize).wrapping_sub(DEVICES);
     if let Some(bits) = HAPPENED.get(device / 64) {
         bits.fetch_or(1 << (device % 64), Ordering::Relaxed);
     }
-    if m.number == TIMER.into() || device < MOST_DEVICES {
+    if m.number == TIMER.into() || m.number == WORD.into() || device < MOST_DEVICES {
         apic(0xB0, 0);
     }
     // The processor itself is broken, or somebody reports broken memory.
@@ -218,7 +226,6 @@ extern "sysv64" fn happened(m: &Moment) {
     if m.part & 3 != 0 {
         system::from_program(m);
     }
-    WOKE.store(true, Ordering::Relaxed);
 }
 
 /// Goes on with a program.
@@ -273,7 +280,9 @@ pub fn own_data(at: u64) {
 
 const CODE: u16 = 8;
 const DATA: u16 = 16;
-const TASK: u16 = 24;
+/// Each processor has its own task, and each one takes two places.
+const TASK: u16 = 56;
+const PARTS_OF_ALL: usize = 7 + 2 * MOST;
 // For programs. The 3 says how little they may do.
 pub const USER_DATA: u16 = 40 | 3;
 pub const USER_CODE: u16 = 48 | 3;
@@ -296,37 +305,76 @@ struct Stack(#[allow(dead_code)] UnsafeCell<[u8; 32 << 10]>);
 
 static FAULTS: Alone<Stack> = Alone(Stack(UnsafeCell::new([0; 32 << 10])));
 static WAYS: Alone<UnsafeCell<[[u64; 2]; 256]>> = Alone(UnsafeCell::new([[0; 2]; 256]));
-static PARTS: Alone<UnsafeCell<[u64; 7]>> =
-    Alone(UnsafeCell::new([0, 0x00AF_9B00_0000_FFFF, 0x00CF_9300_0000_FFFF, 0, 0, 0x00CF_F300_0000_FFFF, 0x00AF_FB00_0000_FFFF]));
-static THE_TASK: Alone<UnsafeCell<Task>> =
-    Alone(UnsafeCell::new(Task { _0: 0, stacks: [0; 3], _1: 0, others: [0; 7], _2: 0, _3: 0, ports: size_of::<Task>() as u16 }));
+static PARTS: Alone<UnsafeCell<[u64; PARTS_OF_ALL]>> = Alone(UnsafeCell::new([0; PARTS_OF_ALL]));
+
+/// What each processor has for itself. `call_in` uses the first two.
+#[repr(C)]
+struct Own {
+    stack: u64,
+    /// The stack of the program that calls. Only for one moment.
+    theirs: u64,
+    task: Task,
+}
+
+static OWN: Alone<UnsafeCell<[Own; MOST]>> = Alone(UnsafeCell::new(
+    [const { Own { stack: 0, theirs: 0, task: Task { _0: 0, stacks: [0; 3], _1: 0, others: [0; 7], _2: 0, _3: 0, ports: size_of::<Task>() as u16 } } }; MOST],
+));
+
+/// We never use more processors than this. QEMU can't have more than 64, so the image for the tests has a
+/// lower number.
+pub const MOST: usize = if cfg!(feature = "tries") { 8 } else { 64 };
+/// The numbers under which the others hear us. `NOBODY`: this one is not here.
+static IDS: [AtomicU32; MOST] = [const { AtomicU32::new(NOBODY) }; MOST];
+const NOBODY: u32 = u32::MAX;
+
+/// Which processor runs this: 0 is the first one.
+pub fn number() -> usize {
+    let task: u16;
+    // SAFETY: it only reads. `start` has chosen the task. Before that, it is 0.
+    unsafe { asm!("str {:x}", out(reg) task, options(nomem, nostack, preserves_flags)) }
+    usize::from(task.saturating_sub(TASK)) / 16
+}
 
 #[repr(C, packed)]
 struct List(u16, u64);
 
-/// From now on, we decide what happens at a fault or an interrupt.
-pub fn start() {
-    // SAFETY: this runs once, at the start, and nobody else uses these lists.
+/// From now on, we decide what happens at a fault or an interrupt on this processor. The first one comes
+/// alone, and before all others.
+pub fn start(number: usize) {
+    // SAFETY: each processor runs this once. The first one fills the common lists, and each one its own
+    // places.
     unsafe {
-        let (ways, parts, task) = (&mut *WAYS.0.get(), &mut *PARTS.0.get(), &mut *THE_TASK.0.get());
-        for (n, way) in ways.iter_mut().enumerate() {
-            let at = &raw const ways_in as u64 + 16 * n as u64;
-            let stack = u64::from(n < 32);
-            *way = [at & 0xFFFF | u64::from(CODE) << 16 | stack << 32 | 0x8E << 40 | (at >> 16 & 0xFFFF) << 48, at >> 32];
+        let parts = PARTS.0.get().cast::<u64>();
+        if number == 0 {
+            for n in 0..256 {
+                let at = &raw const ways_in as u64 + 16 * n as u64;
+                let stack = u64::from(n < 32);
+                (*WAYS.0.get())[n] = [at & 0xFFFF | u64::from(CODE) << 16 | stack << 32 | 0x8E << 40 | (at >> 16 & 0xFFFF) << 48, at >> 32];
+            }
+            for (n, part) in [(1, 0x00AF_9B00_0000_FFFF), (2, 0x00CF_9300_0000_FFFF), (5, 0x00CF_F300_0000_FFFF), (6, 0x00AF_FB00_0000_FFFF)] {
+                parts.add(n).write(part);
+            }
         }
-        task.stacks[0] = STACK;
-        task.others[0] = FAULTS.0.0.get() as u64 + size_of::<Stack>() as u64;
-        let at = THE_TASK.0.get() as u64;
-        parts[3] = (size_of::<Task>() as u64 - 1) | (at & 0xFF_FFFF) << 16 | 0x89 << 40 | (at >> 24 & 0xFF) << 56;
-        parts[4] = at >> 32;
-        let (parts, ways) = (List(size_of::<[u64; 7]>() as u16 - 1, PARTS.0.get() as u64), List(size_of::<[[u64; 2]; 256]>() as u16 - 1, WAYS.0.get() as u64));
+        let own = &mut *OWN.0.get().cast::<Own>().add(number);
+        own.stack = STACK - number as u64 * ROOM;
+        own.task.stacks[0] = own.stack;
+        // `memory::stacks` has made the ones of the others.
+        let faults = if number == 0 { FAULTS.0.0.get() as u64 + size_of::<Stack>() as u64 } else { own.stack - (STACK_PAGES + 1) * PAGE as u64 };
+        own.task.others[0] = faults;
+        let at = &raw const own.task as u64;
+        let place = usize::from(TASK) / 8 + 2 * number;
+        parts.add(place).write((size_of::<Task>() as u64 - 1) | (at & 0xFF_FFFF) << 16 | 0x89 << 40 | (at >> 24 & 0xFF) << 56);
+        parts.add(place + 1).write(at >> 32);
+        let (parts, ways) = (List(size_of::<[u64; PARTS_OF_ALL]>() as u16 - 1, parts as u64), List(size_of::<[[u64; 2]; 256]>() as u16 - 1, WAYS.0.get() as u64));
         asm!(
             "lgdt [{parts}]", "lidt [{ways}]",
             "push {code}", "lea {t}, [rip + 2f]", "push {t}", "retfq", "2:",
             "mov ds, {data:x}", "mov es, {data:x}", "mov ss, {data:x}", "mov fs, {zero:x}", "mov gs, {zero:x}", "ltr {task:x}",
             parts = in(reg) &raw const parts, ways = in(reg) &raw const ways, code = const CODE, t = out(reg) _,
-            data = in(reg) DATA, zero = in(reg) 0, task = in(reg) TASK,
+            data = in(reg) DATA, zero = in(reg) 0, task = in(reg) TASK + 16 * number as u16,
         );
+        // For `call_in`: what "gs" shows after "swapgs".
+        set(0xC000_0102, &raw const *own as u64);
         // We too have to obey the tables when we write.
         asm!("mov {t}, cr0", "or {t}, 0x10000", "mov cr0, {t}", t = out(reg) _, options(nostack));
         // The second kind of page collects its writes. See `maps::COLLECT`.
@@ -381,9 +429,62 @@ fn apic_count() -> u32 {
     }
 }
 
-/// The processor's own number.
+/// The number that others use for this processor.
 pub fn me() -> u32 {
     __cpuid(1).ebx >> 24
+}
+
+/// Whether the first processor uses the newer way to its timer.
+static NEWER: AtomicBool = AtomicBool::new(false);
+
+/// This processor can hear the timer and others, and others know its number.
+pub fn ready() {
+    if number() == 0 {
+        NEWER.store(timer_at().is_none(), Ordering::Relaxed);
+    } else if NEWER.load(Ordering::Relaxed) {
+        // SAFETY: the first one does it like this, too.
+        unsafe { set(APIC_BASE, setting(APIC_BASE) | 3 << 10) };
+    }
+    apic(0xF0, 0x100 | u32::from(NOTHING));
+    apic(0x3E0, 3); // the timer counts every 16th step
+    apic(0x320, 1 << 16 | u32::from(TIMER)); // and says nothing yet
+    IDS[number()].store(me(), Ordering::SeqCst);
+}
+
+/// Says something to another processor: `what` as its maker wants it.
+pub fn tell(id: u32, what: u32) {
+    // SAFETY: the kernel has mapped the place before. The numbers only interrupt or start a processor.
+    unsafe {
+        match timer_at() {
+            Some(_) => {
+                while ((kernel::DEVICES + 0x300) as *const u32).read_volatile() >> 12 & 1 == 1 {
+                    core::hint::spin_loop();
+                }
+                apic(0x310, id << 24);
+                apic(0x300, what);
+            }
+            None => {
+                asm!("mfence", options(nostack, preserves_flags));
+                set(0x830, u64::from(id) << 32 | u64::from(what));
+            }
+        }
+    }
+}
+
+/// Another processor comes into the kernel, or wakes up.
+pub fn interrupt(number: usize) {
+    tell(IDS[number].load(Ordering::Relaxed), 0x4000 | u32::from(WORD));
+}
+
+/// No other processor does anything any more, also if it does not listen.
+pub fn stop_others() {
+    OVER.store(true, Ordering::SeqCst);
+    for (n, id) in IDS.iter().enumerate() {
+        let id = id.load(Ordering::SeqCst);
+        if id != NOBODY && n != number() {
+            tell(id, 0x4400);
+        }
+    }
 }
 
 /// The interrupts of devices have the numbers from here on.
@@ -405,9 +506,6 @@ pub fn devices(mut each: impl FnMut(usize)) {
 
 /// Measures the timer: how far it counts while `meanwhile` runs.
 pub fn measure(meanwhile: impl FnOnce()) -> u32 {
-    apic(0xF0, 0x100 | u32::from(NOTHING));
-    apic(0x3E0, 3); // it counts every 16th step
-    apic(0x320, 1 << 16 | u32::from(TIMER)); // and says nothing yet
     apic(0x380, u32::MAX);
     meanwhile();
     u32::MAX - apic_count()

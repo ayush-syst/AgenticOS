@@ -69,7 +69,7 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | 6. The Mascot, its board, the password screen and the service run there, the same files as on Linux | Done, in a virtual machine |
 | 7. The internet, over a network card | Done, in a virtual machine |
 | 8. Updates that we signed, and a recovery disk that repairs a computer that does not start | Done, in a virtual machine |
-| 9. The rest of Phase 1: the voice, the battery and sleep, several processors, the planning model | The voice, the battery and sleep are done, in a virtual machine. The others are not |
+| 9. The rest of Phase 1: the voice, the battery and sleep, several processors, the planning model | The voice, the battery, sleep and several processors are done, in a virtual machine. The planning model is not |
 | 10. A security check of the whole kernel | Not done |
 | 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
 

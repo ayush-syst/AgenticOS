@@ -90,6 +90,8 @@ numbers! {
         HOLD = 35,
         /// (machine) -> handle for a copy of all lists of the firmware that have code
         LISTS = 36,
+        /// -> so many processors run programs now
+        PROCESSORS = 37,
     }
 }
 

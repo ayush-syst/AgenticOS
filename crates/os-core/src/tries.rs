@@ -5,6 +5,7 @@ use crate::kernel::{nanos, now, run as kernel_run, say, slow_clock, wake_at};
 use crate::memory;
 use crate::start::ALL;
 use core::hint::black_box;
+use core::sync::atomic::{AtomicU32, Ordering};
 use os_core::pages::{PAGE, Pages};
 
 static DATA: [u8; 1] = [0xC3]; // "go back"
@@ -28,9 +29,25 @@ fn wanted(to: &mut [u8]) -> &str {
     ""
 }
 
+/// The last processor stays asleep.
+pub fn one_never_comes() -> bool {
+    wanted(&mut [0; 50]) == "one never comes"
+}
+
+/// So far away is the clock of this processor.
+pub fn wrong_clock(n: u32) -> u64 {
+    if WRONG.load(Ordering::SeqCst) == n { 1 << 30 } else { 0 }
+}
+
+/// The processor with a wrong clock. Only one processor at a time may ask QEMU, so the first one does.
+static WRONG: AtomicU32 = AtomicU32::new(0);
+
 pub fn run() {
     let mut text = [0; 50];
     let what = wanted(&mut text);
+    if what == "a wrong clock" {
+        WRONG.store(2, Ordering::SeqCst);
+    }
     if what.is_empty() {
         return; // the programs try something
     }

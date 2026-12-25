@@ -7,7 +7,7 @@ use core::cell::OnceCell;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice::{from_raw_parts, from_raw_parts_mut};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use os_core::acpi::{self, BUTTON, CLOCK, Lines, Power};
 use os_core::draw::Screen;
 use os_core::maps::{COLLECT, DEVICE, NO_RUN, WRITE, look, map};
@@ -30,6 +30,8 @@ static TIME: Alone<OnceCell<Time>> = Alone(OnceCell::new());
 /// The firmware's lists that have code, and then empty ones. No computer has more.
 static CODE: Alone<OnceCell<[&[u8]; 64]>> = Alone(OnceCell::new());
 static LINES: Alone<OnceCell<Lines>> = Alone(OnceCell::new());
+/// The firmware's list with the processors.
+static PROCESSORS: Alone<OnceCell<&[u8]>> = Alone(OnceCell::new());
 
 /// The serial line. Whoever starts us in a virtual machine can read along.
 pub struct Serial;
@@ -135,11 +137,42 @@ impl Time {
 
 /// Thousandths of a second since the start.
 pub fn now() -> u64 {
-    TIME.0.get().map_or(0, |t| (u128::from(cpu::count() - t.start) * 1000 / u128::from(t.second)) as u64)
+    nanos() / 1_000_000
 }
 
+/// Billionths of a second since the start. The counters of two processors can differ a little, but no time
+/// is ever before one that somebody has seen.
 pub fn nanos() -> u64 {
-    TIME.0.get().map_or(0, |t| (u128::from(cpu::count() - t.start) * 1_000_000_000 / u128::from(t.second)) as u64)
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = TIME.0.get().map_or(0, |t| (u128::from(cpu::count().saturating_sub(t.start)) * 1_000_000_000 / u128::from(t.second)) as u64);
+    LAST.fetch_max(now, Ordering::Relaxed).max(now)
+}
+
+/// Both clocks at one moment, for the processors that come later.
+static BOTH: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Keeps this moment.
+pub fn mark() {
+    if let Some(p) = TIME.0.get().and_then(|t| t.power.as_ref()) {
+        let (slow, fast) = both(p.clock);
+        BOTH[0].store(slow, Ordering::Relaxed);
+        BOTH[1].store(fast, Ordering::Release);
+    }
+}
+
+/// Does this processor's counter say the same as the first one's? All have the slow clock in common.
+/// `more`: for tests, so far away is it.
+pub fn clock_is_right(more: u64) -> bool {
+    let Some((t, p)) = TIME.0.get().and_then(|t| Some((t, t.power.as_ref()?))) else { return true };
+    let fast = BOTH[1].load(Ordering::Acquire);
+    let now = both(p.clock);
+    let steps = |n: u64| (u128::from(n) * u128::from(t.second) / u128::from(CLOCK)) as i64;
+    let slow = now.0.wrapping_sub(BOTH[0].load(Ordering::Relaxed)) & u64::from(p.clock_end);
+    let differs = (now.1 + more).wrapping_sub(fast) as i64 - steps(slow);
+    // The slow clock starts again after some seconds, so whole rounds of it don't count.
+    let round = steps(u64::from(p.clock_end) + 1);
+    let differs = differs.rem_euclid(round);
+    differs.min(round - differs) < (t.second / 100) as i64
 }
 
 /// The timer interrupts us at this time, but at the latest after a tenth of a second.
@@ -170,7 +203,7 @@ unsafe fn screen() -> Option<Screen<'static>> {
 pub extern "sysv64" fn run(found: *const Found) -> ! {
     // SAFETY: `start` gives a good one. The memory under it is free only after this copy.
     let mut found = unsafe { *found };
-    cpu::start();
+    cpu::start(0);
     Serial::start();
     say!("\nMascotOS core {}", env!("CARGO_PKG_VERSION"));
     // SAFETY: the list lies there, and only we use it.
@@ -187,7 +220,9 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
         if whole { unsafe { from_raw_parts((ALL + at) as *const u8, size) } } else { &[][..] }
     };
     let mut list = |name| acpi::find(found.lists?, name, &mut bytes);
-    let (power, lines) = (list(b"FACP").and_then(Power::read), list(b"APIC").and_then(Lines::read));
+    let (power, processors) = (list(b"FACP").and_then(Power::read), list(b"APIC").unwrap_or_default());
+    let _ = PROCESSORS.0.set(processors);
+    let lines = Lines::read(processors);
     let mut code = [&[][..]; 64];
     if let Some(root) = found.lists {
         acpi::code(root, &mut code, &mut bytes);
@@ -197,6 +232,7 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
         map(&mut Tables { pages: &mut pages, offset: ALL }, found.root, LINES_AT, lines.at, PAGE, WRITE | NO_RUN | DEVICE).expect("no memory for our own tables");
         let _ = LINES.0.set(lines);
     }
+    cpu::ready();
     let time = TIME.0.get_or_init(|| Time::start(power));
     if let Some(p) = &time.power {
         listen(p);
@@ -212,7 +248,7 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
     let files = unsafe { from_raw_parts((ALL + found.files.0) as *const u8, found.files.1) };
     #[cfg(feature = "tries")]
     crate::tries::run();
-    system::begin(files, found.files.0)
+    system::begin(files, found.files.0, found.low)
 }
 
 /// If somebody pressed the power button since the last time.
@@ -315,6 +351,11 @@ pub fn code() -> impl Iterator<Item = &'static [u8]> {
     CODE.0.get().into_iter().flatten().copied()
 }
 
+/// All processors that the firmware knows.
+pub fn processors() -> impl Iterator<Item = u32> {
+    acpi::processors(PROCESSORS.0.get().copied().unwrap_or_default())
+}
+
 /// The screen, for the program that draws there.
 pub fn shown() -> Option<Shown> {
     FOUND.0.get()?.screen
@@ -322,6 +363,7 @@ pub fn shown() -> Option<Shown> {
 
 /// Turns the computer off, or starts it again.
 pub fn leave(how: ResetType) -> ! {
+    cpu::stop_others();
     if let Some(found) = FOUND.0.get() {
         // SAFETY: the firmware works at its old addresses, so it gets them back. We never go on after
         // this. The upper half of all addresses has the same tables, but forbids to run anything.
@@ -373,6 +415,7 @@ pub fn broken(what: fmt::Arguments) -> ! {
     if ONCE.swap(true, Ordering::Relaxed) {
         restart(); // even this went wrong
     }
+    cpu::stop_others();
     say!("\nFAULT: {what}");
     // SAFETY: whoever used the screen before never goes on.
     if let Some(s) = &mut unsafe { screen() } {

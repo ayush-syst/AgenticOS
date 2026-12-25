@@ -1,5 +1,6 @@
 //! From the firmware to our kernel. The firmware has put us somewhere into the memory. We make our
 //! own tables, move to our own address and jump there.
+use crate::others::PAGES;
 use crate::{cpu, kernel};
 use core::arch::asm;
 use core::ptr::{null_mut, slice_from_raw_parts_mut};
@@ -22,7 +23,9 @@ pub const ALL: u64 = 0xFFFF_8000_0000_0000;
 /// The kernel's own stack ends here. Below it there is no page, so a stack that is too long is an
 /// error, and not a change of something else.
 pub const STACK: u64 = 0xFFFF_FF00_0000_0000;
-const STACK_PAGES: u64 = 16;
+pub const STACK_PAGES: u64 = 16;
+/// The stacks of the next processor end so many bytes below.
+pub const ROOM: u64 = 32 * PAGE as u64;
 /// The kernel's code and data.
 pub const KERNEL: u64 = 0xFFFF_FFFF_8000_0000;
 /// Memory above this is not used.
@@ -52,6 +55,8 @@ pub struct Found {
     pub memory: u64,
     pub screen: Option<Shown>,
     pub lists: Option<u64>,
+    /// Pages in the first megabyte, for the other processors.
+    pub low: Option<u64>,
     pub files: (u64, usize),
     /// What our loader said to us. Zeros are behind it.
     pub options: [u8; 128],
@@ -118,12 +123,16 @@ fn start() -> uefi::Result {
     let (bits, new) = unsafe { (&mut *slice_from_raw_parts_mut(bits as *mut u64, words), &mut *slice_from_raw_parts_mut(new as *mut u8, size)) };
     let pages_at = bits.as_ptr() as u64;
     let mut pages = Pages::new(bits);
-    let mut found = Found { root: 0, pages: (pages_at, words), later: [(0, 0); 200], memory: 0, screen, lists, files, options, reset };
+    let mut found = Found { root: 0, pages: (pages_at, words), later: [(0, 0); 200], memory: 0, screen, lists, low: None, files, options, reset };
     let mut count = 0;
     for d in all.entries().filter(|d| is_memory(d)) {
         found.memory += d.page_count * PAGE as u64;
         let (from, to) = (d.phys_start.max(LOW), end(d));
         if d.ty == MemoryType::CONVENTIONAL {
+            let low = d.phys_start.max(PAGE as u64);
+            if low + (PAGES * PAGE) as u64 <= end(d).min(LOW) {
+                found.low = Some(low);
+            }
             (from..to).step_by(PAGE).for_each(|at| pages.give(at as usize / PAGE));
         } else if (d.ty == MemoryType::BOOT_SERVICES_CODE || d.ty == MemoryType::BOOT_SERVICES_DATA) && count < found.later.len() && from < to {
             found.later[count] = (from, to);

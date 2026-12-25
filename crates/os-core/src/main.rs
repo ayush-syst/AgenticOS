@@ -14,6 +14,8 @@ mod kernel;
 #[cfg(target_os = "uefi")]
 mod memory;
 #[cfg(target_os = "uefi")]
+mod others;
+#[cfg(target_os = "uefi")]
 mod programs;
 #[cfg(target_os = "uefi")]
 mod start;
