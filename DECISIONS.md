@@ -504,6 +504,18 @@ Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kerne
 | After a mistake in the program with the files? | It starts again and gets the key from the one who started it | The user does not type the password again. The first program is trusted anyway |
 | The disks of Phase 1? | Our kernel does not touch them, and Linux does not touch ours | How they move over is decided when the appliance changes to our kernel |
 
+## 37. The Mascot on our own kernel
+
+| Question | Decision | Why |
+|---|---|---|
+| Another window for our kernel? | No. The same file runs on Linux and on our kernel | Only one Mascot to test and to repair. The same boot tests check both |
+| Pipes, and calls inside the computer? | Each is a channel of our kernel, between the two programs | A small program ("talk") only brings them together. It never sees what they say |
+| Who may call whom? | The service may be called. The window may only call. All others can do neither | A strange program can't reach the service, and can't pretend to be it |
+| The screen, the keys and the mouse? | The helper shows them as the files that Linux would show | The window stays as it is |
+| Who asks for the password and starts the others again? | A program of its own ("house"). It has the key, and no device but the screen test and the power button | The first program stays small. If the house ends, so does all that it started |
+| What if the files start again? | They get the key from the first program. The house makes the folders in memory anew and starts the service again | Else the service would work with files that are gone |
+| Sleep? | For now it only locks the screen | Real sleep comes with milestone 9 |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

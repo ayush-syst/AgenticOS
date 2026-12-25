@@ -2,7 +2,7 @@
 use crate::{Answer, Handle, map};
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{MESSAGE_LINE, right};
+use os_core::abi::{BUTTON, MESSAGE_LINE, right};
 use os_core::pages::PAGE;
 
 /// Memory that others also read and write: a device, or another program.
@@ -86,6 +86,11 @@ impl Machine {
     /// One of the old interrupt lines.
     pub fn line(&self, line: u8) -> Answer<Handle> {
         ask!(INTERRUPT, self.0.0, line, 0).map(|h| Handle(h as u32))
+    }
+
+    /// The power button.
+    pub fn button(&self) -> Answer<Handle> {
+        ask!(INTERRUPT, self.0.0, BUTTON, 0).map(|h| Handle(h as u32))
     }
 
     /// An interrupt that comes as a message: this value to this address.

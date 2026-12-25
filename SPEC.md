@@ -376,6 +376,24 @@ Edge cases: no disk (then all is in memory only), a disk that is read-only, a ve
 
 What it can't notice: somebody who has the disk puts back an old copy of the whole disk.
 
+#### Phase 2, milestone 6 — The mascot
+
+The window, the password screen and the service of Phase 1 run on our kernel as they are: the same program file. What they still miss, the helper gives them: the screen, the keys and the mouse as files, pipes, and a way to talk inside the computer. A new small program ("house") does what the first process does in Phase 1: it asks for the password, starts the service and the window, starts each one again after a crash, and ends all of them in the right order.
+
+Acceptance tests, in the virtual machine, with an image without Linux:
+
+1. The same boot tests as in Phase 1 pass, with the same code (only the first picture, the size of an empty disk and the place of the damage are different): the board and its tasks, the new password, the wrong password, the recovery code, the changed password, a power cut, a damaged disk, and a disk that is not ours.
+2. The window ends by a mistake: it comes back, and the service goes on. The service ends by a mistake: it comes back, and the window goes on.
+3. The window can't see the user's files or the agent's data. The service can't see the screen, the keys or the mouse. Neither can ask for the password or the keys of the disk.
+4. A program that was not allowed to talk to others can't call the service. Without the secret word, the service does not listen.
+5. A test program with pipes, locks on files, and calls inside the computer passes on real Linux and on our kernel.
+6. The power button ends all in order: the log is complete and all files are saved.
+7. While nobody does anything, the processor sleeps nearly all the time.
+
+Edge cases: the program that connects the others ends in the middle: new calls work again. The power button on the password screen, and while the disk is being opened. No mouse.
+
+Not yet: the internet (milestone 7), updates (8), voice, the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
+
 ### Phase 3 — Product
 
 - Pilot users, pricing, support, legal/tax/payment setup before real money.

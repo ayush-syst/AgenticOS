@@ -194,10 +194,12 @@ foreach ($kind in 'tries', 'core') {
   Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi @features
   $program = if ($kind -eq 'tries') { 'tries' } else { 'first' }
   $uefi = 'target\x86_64-unknown-uefi\release'
-  Run cargo run --locked --release -q -p os-image '--' "$out\$kind.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\$program.efi"
+  # The window and the service are the same file as on Linux.
+  $files = if ($kind -eq 'core') { @("$inside\mascot") } else { @() }
+  Run cargo run --locked --release -q -p os-image '--' "$out\$kind.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\$program.efi" @files
 }
-# The rules, the storage and the wallet on our own kernel: the same files as above.
-$ours = Get-ChildItem $inside | Where-Object Name -match '^test-(linux|policy_engine|storage|wallet_service)-' | ForEach-Object FullName
+# The rules, the storage, the wallet and the mascot on our own kernel: the same files as above.
+$ours = Get-ChildItem $inside | Where-Object Name -match '^(mascot$|test-(linux|policy_engine|storage|wallet_service)-)' | ForEach-Object FullName
 Run cargo run --locked --release -q -p os-image '--' "$out\ours.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\inside.efi" @ours
 $env:MASCOT_OURS = "$PWD\$out\ours.img"
 $env:MASCOT_CORE = "$PWD\$out\core.img"

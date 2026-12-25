@@ -209,12 +209,12 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
     system::begin(files, found.files.0)
 }
 
-/// What the kernel itself still does beside the programs.
-pub fn look_at_the_button() {
-    if TIME.0.get().and_then(|t| t.power.as_ref()).is_some_and(pressed) {
-        say!("the power button: I turn off");
-        leave(ResetType::SHUTDOWN);
-    }
+/// If somebody pressed the power button since the last time.
+pub fn button() -> bool {
+    let Some(p) = TIME.0.get().and_then(|t| t.power.as_ref()).filter(|p| pressed(p)) else { return false };
+    // SAFETY: the same port as in `pressed`. This takes only this one bit away.
+    unsafe { out16(p.happened, BUTTON) };
+    true
 }
 
 /// Our own addresses for the screen and the timer. The old addresses of the firmware go away, and

@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 2, milestones 1 to 5 (SPEC.md): our own kernel, without Linux.
+//! The acceptance tests of Phase 2, milestones 1 to 6 (SPEC.md): our own kernel, without Linux.
 //! `MASCOT_CORE` is the real image. `MASCOT_TRIES` has the same kernel, but it also does things that
 //! no kernel should do. The option "opt/try" of QEMU says which one.
 use super::*;
@@ -25,33 +25,67 @@ fn number(vm: &Vm, after: &str) -> u64 {
     rest.split_whitespace().next().unwrap().parse().unwrap()
 }
 
+/// Milestones 1 and 6. The same tests as for Linux.
+mod as_with_linux {
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn it_does_what_the_spec_says() {
+        super::OURS.set(true);
+        super::the_image_starts_and_does_what_the_spec_says();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn it_remembers() {
+        super::OURS.set(true);
+        super::it_remembers_on_an_encrypted_disk();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn a_forgotten_password() {
+        super::OURS.set(true);
+        super::a_forgotten_password_is_not_the_end();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn a_power_cut() {
+        super::OURS.set(true);
+        super::a_power_cut_loses_nothing();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn a_damaged_disk() {
+        super::OURS.set(true);
+        super::a_damaged_disk_is_not_set_up_anew();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn a_foreign_disk() {
+        super::OURS.set(true);
+        super::a_disk_that_is_not_ours_is_never_changed();
+    }
+}
+
+/// Milestone 6. There is no mouse, and the user changes their mind on the first password screen.
 #[test]
 #[ignore = "needs QEMU"]
-fn our_own_kernel_starts_shows_itself_and_turns_off() {
-    let mut vm = machine("MASCOT_CORE", "start", "1024", &[], as_usual);
-    vm.says("ready");
-    let all = vm.serial();
-    assert!(all.contains("MascotOS core ") && all.contains("screen: ready") && !all.contains("Linux"), "{all}");
-    vm.says("first: the first program runs");
-    assert!((1000..=1024).contains(&number(&vm, "memory: ")), "{all}");
-    vm.until("the mascot", |vm| vm.screen().count([43, 94, 140]) > 2000);
-    vm.picture("start");
-    vm.says("desk: the desk is on the screen");
-    // Its clock on the screen goes on.
-    let before = vm.screen().dots;
-    vm.until("the clock on the screen", |vm| vm.screen().dots != before);
-    // Somebody types and clicks.
-    vm.write("hello 42");
-    vm.says("desk: typed: hello 42");
-    let s = vm.screen();
-    let (x, y) = (s.width / 4, s.dots.len() / s.width / 2);
-    vm.click(x, y);
-    vm.says("desk: click: ");
-    let click = number(&vm, "desk: click: ");
-    assert!((23..=26).contains(&click), "{click}");
-    vm.picture("desk");
-    let all = vm.off();
-    assert!(all.contains("the power button: I turn off") && !all.contains("FAULT"), "{all}");
+fn the_power_button_works_before_the_password() {
+    let disk = std::env::temp_dir().join(format!("mascot-button-{}.img", std::process::id()));
+    std::fs::copy(std::env::var("MASCOT_DISK").expect("start this with scripts\\appliance.ps1 test"), &disk).unwrap();
+    let before = std::fs::read(&disk).unwrap();
+    let no_mouse = |option: &str| Some(option.replace("virtio-tablet-pci", "virtio-keyboard-pci").replace("q35", "q35,i8042=off"));
+    let more = ["-drive", &format!("if=virtio,format=raw,file={}", disk.display())];
+    let mut vm = machine("MASCOT_CORE", "button", "1024", &more, no_mouse);
+    vm.until("the password screen", |vm| vm.serial().contains("the password screen is on"));
+    vm.tell("system_powerdown", json!({}));
+    let all = vm.stops();
+    assert!(all.contains("all is saved") && !all.contains("mistake") && !all.contains("FAULT: "), "{all}");
+    assert!(std::fs::read(&disk).unwrap() == before, "nobody chose a password, but the disk was changed");
+    std::fs::remove_file(disk).unwrap();
 }
 
 #[test]
@@ -198,11 +232,14 @@ fn drivers_come_back() {
     }
 }
 
-/// Milestone 4. The programs inside are the same files as in the test with Linux.
+/// Milestones 4 and 6. The programs inside are the same files as in the test with Linux. At the end, the
+/// window and the service run, and each one comes back after a mistake.
 #[test]
 #[ignore = "needs QEMU"]
 fn our_own_programs_run() {
-    let vm = machine("MASCOT_OURS", "ours", "512", &[], as_usual);
+    let mut vm = machine("MASCOT_OURS", "ours", "1024", &[], as_usual);
+    vm.until("the window and the service", |vm| ["the service came back: ok", "INSIDE: FAILED", "crashes: panicked", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
+    vm.tell("system_powerdown", json!({}));
     let all = vm.stops();
     assert!(all.contains("INSIDE: all passed") && !all.contains("FAULT: "), "{all}");
     for name in ["linux", "policy_engine", "storage", "wallet_service"] {

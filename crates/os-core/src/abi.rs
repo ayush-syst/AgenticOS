@@ -75,7 +75,7 @@ numbers! {
         DEVICE = 29,
         /// (machine, bytes, place for the place) -> handle for memory in one piece, for a device
         SHARED = 30,
-        /// (machine, line or `MESSAGE_LINE`, place for address and value) -> handle for an event.
+        /// (machine, line, `MESSAGE_LINE` or `BUTTON`, place for address and value) -> handle for an event.
         /// The kernel sets it at each interrupt. A device that sends messages gets address and value.
         INTERRUPT = 31,
         /// (program) -> so many billionths of a second it had the processor
@@ -144,6 +144,9 @@ pub const MESSAGE: usize = 64 << 10;
 pub const GIFTS: usize = 8;
 /// No old line: the device sends a message for an interrupt.
 pub const MESSAGE_LINE: u64 = 256;
+/// The power button. While nobody has this event, or if it is still set from the time before, the
+/// kernel turns the computer off itself.
+pub const BUTTON: u64 = 257;
 /// Wait for ever.
 pub const NEVER: u64 = u64::MAX;
 /// In billionths.
