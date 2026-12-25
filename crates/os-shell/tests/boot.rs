@@ -830,7 +830,7 @@ fn battery(name: &str, full: u8) -> PathBuf {
 #[test]
 #[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
 fn an_empty_battery_turns_it_off_cleanly() {
-    let file = battery("battery", 20).display().to_string();
+    let file = battery(&own("battery"), 20).display().to_string();
     // For QEMU a ":" is the end of a name here, so the letter of the drive goes.
     let file = format!("file={}", file.split_once(':').map_or(&*file, |(_, path)| path));
     let mut vm = Vm::start_with("battery", None, &["-acpitable", &file]);

@@ -13,7 +13,7 @@ use os_core::archive;
 use os_program::linux::{self, Start};
 use os_program::machine::Machine;
 use os_program::manager::{Manager, drive, find, form, name, options};
-use os_program::{Handle, Message, channel, end, ended, files, format, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, sound, start, stop, unpack, wait};
+use os_program::{Handle, Message, channel, end, ended, files, format, hold, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, sound, start, stop, unpack, wait};
 
 fn begin(from: Handle) {
     let Ok(mut m) = receive(&from) else { return };
@@ -300,6 +300,18 @@ fn crashes(watch: &Handle, manager: &Handle) {
     // The house has a channel to this one, and has to ask the next one.
     stop(&find(manager, "update0").unwrap()[1]).unwrap();
     sleep(3 * SECOND);
+    // As while the computer sleeps: both stand still, whatever they were doing, and then go on.
+    for p in [&window, &service] {
+        hold(p, true).unwrap();
+    }
+    let before = [&window, &service].map(|p| ran(p).unwrap());
+    sleep(2 * SECOND);
+    assert_eq!([&window, &service].map(|p| ran(p).unwrap()), before, "they should stand still");
+    for p in [&window, &service] {
+        hold(p, false).unwrap();
+    }
+    sleep(2 * SECOND);
+    assert!([&window, &service].iter().zip(before).all(|(p, before)| runs(p) && ran(p).unwrap() > before), "they should go on");
     stop(&window).unwrap();
     let window = next("window");
     assert!(runs(&service), "a mistake of the window ended the service");
@@ -442,7 +454,7 @@ fn first(m: Message) {
     }
     if state == files::state::NONE && archive::file(files, "mascot").is_some() {
         let ([here, there], [side, begin], [tells, hears]) = (channel().unwrap(), channel().unwrap(), channel().unwrap());
-        i.manager.serve(here, &["others", "screen0", "power0", "update0", "sound0", "sound1", "sound2", "sound3", "files0 /=w keys"]);
+        i.manager.serve(here, &house::HOUSE);
         let mut first = b"house\0\0\0".to_vec();
         first.extend(pack(&[started]));
         send(&side, &first, vec![log_copy().unwrap(), there, archive.copy(right::READ | right::COPY | right::GIVE).unwrap(), tells]).unwrap();

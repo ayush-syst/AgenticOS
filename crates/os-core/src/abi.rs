@@ -86,6 +86,10 @@ numbers! {
         HELPER = 33,
         /// (end of the stack): the helper's stack for this thread. 0: its calls are for us.
         HELPER_STACK = 34,
+        /// (program, 1 or 0): from now on it does not run, or it goes on. Not for the one who asks.
+        HOLD = 35,
+        /// (machine) -> handle for a copy of all lists of the firmware that have code
+        LISTS = 36,
     }
 }
 

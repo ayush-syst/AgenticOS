@@ -25,6 +25,8 @@ macro_rules! ask {
     }};
 }
 
+pub mod aml;
+pub mod battery;
 pub mod card;
 pub mod clients;
 pub mod disk;
@@ -221,6 +223,11 @@ pub fn ran(p: &Handle) -> Answer {
 /// Ends a program at once.
 pub fn stop(p: &Handle) -> Answer {
     ask!(STOP, p.0)
+}
+
+/// From now on the program does not run, or it goes on.
+pub fn hold(p: &Handle, yes: bool) -> Answer {
+    ask!(HOLD, p.0, yes)
 }
 
 /// Waits until the program is over.

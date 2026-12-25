@@ -27,6 +27,8 @@ const LIGHT: [u8; 3] = [235, 242, 250];
 
 static FOUND: Alone<OnceCell<Found>> = Alone(OnceCell::new());
 static TIME: Alone<OnceCell<Time>> = Alone(OnceCell::new());
+/// The firmware's lists that have code, and then empty ones. No computer has more.
+static CODE: Alone<OnceCell<[&[u8]; 64]>> = Alone(OnceCell::new());
 static LINES: Alone<OnceCell<Lines>> = Alone(OnceCell::new());
 
 /// The serial line. Whoever starts us in a virtual machine can read along.
@@ -179,14 +181,18 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
     let mb = found.memory >> 20;
     say!("memory: {mb} MB, {} pages of it are free", pages.free());
     say!("files: {} KB", found.files.1.div_ceil(1024));
-    let mut list = |name| {
-        acpi::find(found.lists?, name, |at, size| {
-            let whole = at < MOST && (at / PAGE as u64..=(at + size as u64) / PAGE as u64).all(|n| place(found.root, &mut pages, ALL + n * PAGE as u64).is_some());
-            // SAFETY: this memory is there, and nobody writes to it.
-            if whole { unsafe { from_raw_parts((ALL + at) as *const u8, size) } } else { &[] }
-        })
+    let mut bytes = |at: u64, size: usize| {
+        let whole = at < MOST && (at / PAGE as u64..=(at + size as u64) / PAGE as u64).all(|n| place(found.root, &mut pages, ALL + n * PAGE as u64).is_some());
+        // SAFETY: this memory is there, and nobody writes to it.
+        if whole { unsafe { from_raw_parts((ALL + at) as *const u8, size) } } else { &[][..] }
     };
+    let mut list = |name| acpi::find(found.lists?, name, &mut bytes);
     let (power, lines) = (list(b"FACP").and_then(Power::read), list(b"APIC").and_then(Lines::read));
+    let mut code = [&[][..]; 64];
+    if let Some(root) = found.lists {
+        acpi::code(root, &mut code, &mut bytes);
+    }
+    let _ = CODE.0.set(code);
     if let Some(lines) = lines.filter(|l| l.at.is_multiple_of(PAGE as u64)) {
         map(&mut Tables { pages: &mut pages, offset: ALL }, found.root, LINES_AT, lines.at, PAGE, WRITE | NO_RUN | DEVICE).expect("no memory for our own tables");
         let _ = LINES.0.set(lines);
@@ -302,6 +308,11 @@ fn pressed(p: &Power) -> bool {
 /// What our loader said to us.
 pub fn options() -> impl Iterator<Item = u8> {
     FOUND.0.get().map(|f| f.options).unwrap_or([0; 128]).into_iter().take_while(|b| *b != 0)
+}
+
+/// The firmware's lists that have code.
+pub fn code() -> impl Iterator<Item = &'static [u8]> {
+    CODE.0.get().into_iter().flatten().copied()
 }
 
 /// The screen, for the program that draws there.

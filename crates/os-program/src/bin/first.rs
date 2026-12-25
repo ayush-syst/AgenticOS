@@ -57,7 +57,7 @@ fn first(m: Message) -> Answer<u64> {
     let mut manager = Manager::new(machine.0, Some([FILES, started]), given.next().zip(form), me);
     manager.may_change(options(&m.bytes));
     let ([here, there], [side, begin]) = (channel()?, channel()?);
-    manager.serve(here, &["others", "screen0", "power0", "update0", "sound0", "sound1", "sound2", "sound3", "files0 /=w keys"]);
+    manager.serve(here, &house::HOUSE);
     let mut first = vec![0; 8];
     first[..5].copy_from_slice(b"house");
     first.extend(pack(&[started]));

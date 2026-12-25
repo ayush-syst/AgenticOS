@@ -1,6 +1,7 @@
 //! What programs ask for. See `abi`.
 use crate::cpu::{self, in8, in16, in32, out8, out16, out32};
 use crate::kernel::{self, nanos, say};
+use crate::start::ALL;
 use crate::memory;
 use crate::programs::{Answer, Event, Handle, Memory, Message, Pause, Program, Side, Thing};
 use crate::system::System;
@@ -8,6 +9,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ptr::copy_nonoverlapping;
 use os_core::abi::{BUTTON, END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, MOST_WAITS, Wait, call, error, news, right, why};
 use os_core::maps::DEVICE;
 use os_core::pages::PAGE;
@@ -109,6 +111,13 @@ pub fn run(s: &mut System) -> Option<Answer> {
         call::STOP => program(&me, a).map(|p| {
             s.end(&p, Ended { why: why::STOPPED, ..Default::default() });
             0
+        }),
+        call::HOLD => program(&me, a).and_then(|p| {
+            if Rc::ptr_eq(&p, &me) {
+                return Err(error::VALUE); // nobody could let it go on
+            }
+            s.hold(&p, b != 0);
+            Ok(0)
         }),
         call::OWN_DATA if a < END => {
             let thread = s.threads.get_mut(&id)?;
@@ -292,6 +301,21 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
                 return Err(error::VALUE);
             }
             add(me, Thing::Memory(Memory::fixed(b, c, DEVICE)))
+        }
+        call::LISTS => {
+            machine(me, a)?;
+            enough()?;
+            let all = kernel::code().collect::<Vec<_>>().concat();
+            if all.is_empty() {
+                return Err(error::EMPTY);
+            }
+            let memory = Memory::new(all.len() as u64, &me.limit);
+            for (n, part) in all.chunks(PAGE).enumerate() {
+                let place = memory.page(n as u64).ok_or(error::MEMORY)?;
+                // SAFETY: the page is new, only ours, and `part` is not larger.
+                unsafe { copy_nonoverlapping(part.as_ptr(), (ALL + place) as *mut u8, part.len()) };
+            }
+            add(me, Thing::Memory(memory))
         }
         call::SHARED => {
             machine(me, a)?;

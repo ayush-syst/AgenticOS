@@ -93,6 +93,11 @@ impl Machine {
         ask!(INTERRUPT, self.0.0, BUTTON, 0).map(|h| Handle(h as u32))
     }
 
+    /// All lists of the firmware that have code, only to read.
+    pub fn lists(&self) -> Answer<Handle> {
+        Handle(ask!(LISTS, self.0.0)? as u32).copy(right::READ | right::COPY | right::GIVE)
+    }
+
     /// An interrupt that comes as a message: this value to this address.
     fn message(&self) -> Answer<(Handle, [u64; 2])> {
         let mut to = [0u64; 2];

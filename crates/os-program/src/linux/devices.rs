@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::clients::Picture;
-use crate::input::{BUTTON, POWER};
+use crate::input::{BUTTON, POWER, SLEEP};
 use crate::manager::{GIVEN_UP, find};
 use os_core::abi::error;
 
@@ -219,7 +219,7 @@ pub fn ask(device: usize, what: u64, to: &mut dyn FnMut(&[u8])) -> Answer {
             let mut all = [0u8; 96];
             let mut has = |n: u64| all[n as usize / 8] |= 1 << (n % 8);
             match device {
-                0 => (1..=127).for_each(has),
+                0 => (1..=127).chain([SLEEP]).for_each(has),
                 1 => has(BUTTON),
                 _ => has(POWER),
             }

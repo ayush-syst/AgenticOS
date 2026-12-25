@@ -2,7 +2,7 @@
 //! drivers have in common.
 use crate::machine::{Device, Machine, Pci};
 use crate::picture::Form;
-use crate::{Answer, Handle, Lock, Message, card, channel, disk, end, files, input, log_copy, look, net, now, pack, picture, receive, say, send, sound, start, talk, unpack, update, virtio, wait};
+use crate::{Answer, Handle, Lock, Message, battery, card, channel, disk, end, files, input, log_copy, look, net, now, pack, picture, receive, say, send, sound, start, talk, unpack, update, virtio, wait};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -112,6 +112,7 @@ pub fn drive(name: &str, control: &Handle, m: Message) -> ! {
         "update" => unpack(numbers).map(|(n, _)| update::run(control, n, next())),
         "sound" => unpack(numbers).map(|(n, _)| sound::run(control, [next(), next(), next()], n)),
         "power" => Some(input::power(control, next())),
+        "battery" => Some(battery::run(control, &next(), next())),
         "talk" => Some(talk::run(control)),
         "files" => unpack(numbers).map(|(n, more)| files::run(control, n, more, next())),
         "screen" => unpack(numbers).map(|(n, _)| picture::run(control, &next(), n)),
@@ -182,6 +183,10 @@ impl<'a> Manager<'a> {
         if let Some(files) = files {
             m.add("files", vec![], files.to_vec(), None);
             m.drivers[0].limit += files[0] as usize * 5 / 4 + PASSWORD;
+        }
+        // It writes what the battery says into a file.
+        if let (Some(_), Ok(lists)) = (files, machine.lists()) {
+            m.add("battery", vec![lists], vec![], None);
         }
         if let Some((memory, form)) = screen {
             m.add("screen", vec![memory], form.to_vec(), None);
@@ -254,6 +259,7 @@ impl<'a> Manager<'a> {
         let needs: Vec<String> = match d.name {
             "files" | "update" => (0..8).map(|n| crate::format!("disk{n}")).collect(),
             "net" => vec!["card0".into()],
+            "battery" => vec!["files0 /sys=w".into()],
             _ => vec![],
         };
         if !needs.is_empty() {

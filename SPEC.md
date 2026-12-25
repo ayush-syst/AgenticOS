@@ -392,7 +392,7 @@ Acceptance tests, in the virtual machine, with an image without Linux:
 
 Edge cases: the program that connects the others ends in the middle: new calls work again. The power button on the password screen, and while the disk is being opened. No mouse.
 
-Not yet: updates (they came with milestone 8), voice (it came with milestone 9), the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
+Not yet: updates (they came with milestone 8), voice, battery and sleep (they came with milestone 9), the planning model (9). Until then, the window says so, or does not show it.
 
 #### Phase 2, milestone 7 — Online
 
@@ -408,7 +408,7 @@ Acceptance tests, in the virtual machine:
 
 Edge cases: no network card. A broken call never looks like a good end. A packet that is damaged, too short or too long does no harm.
 
-Not yet: Wi-Fi (a spare laptop), the new address format (IPv6), looking for a new address after sleep (9).
+Not yet: Wi-Fi (a spare laptop), the new address format (IPv6). Looking for a new address after sleep came with milestone 9.
 
 #### Phase 2, milestone 8 — Safe to change
 
@@ -441,13 +441,15 @@ Four parts, one after the other. Each part is finished and merged by itself.
 
 Edge cases: no sound card, a card with only a speaker or only a microphone, a kind of sound that the card does not know.
 
-**Part 2, battery and sleep.**
+**Part 2, battery and sleep.** A new small program ("battery") reads the lists of the firmware, runs the code in them that asks the battery, and writes the answer to the place where Linux has it. "house" does the sleeping: it stops the window and the service, and waits for a key.
 
 1. The same tests as in Phase 1 pass, with the same code: how full the battery is, the warning, turning off when it is empty, and sleep that a key or the power button ends and that asks for the password.
-2. While it sleeps, the window, the service and the model do not run at all.
+2. While it sleeps, the window and the service do not run at all. The model joins them in part 4.
 3. The program that reads the battery runs code from the firmware. It gets the firmware's lists to read, and no port, no device and no memory of others.
 
-Edge cases: no battery, lists of the firmware that are damaged, a battery that says nonsense.
+Edge cases: no battery, lists of the firmware that are damaged or whose code never ends, a battery that says nonsense. Keys that are typed while it sleeps reach nobody else. The sleep key, held for long, does not wake it.
+
+Not yet: the battery of a real laptop. There, most batteries can only be asked through a small chip on the board, and its driver comes with the spare laptop (11). The computer also does not save as much power as a sleeping Windows: the processor rests, but the memory and the devices stay on.
 
 **Part 3, several processors.**
 

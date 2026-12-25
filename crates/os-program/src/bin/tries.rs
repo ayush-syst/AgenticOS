@@ -14,7 +14,7 @@ use os_program::clients::{Disk, Line, Picture, events};
 use os_program::disk::SECTOR;
 use os_program::machine::Shared;
 use os_program::manager::{GIVEN_UP, Manager, drive, form, name};
-use os_program::{Answer, Handle, ask, channel, end, ended, log, log_to, look, map, memory, now, pack, receive, say, send, sleep, start, wait};
+use os_program::{Answer, Handle, ask, channel, end, ended, hold, log, log_to, look, map, memory, now, pack, receive, say, send, sleep, start, wait};
 
 const MB: usize = 1 << 20;
 
@@ -50,6 +50,7 @@ fn begin(from: Handle) {
         ("messages", messages),
         ("waiting", waiting),
         ("an endless loop", endless),
+        ("a program that stands still", still),
         ("too much memory", too_much),
         ("things that cost the kernel", costs),
         ("rights of memory", rights_of_memory),
@@ -84,11 +85,19 @@ fn begin(from: Handle) {
 fn the_machine(machine: &Handle) {
     let (m, page) = (machine.0.into(), PAGE as u64);
     let place = &raw const DATA as u64;
-    for (what, with) in [(call::PORTS, [log().into(), 0x60, 1]), (call::DEVICE, [log().into(), 0xFE00_0000, page]), (call::SHARED, [log().into(), page, place]), (call::INTERRUPT, [log().into(), 1, place])] {
+    for (what, with) in [(call::PORTS, [log().into(), 0x60, 1]), (call::DEVICE, [log().into(), 0xFE00_0000, page]), (call::SHARED, [log().into(), page, place]), (call::INTERRUPT, [log().into(), 1, place]), (call::LISTS, [log().into(), 0, 0])] {
         assert_eq!(raw(what, &with), Err(error::HANDLE));
     }
     let less = machine.copy(right::READ).unwrap();
     assert_eq!(raw(call::PORTS, &[less.0.into(), 0x60, 1]), Err(error::RIGHT));
+    assert_eq!(raw(call::LISTS, &[less.0.into()]), Err(error::RIGHT));
+    // The firmware's lists: the main one is the first, and nobody can change what others read.
+    let lists = os_program::machine::Machine(machine.copy(right::WRITE).unwrap()).lists().unwrap();
+    let size = os_program::size(&lists).unwrap();
+    assert!(map(&lists, size, right::READ | right::WRITE).is_err());
+    // SAFETY: the memory is so large, and stays there.
+    let all = unsafe { core::slice::from_raw_parts(map(&lists, size, right::READ).unwrap(), size) };
+    assert!(all.starts_with(b"DSDT") && all[..u32::from_le_bytes([all[4], all[5], all[6], all[7]]) as usize].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) == 0);
     for (first, count) in [(0x60, 0), (0xFFFF, 2), (0x1_0000, 1), (0, 0x1_0000), (u64::MAX, 1)] {
         assert_eq!(raw(call::PORTS, &[m, first, count]), Err(error::VALUE), "{first:x}");
     }
@@ -611,6 +620,40 @@ fn endless(me: &[u8]) {
         assert_eq!(ended(p).unwrap().why, why::STOPPED);
     }
     drop((p, side));
+}
+
+fn still(me: &[u8]) {
+    let ran = |p: &Handle| os_program::ran(p).unwrap();
+    let (counts, _side) = child(me, "loop", 8 * MB, vec![]);
+    let (p, side) = child(me, "echo", 8 * MB, vec![]);
+    send(&side, b"one", vec![]).unwrap();
+    assert_eq!(receive(&side).unwrap().bytes, b"one");
+    for _ in 0..2 {
+        for p in [&counts, &p] {
+            hold(p, true).unwrap();
+            hold(p, true).unwrap(); // twice is the same
+        }
+        let before = [&counts, &p].map(ran);
+        send(&side, b"two", vec![]).unwrap();
+        assert_eq!(wait(&mut [Wait { handle: side.0, want: news::MESSAGE, got: 0 }], now() + SECOND / 10), Err(error::TIME), "it stands still");
+        assert_eq!([&counts, &p].map(ran), before);
+        for p in [&counts, &p] {
+            hold(p, false).unwrap();
+        }
+        // What came in the meantime was not lost.
+        assert_eq!(receive(&side).unwrap().bytes, b"two");
+        while ran(&counts) == before[0] {
+            sleep(1_000_000);
+        }
+    }
+    // Who stands still can be ended.
+    hold(&counts, true).unwrap();
+    raw(call::STOP, &[counts.0.into()]).unwrap();
+    assert_eq!(ended(&counts).unwrap().why, why::STOPPED);
+    // Nobody can hold itself, or a program that it may only look at.
+    assert_eq!(raw(call::HOLD, &[0, 1]), Err(error::VALUE));
+    let less = p.copy(right::READ).unwrap();
+    assert_eq!(raw(call::HOLD, &[less.0.into(), 1]), Err(error::RIGHT));
 }
 
 fn too_much(me: &[u8]) {
