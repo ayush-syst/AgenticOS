@@ -526,6 +526,35 @@ mod online {
         assert_eq!(TcpStream::connect_timeout(&nobody, Duration::from_secs(30)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
     }
 
+    /// The way is full when we say that this was all. The other side still learns it.
+    #[test]
+    fn the_end_is_not_lost() {
+        for wait_first in [false, true] {
+            let door = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut s = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+            let mut other = door.accept().unwrap().0;
+            s.set_nonblocking(true).unwrap();
+            let mut sent = 0;
+            while let Ok(n) = s.write(&[7; 30_000]) {
+                sent += n;
+            }
+            s.shutdown(Shutdown::Write).unwrap();
+            s.set_nonblocking(false).unwrap();
+            let reader = thread::spawn(move || {
+                let mut all = vec![];
+                other.read_to_end(&mut all).unwrap();
+                other.write_all(b"thanks").unwrap();
+                all.len()
+            });
+            if wait_first {
+                assert_eq!(ready(&[(s.as_raw_fd(), 1)], -1)[0] & 1, 1);
+            }
+            let mut answer = [0; 6];
+            s.read_exact(&mut answer).unwrap();
+            assert_eq!((&answer, reader.join().unwrap()), (b"thanks", sent));
+        }
+    }
+
     #[test]
     fn errors_have_the_right_names() {
         // The other side breaks it off. This must not look like a good end.

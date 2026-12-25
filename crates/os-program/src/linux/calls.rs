@@ -703,6 +703,10 @@ fn receive(t: &Talk, parts: &mut [&mut [u8]], how: u64) -> Answer<(u64, Option<P
         let Some(first) = parts.iter_mut().find(|p| !p.is_empty()) else { return Ok((0, None)) };
         return Ok((t.read(first, how & 2 != 0)?, None));
     };
+    // To look at a packet and leave it there: nobody needs this, so we don't pretend.
+    if how & 2 != 0 {
+        return Err(no::WRONG);
+    }
     let (packet, from) = m?.receive(if how & 0x40 != 0 { 0 } else { t.patience(Some(0)) })?;
     let mut rest = &packet[..];
     for p in parts {

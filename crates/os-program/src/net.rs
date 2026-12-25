@@ -278,7 +278,7 @@ impl Net {
             _ => return Err(error::VALUE),
         };
         let mail = what == MAIL;
-        self.calls.push(Call { socket, port, mail, to, want: Some(0), calling: !mail, rest: vec![], at: 0, said: false, told: false, end: now() + PATIENCE * SECOND, over: false });
+        self.calls.push(Call { socket, port, mail, to, want: Some(0), calling: !mail, rest: vec![], at: 0, said: false, told: false, end: if mail { NEVER } else { now() + PATIENCE * SECOND }, over: false });
         Ok(vec![port.into(), mine.to_bits().into()])
     }
 }

@@ -1,4 +1,4 @@
-//! Pipes, sockets,  and the lines to the keyboard and the mouse. Each is a channel
+//! Pipes, sockets, and the lines to the keyboard and the mouse. Each is a channel
 //! of our kernel.
 use super::online::{self, Mail, Place};
 use super::{Answer, linux, no};
@@ -42,6 +42,8 @@ pub struct Stream {
     rest: Lock<Rest>,
     /// We said that nothing more comes from us.
     silent: AtomicBool,
+    /// There was no room to say it. It is said as soon as there is, while the program reads or waits.
+    owed: AtomicBool,
 }
 
 pub fn sleep_for(h: &Handle, want: u32, until: u64) -> Answer<()> {
@@ -74,7 +76,7 @@ fn as_events(bytes: &[u8]) -> Vec<u8> {
 
 impl Stream {
     pub fn new(to: Handle, reads: bool, writes: bool) -> Stream {
-        Stream { to, reads, writes, device: None, places: Default::default(), begin: None, rest: Lock::default(), silent: AtomicBool::new(false) }
+        Stream { to, reads, writes, device: None, places: Default::default(), begin: None, rest: Lock::default(), silent: AtomicBool::new(false), owed: AtomicBool::new(false) }
     }
 
     /// The line to one of `DEVICES`.
@@ -153,7 +155,7 @@ impl Stream {
             });
             match got {
                 Some(answer) => return answer,
-                None => sleep_for(&self.to, news::MESSAGE, until)?,
+                None => sleep_for(&self.to, news::MESSAGE | self.owes(), until)?,
             }
         }
     }
@@ -196,9 +198,20 @@ impl Stream {
         }
         if how != 0 && !self.silent.swap(true, Ordering::AcqRel) {
             // If the other side is gone, it does not need to know.
-            let _ = self.send(b"", until);
+            self.owed.store(self.send(b"", until) == Err(no::AGAIN), Ordering::Release);
         }
         Ok(0)
+    }
+
+    /// Says that nothing more comes, if we still have to. -> what to wait for if there is no room yet
+    fn owes(&self) -> u32 {
+        if self.owed.load(Ordering::Acquire) {
+            if send(&self.to, b"", vec![]) == Err(error::FULL) {
+                return news::ROOM;
+            }
+            self.owed.store(false, Ordering::Release);
+        }
+        0
     }
 
     /// What is ready now. If it is nothing, `sleep` gets what to wait for.
@@ -225,7 +238,7 @@ impl Stream {
             all |= GONE;
         }
         if all == 0 {
-            sleep.push(Wait { handle: self.to.0, want: ask, got: 0 });
+            sleep.push(Wait { handle: self.to.0, want: ask | self.owes(), got: 0 });
         }
         all
     }
