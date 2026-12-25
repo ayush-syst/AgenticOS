@@ -5,6 +5,7 @@ use super::*;
 
 #[path = "../../../os-program/tests/far/mod.rs"]
 mod far;
+mod cable;
 
 /// The usual machine, but with this image, so much memory, and with these options.
 fn machine(image: &str, name: &str, memory: &str, more: &[&str], change: impl Fn(&str) -> Option<String>) -> Vm {
@@ -269,16 +270,19 @@ fn our_own_programs_run() {
     assert!(now.abs_diff(there) < 3600, "{there} is not {now}");
 }
 
-/// Milestone 7. This network refuses each call.
+/// Milestone 7. The test plays the network: bad packets, calls from outside, and nobody who answers.
 #[test]
 #[ignore = "needs QEMU"]
-fn a_refused_call_has_the_right_name() {
-    let mut cable = CABLE;
-    cable[1] = "user,id=cable,restrict=on";
-    let more = [&cable[..], &["-fw_cfg", "name=opt/far,string=10.0.2.2:1"]].concat();
+fn a_bad_network_does_no_harm() {
+    let (how, answers) = cable::start();
+    let more = ["-netdev", &how, CABLE[2], CABLE[3], "-fw_cfg", "name=opt/far,string=10.0.2.2:1"];
     let mut vm = machine("MASCOT_OURS", "refused", "512", &more, as_usual);
     vm.until("the answer", |vm| vm.serial().contains("INSIDE: nobody is there: ") || vm.serial().contains("FAULT: "));
-    assert!(vm.serial().contains("nobody is there: ok"), "{}", vm.serial());
+    let all = vm.serial();
+    assert!(all.contains("nobody is there: ok") && !all.contains(" ended"), "{all}");
+    // If it says something to somebody who calls, it is "no" (RST).
+    let answers = answers.lock().unwrap();
+    assert!(!answers.is_empty() && answers.iter().all(|a| a.1 & 6 == 4), "{answers:?}");
 }
 
 /// Milestone 5. The first start sets the disk up and works until we cut the power. The next one has to
