@@ -229,7 +229,7 @@ try {
   $voice.Speak('How much battery and storage do I have?')
   $voice.Dispose()
   $env:MASCOT_TALK = "$PWD\$out\talk.wav"
-  $env:MASCOT_SPEAKER = "$PWD\$out\speaker.raw"
+  $env:MASCOT_SPEAKER = "$PWD\$out\speaker.wav"
   # Each virtual machine takes 1 GB, so only a few run at the same time.
   Run cargo test --locked -p os-shell --test boot '--' --ignored --nocapture --test-threads=4 --skip it_plans
   Run cargo test --locked --release -p voice the_appliance_says '--' --ignored --nocapture
