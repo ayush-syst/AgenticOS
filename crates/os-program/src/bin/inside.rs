@@ -267,6 +267,11 @@ fn first(m: Message) {
     if state == files::state::BAD {
         return;
     }
+    if i.far == "FAR=10.0.2.2:1" {
+        let how = i.run(64 * MB, &[(&["test-linux", "--exact", "online::nobody_is_there"], ALL)]);
+        say!("INSIDE: nobody is there: {}", if good(&how[0]) { "ok" } else { "FAILED" });
+        return;
+    }
     let mut failed = 0;
     if state != files::state::NONE {
         let first = if state == files::state::NEW { "disk::first" } else { "disk::again" };
@@ -282,7 +287,7 @@ fn first(m: Message) {
     }
     for (name, _) in archive::files(files).filter(|f| f.0.starts_with("test-")) {
         say!("INSIDE: {name}");
-        let how = i.run(256 * MB, &[(&[name, "--test-threads=4"], ALL)])[0];
+        let how = i.run(256 * MB, &[(&[name, "--test-threads=4", "--skip", "nobody_is_there"], ALL)])[0];
         if !good(&how) {
             say!("INSIDE: {name} failed: {how:x?}");
             failed += 1;

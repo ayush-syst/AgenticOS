@@ -452,7 +452,14 @@ mod online {
     use std::net::{Shutdown, SocketAddr, ToSocketAddrs, UdpSocket};
     use std::sync::LazyLock;
 
-    static FAR: LazyLock<SocketAddr> = LazyLock::new(|| std::env::var("FAR").map_or_else(|_| far::start(), |at| at.parse().unwrap()));
+    static FAR: LazyLock<SocketAddr> = LazyLock::new(|| {
+        let Ok(at) = std::env::var("FAR") else { return far::start() };
+        // Our kernel starts together with the network, which has no address yet.
+        while fs::read_to_string("/proc/net/route").unwrap().lines().count() < 2 {
+            thread::sleep(Duration::from_millis(20));
+        }
+        at.parse().unwrap()
+    });
 
     fn call(what: u8) -> TcpStream {
         let mut s = TcpStream::connect(*FAR).unwrap();
@@ -497,8 +504,10 @@ mod online {
 
     #[test]
     fn many_calls_at_the_same_time() {
-        // They are all open together, and more than one `wait` could take before.
-        let mut all: Vec<_> = (0..70).map(|_| call(far::ECHO)).collect();
+        // They are all open together, and more than one `wait` could take before. QEMU on Windows can't
+        // look after more than 64 calls. So some of the open ones are for single messages.
+        let _mail: Vec<_> = (0..40).map(|_| UdpSocket::bind("0.0.0.0:0").unwrap()).collect();
+        let mut all: Vec<_> = (0..40).map(|_| call(far::ECHO)).collect();
         for (n, s) in all.iter_mut().enumerate() {
             s.write_all(&[n as u8; 1000]).unwrap();
         }
@@ -509,12 +518,16 @@ mod online {
         }
     }
 
+    /// On our kernel, this has a start of its own: QEMU on Windows doesn't notice that a call is refused.
     #[test]
-    fn errors_have_the_right_names() {
-        // Nobody is there.
+    fn nobody_is_there() {
         let nobody = SocketAddr::new(FAR.ip(), 1);
         assert_eq!(TcpStream::connect(nobody).unwrap_err().kind(), ErrorKind::ConnectionRefused);
         assert_eq!(TcpStream::connect_timeout(&nobody, Duration::from_secs(30)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+    }
+
+    #[test]
+    fn errors_have_the_right_names() {
         // The other side breaks it off. This must not look like a good end.
         let mut s = call(far::BREAKS);
         let mut word = [0; 4];
@@ -606,6 +619,9 @@ mod online {
             thread::sleep(Duration::from_millis(50));
         }
         a_call_can_begin_without_waiting();
+        // The disk keeps them for the next start.
+        fs::remove_file("/data/ready-card").unwrap();
+        fs::remove_file("/data/ready-net").unwrap();
     }
 
     /// Only on our kernel, where this program has no right to the internet.

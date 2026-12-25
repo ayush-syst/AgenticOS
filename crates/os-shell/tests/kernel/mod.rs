@@ -269,6 +269,18 @@ fn our_own_programs_run() {
     assert!(now.abs_diff(there) < 3600, "{there} is not {now}");
 }
 
+/// Milestone 7. This network refuses each call.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_refused_call_has_the_right_name() {
+    let mut cable = CABLE;
+    cable[1] = "user,id=cable,restrict=on";
+    let more = [&cable[..], &["-fw_cfg", "name=opt/far,string=10.0.2.2:1"]].concat();
+    let mut vm = machine("MASCOT_OURS", "refused", "512", &more, as_usual);
+    vm.until("the answer", |vm| vm.serial().contains("INSIDE: nobody is there: ") || vm.serial().contains("FAULT: "));
+    assert!(vm.serial().contains("nobody is there: ok"), "{}", vm.serial());
+}
+
 /// Milestone 5. The first start sets the disk up and works until we cut the power. The next one has to
 /// find all that was saved.
 #[test]
