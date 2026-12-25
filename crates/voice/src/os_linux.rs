@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -69,7 +70,22 @@ pub fn speak(text: &str, stop: &AtomicBool) -> Result<(), String> {
             Ok(())
         });
         let mut speaker = None;
-        for part in rx {
+        loop {
+            let part = match rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(part) => part,
+                // On a busy computer, the next part can be late. A speaker that has nothing to say stops, and
+                // then some sound can get lost. So it gets a little silence whenever it is nearly done.
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some((speaker, (_, channels))) = &mut speaker
+                        && !quiet()
+                        && left(speaker) < SPEAKER / 5
+                    {
+                        play(speaker, &vec![0; SPEAKER / 50 * 2 * *channels]).map_err(stopped)?;
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             if speaker.is_none() {
                 speaker = Some(open('p', &[(SPEAKER, 2), (SPEAKER, 1)], "speaker")?);
             }
@@ -79,15 +95,13 @@ pub fn speak(text: &str, stop: &AtomicBool) -> Result<(), String> {
                     break;
                 }
                 let one = |x: &f32| ((x * 32767.0) as i16).to_le_bytes().repeat(*channels);
-                play(speaker, &piece.iter().flat_map(one).collect::<Vec<_>>()).map_err(|e| format!("The speaker stopped working: {e}"))?;
+                play(speaker, &piece.iter().flat_map(one).collect::<Vec<_>>()).map_err(stopped)?;
             }
         }
         // The kernel still has some sound that nobody heard yet. At the end of it, it gives an error.
-        let mut left: libc::c_long = 1;
         while let Some((speaker, _)) = &speaker
             && !quiet()
-            && tell(speaker, LEFT, (&raw mut left).cast()).is_ok()
-            && left > 0
+            && left(speaker) > 0
         {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -96,6 +110,17 @@ pub fn speak(text: &str, stop: &AtomicBool) -> Result<(), String> {
         }
         voice.join().map_err(|_| "The voice stopped working.")?
     })
+}
+
+fn stopped(e: io::Error) -> String {
+    format!("The speaker stopped working: {e}")
+}
+
+/// So many numbers for each side nobody has heard yet. 0 after an error, too.
+fn left(speaker: &File) -> usize {
+    let mut left: libc::c_long = 0;
+    let good = tell(speaker, LEFT, (&raw mut left).cast()).is_ok();
+    if good { left.max(0) as usize } else { 0 }
 }
 
 fn play(speaker: &mut File, sound: &[u8]) -> io::Result<()> {
