@@ -111,6 +111,7 @@ pub fn start(low: Option<u64>) {
     }
     debug_assert!(&raw const high_in as u64 >= KERNEL);
     COUNT.store(count as u32, Ordering::SeqCst);
+    kernel::mark();
     let wait = |time: u64| {
         let until = nanos() + time;
         while nanos() < until {
@@ -133,6 +134,11 @@ pub fn start(low: Option<u64>) {
 extern "sysv64" fn joins(n: u32) -> ! {
     cpu::use_tables(memory::root());
     cpu::start(n as usize);
+    #[cfg(feature = "tries")]
+    let more = crate::tries::wrong_clock(n);
+    #[cfg(not(feature = "tries"))]
+    let more = 0;
+    let good = kernel::clock_is_right(more);
     cpu::ready();
-    system::join()
+    system::join(good)
 }

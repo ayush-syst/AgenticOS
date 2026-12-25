@@ -98,9 +98,14 @@ pub fn begin(files: &[u8], files_at: u64, low: Option<u64>) -> ! {
     joined()
 }
 
-/// Another processor comes.
-pub fn join() -> ! {
+/// Another processor comes. `good`: its clock says the same as ours. Else it can't work with us.
+pub fn join(good: bool) -> ! {
     lock();
+    if !good {
+        say!("processor {}: its clock is wrong, so I leave it", cpu::number());
+        unlock();
+        cpu::stop();
+    }
     joined()
 }
 

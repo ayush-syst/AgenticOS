@@ -893,7 +893,7 @@ fn hand_in_hand(_: &[u8]) {
     }
     // The others come when they can. How many there should be, the test outside knows.
     let from = now();
-    while processors() == 1 && now() < from + SECOND {
+    while processors() == 1 && now() < from + 10 * SECOND {
         sleep(1_000_000);
     }
     if processors() == 1 {

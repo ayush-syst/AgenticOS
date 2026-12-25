@@ -7,7 +7,7 @@ use core::cell::OnceCell;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice::{from_raw_parts, from_raw_parts_mut};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use os_core::acpi::{self, BUTTON, CLOCK, Lines, Power};
 use os_core::draw::Screen;
 use os_core::maps::{COLLECT, DEVICE, NO_RUN, WRITE, look, map};
@@ -137,11 +137,42 @@ impl Time {
 
 /// Thousandths of a second since the start.
 pub fn now() -> u64 {
-    TIME.0.get().map_or(0, |t| (u128::from(cpu::count() - t.start) * 1000 / u128::from(t.second)) as u64)
+    nanos() / 1_000_000
 }
 
+/// Billionths of a second since the start. The counters of two processors can differ a little, but no time
+/// is ever before one that somebody has seen.
 pub fn nanos() -> u64 {
-    TIME.0.get().map_or(0, |t| (u128::from(cpu::count() - t.start) * 1_000_000_000 / u128::from(t.second)) as u64)
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = TIME.0.get().map_or(0, |t| (u128::from(cpu::count().saturating_sub(t.start)) * 1_000_000_000 / u128::from(t.second)) as u64);
+    LAST.fetch_max(now, Ordering::Relaxed).max(now)
+}
+
+/// Both clocks at one moment, for the processors that come later.
+static BOTH: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Keeps this moment.
+pub fn mark() {
+    if let Some(p) = TIME.0.get().and_then(|t| t.power.as_ref()) {
+        let (slow, fast) = both(p.clock);
+        BOTH[0].store(slow, Ordering::Relaxed);
+        BOTH[1].store(fast, Ordering::Release);
+    }
+}
+
+/// Does this processor's counter say the same as the first one's? All have the slow clock in common.
+/// `more`: for tests, so far away is it.
+pub fn clock_is_right(more: u64) -> bool {
+    let Some((t, p)) = TIME.0.get().and_then(|t| Some((t, t.power.as_ref()?))) else { return true };
+    let fast = BOTH[1].load(Ordering::Acquire);
+    let now = both(p.clock);
+    let steps = |n: u64| (u128::from(n) * u128::from(t.second) / u128::from(CLOCK)) as i64;
+    let slow = now.0.wrapping_sub(BOTH[0].load(Ordering::Relaxed)) & u64::from(p.clock_end);
+    let differs = (now.1 + more).wrapping_sub(fast) as i64 - steps(slow);
+    // The slow clock starts again after some seconds, so whole rounds of it don't count.
+    let round = steps(u64::from(p.clock_end) + 1);
+    let differs = differs.rem_euclid(round);
+    differs.min(round - differs) < (t.second / 100) as i64
 }
 
 /// The timer interrupts us at this time, but at the latest after a tenth of a second.
