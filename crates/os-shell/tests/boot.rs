@@ -68,8 +68,27 @@ impl Screen {
     }
 }
 
+thread_local! {
+    /// This test is about our own kernel, and not about Linux.
+    static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn ours() -> bool {
+    OURS.get()
+}
+
 fn qemu() -> String {
     std::env::var("MASCOT_QEMU").expect("start this with scripts\\appliance.ps1 test")
+}
+
+/// The image that this test is about.
+fn image() -> String {
+    std::env::var(if ours() { "MASCOT_CORE" } else { "MASCOT_IMAGE" }).expect("start this with scripts\\appliance.ps1 test")
+}
+
+/// Tests of both systems run at the same time, so each has its own names.
+fn own(name: &str) -> String {
+    if ours() { format!("ours-{name}") } else { name.into() }
 }
 
 struct Vm {
@@ -97,7 +116,7 @@ impl Vm {
     }
 
     fn start_with(name: &str, disk: Option<&Path>, more: &[&str]) -> Vm {
-        Vm::start_line(&qemu(), name, disk, more)
+        Vm::start_line(&qemu().replace(&std::env::var("MASCOT_IMAGE").unwrap(), &image()), &own(name), disk, more)
     }
 
     fn start_line(line: &str, name: &str, disk: Option<&Path>, more: &[&str]) -> Vm {
@@ -198,7 +217,7 @@ impl Vm {
             let all = vm.serial();
             let Some((line, _)) = all[vm.read..].split_once('\n') else { return false };
             vm.read += line.len() + 1;
-            let Some((_, state)) = line.trim().strip_prefix("task ").and_then(|l| l.split_once(": ")) else { return false };
+            let Some((_, state)) = line.trim().trim_start_matches("window: ").strip_prefix("task ").and_then(|l| l.split_once(": ")) else { return false };
             got = state.into();
             state != "Running"
         });
@@ -365,7 +384,7 @@ impl Vm {
 #[test]
 #[ignore = "needs QEMU and the image: scripts\\appliance.ps1 test"]
 fn the_image_starts_and_does_what_the_spec_says() {
-    let image = std::env::var("MASCOT_IMAGE").expect("start this with scripts\\appliance.ps1 test");
+    let image = image();
     let before = std::fs::read(Path::new(&image)).unwrap();
     let mut vm = Vm::start("no-disk", None);
 
@@ -374,7 +393,9 @@ fn the_image_starts_and_does_what_the_spec_says() {
     let (mut started, mut other) = (false, 0);
     vm.until("the mascot and the board", |vm| {
         let s = vm.screen();
-        if s.count(SKY) == 0 && s.dots.iter().any(|d| *d != [0; 3]) {
+        // Our own kernel shows the mascot at once, on this dark blue.
+        let first = ours() && s.count([14, 24, 38]) > s.dots.len() / 2;
+        if s.count(SKY) == 0 && !first && s.dots.iter().any(|d| *d != [0; 3]) {
             other += 1;
             vm.picture(&format!("0-not-ours-{other}"));
             assert!(!started, "something else was on the screen, see 0-not-ours-{other}.png");
@@ -509,7 +530,7 @@ fn it_goes_online_by_cable() {
 /// A new disk as `scripts/appliance.ps1` makes it. Each test has its own copy.
 fn new_disk(name: &str) -> PathBuf {
     let made = std::env::var("MASCOT_DISK").expect("start this with scripts\\appliance.ps1 test");
-    let disk = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.img"));
+    let disk = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.img", own(name)));
     std::fs::copy(made, &disk).unwrap();
     disk
 }
@@ -578,7 +599,8 @@ fn it_remembers_on_an_encrypted_disk() {
     // Most of the disk was never used. Without those zeros the search is fast.
     let raw = std::fs::read(&disk).unwrap();
     let used: Vec<_> = raw.chunks(4096).filter(|b| **b != [0; 4096]).flatten().copied().collect();
-    assert!(used.len() > 1 << 20, "{}", used.len());
+    // Linux also writes much about the disk itself.
+    assert!(used.len() > if ours() { 1 << 16 } else { 1 << 20 }, "{}", used.len());
     for word in PRIVATE.iter().chain(&["Mascot", "audit", "lost+found", "Freeze", "hash", &code, &code.replace('-', "")]) {
         assert!(!used.windows(word.len()).any(|w| w == word.as_bytes()), "\"{word}\" can be read on the disk");
     }
@@ -854,7 +876,8 @@ fn a_damaged_disk_is_not_set_up_anew() {
     vm.off();
 
     let mut raw = std::fs::read(&disk).unwrap();
-    raw[2048 * 512..][..8192].fill(0);
+    // The first blocks with a list of all others.
+    raw[if ours() { 4096 } else { 2048 * 512 }..][..8192].fill(0);
     std::fs::write(&disk, &raw).unwrap();
     let mut vm = Vm::start("damaged", Some(&disk));
     vm.says("the password screen is on");
@@ -873,7 +896,7 @@ fn a_damaged_disk_is_not_set_up_anew() {
 fn a_disk_that_is_not_ours_is_never_changed() {
     // 7. An empty one, and one that belongs to somebody else.
     for (name, first) in [("empty", &b""[..]), ("foreign", b"somebody else's data")] {
-        let disk = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.img"));
+        let disk = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.img", own(name)));
         let mut raw = vec![0; 64 << 20];
         raw[..first.len()].copy_from_slice(first);
         std::fs::write(&disk, &raw).unwrap();
@@ -1109,7 +1132,9 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     let start = talk.windows(4).position(|w| w == b"data").unwrap() + 8;
     let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("talk.raw");
     std::fs::write(&sound, &talk[start..]).unwrap();
-    // What the speaker says goes into this file. The script gives it to our ears afterwards.
+    // What the speaker says goes into this file. The script gives it to our ears afterwards. The speaker is
+    // a card of its own, with QEMU's own recorder: the one that plays the file above stops for ever when
+    // Windows refuses to write once.
     let speaker = PathBuf::from(std::env::var("MASCOT_SPEAKER").unwrap());
     let _ = std::fs::remove_file(&speaker);
     let seconds = Duration::from_secs_f32((talk.len() - start) as f32 / 96_000.0);
@@ -1117,14 +1142,15 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     unsafe {
         std::env::set_var("SDL_AUDIODRIVER", "disk");
         std::env::set_var("SDL_DISKAUDIOFILEIN", &sound);
-        std::env::set_var("SDL_DISKAUDIOFILE", &speaker);
     }
-    let card = "sdl,id=sound,in.frequency=48000,in.channels=1,in.format=s16,out.frequency=48000,out.channels=2,out.format=s16";
-    let mut vm = Vm::start_with("hears", None, &["-audiodev", card, "-device", "virtio-sound-pci,audiodev=sound"]);
+    let mouth = format!("wav,id=mouth,path={},out.frequency=48000,out.channels=2,out.format=s16", speaker.display());
+    let ear = "sdl,id=ear,in.frequency=48000,in.channels=1,in.format=s16";
+    let mut vm = Vm::start_with("hears", None, &["-audiodev", &mouth, "-device", "virtio-sound-pci,audiodev=mouth,streams=1", "-audiodev", ear, "-device", "virtio-sound-pci,audiodev=ear"]);
     vm.board();
-    // The answer to a typed request stays silent. QEMU makes the file when something plays, and
-    // nobody else can read it before QEMU ends.
-    let played = || std::fs::metadata(&speaker).map_or(0, |m| m.len());
+    // The answer to a typed request stays silent. QEMU makes the file when something plays. At first it
+    // has only its head.
+    const HEAD: u64 = 44;
+    let played = || std::fs::metadata(&speaker).map_or(0, |m| m.len().saturating_sub(HEAD));
     vm.write("How much battery and storage do I have");
     vm.state("Done");
     std::thread::sleep(Duration::from_secs(5));

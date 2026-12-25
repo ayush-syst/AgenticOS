@@ -10,6 +10,9 @@ use os_core::abi::error;
 
 pub const KEY: u64 = 1;
 pub const PLACE: u64 = 3;
+/// The left button of the mouse, and the power button.
+pub const BUTTON: u64 = 0x110;
+pub const POWER: u64 = 116;
 
 struct Keys {
     ports: Ports,
@@ -96,6 +99,41 @@ impl Service for Keys {
             all.extend(key(&mut self.more, byte).into_iter().flatten());
         }
         tell(clients, &all);
+    }
+}
+
+/// The power button. `true`: nobody has heard of it yet.
+struct Power(Handle, bool);
+
+pub fn power(control: &Handle, event: Handle) -> Answer<()> {
+    serve(control, &mut Power(event, false))
+}
+
+impl Power {
+    fn tell(&mut self, clients: &[Handle]) {
+        tell(clients, &[KEY, POWER, 1, KEY, POWER, 0]);
+        self.1 = clients.is_empty();
+        if !self.1 {
+            let _ = ask!(SET, self.0.0, 0);
+        }
+    }
+}
+
+impl Service for Power {
+    /// As long as nobody has heard of it, the event stays set. So when somebody presses again, the
+    /// kernel turns the computer off.
+    fn event(&self) -> Option<&Handle> {
+        (!self.1).then_some(&self.0)
+    }
+
+    fn happened(&mut self, clients: &[Handle]) {
+        self.tell(clients);
+    }
+
+    fn comes(&mut self, who: &Handle, _: &str) {
+        if self.1 {
+            self.tell(core::slice::from_ref(who));
+        }
     }
 }
 

@@ -1,7 +1,9 @@
 //! The calls of Linux that we know, by their numbers.
+use super::talk::{IN, OUT, Talk};
 use super::{Answer, File, Moment, Open, Thread, What, error_of, go, linux, no, print, random, sleep_until, text, until};
 use crate::files::{self, AT_END, BY_PATH, Facts, NOW};
-use crate::{end, map, memory, now, say, unpack};
+use crate::{end, map, memory, now, say, sleep, unpack, wait};
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::slice::{from_raw_parts, from_raw_parts_mut};
@@ -136,6 +138,64 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
         }
         77 => file(a, |f| done(ask(&[files::CUT, f.number, b], b""))),
 
+        73 => lock(a, b),
+
+        // Pipes, and calls inside this computer.
+        22 | 293 => two_ends(false, a, if m.what == 22 { 0 } else { b }),
+        53 => match (a, b & 0xF) {
+            (1, 1) => two_ends(true, d, b),
+            _ => Err(no::NO_SUCH_KIND),
+        },
+        41 => match (a, b & 0xF) {
+            // Only calls that keep all in order, and only with the old kind of address.
+            (2, 1) => add(Talk::socket(), b),
+            _ => Err(no::NO_SUCH_KIND),
+        },
+        42 => {
+            let (at, port) = address(b, c)?;
+            // Everything else is outside. There is no way yet.
+            talk(a, |t| if at[0] == 127 { t.call(port) } else { Err(no::NO_WAY) })
+        }
+        43 | 288 => {
+            let s = talk(a, Talk::accept)?;
+            put_address(b, c, s.ports[1]);
+            add(Talk::of(s), if m.what == 43 { 0 } else { d })
+        }
+        44 => talk(a, |t| if e == 0 { t.write(bytes(b, c)) } else { Err(no::CONNECTED) }),
+        45 => talk(a, |t| t.read(bytes_mut(b, c), d & 2 != 0)),
+        48 => talk(a, |t| t.end(b)),
+        49 => {
+            let (at, port) = address(b, c)?;
+            // Also "all addresses" means only this computer.
+            talk(a, |t| if at[0] == 127 || at == [0; 4] { t.bind(port) } else { Err(no::WRONG) })
+        }
+        50 => talk(a, Talk::listen),
+        51 | 52 => talk(a, |t| {
+            let (mine, other) = t.ports();
+            put_address(b, c, if m.what == 51 { mine } else { other.ok_or(no::NOT_CONNECTED)? });
+            Ok(0)
+        }),
+        54 => talk(a, |t| {
+            // How long it waits. All other wishes change nothing for us.
+            if b == 1 && let Some(n) = [20, 21].iter().position(|w| *w == c) {
+                let time: [i64; 2] = get(d);
+                t.limits[n].store(until([time[0], time[1] * 1000], 0), Ordering::Relaxed);
+            }
+            Ok(0)
+        }),
+        55 => talk(a, |t| {
+            if let Some(n) = [20, 21].iter().position(|w| b == 1 && *w == c) {
+                let time = t.limits[n].load(Ordering::Relaxed);
+                put(d, [time / SECOND, time % SECOND / 1000]);
+                put(e, 16u32);
+            } else {
+                // There is no error that waits for somebody.
+                put(d, 0u32);
+                put(e, 4u32);
+            }
+            Ok(0)
+        }),
+
         // Open things.
         2 => l.open(path(HERE, a)?, b, c),
         85 => l.open(path(HERE, a)?, 0o1101, b),
@@ -166,26 +226,36 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
             3 => match &*l.get(a)? {
                 What::File(f) => Ok(f.flags & !0o2_001_700),
                 What::Out(_) => Ok(1),
+                What::Talk(t) => Ok(2 | if t.quick.load(Ordering::Relaxed) { QUICK } else { 0 }),
                 _ => Ok(2),
             },
-            4 => l.get(a).map(|_| 0),
+            4 => {
+                if let What::Talk(t) = &*l.get(a)? {
+                    t.quick.store(c & QUICK != 0, Ordering::Relaxed);
+                }
+                Ok(0)
+            }
             _ => unknown(m),
         },
-        16 => l.get(a).and(Err(no::NOT_A_SCREEN)),
-        7 => {
-            // Files and our log are always ready.
-            let mut ready = 0;
-            for n in 0..b.min(1024) {
-                let (number, want): (i32, i16) = (get(a + 8 * n), get(a + 8 * n + 4));
-                let got = if number < 0 { 0 } else if l.get(number as u64).is_ok() { want & 5 } else { 0x20 };
-                put(a + 8 * n + 6, got);
-                ready += u64::from(got != 0);
+        16 => match &*l.get(a)? {
+            What::Screen(s) => {
+                let (all, size) = s.facts(b).ok_or(no::NOT_A_SCREEN)?;
+                // SAFETY: only numbers.
+                bytes_mut(c, size as u64).copy_from_slice(&unsafe { all.align_to::<u8>() }.1[..size]);
+                Ok(0)
             }
-            if ready == 0 {
-                sleep_until(if c as i32 > 0 { now() + (c as i32 as u64) * 1_000_000 } else if c as i32 == 0 { 0 } else { NEVER });
+            What::Talk(t) if b == 0x5421 => {
+                t.quick.store(get::<u32>(c) != 0, Ordering::Relaxed);
+                Ok(0)
             }
-            Ok(ready)
-        }
+            What::Talk(t) => match t.stream().ok().and_then(|s| s.device) {
+                Some(device) => super::devices::ask(device, b, &mut |all| bytes_mut(c, all.len() as u64).copy_from_slice(all)),
+                None => Err(no::NOT_A_SCREEN),
+            },
+            _ => Err(no::NOT_A_SCREEN),
+        },
+        7 => poll(a, b, if (c as i32) < 0 { NEVER } else { now() + (c as i32 as u64) * 1_000_000 }),
+        271 => poll(a, b, if c == 0 { NEVER } else { until(get(c), now()) }),
 
         // Facts about files.
         4 | 6 => l.facts(BY_PATH, m.what == 4, &path(HERE, a)?).map(|f| stat(b, &f)),
@@ -467,6 +537,8 @@ fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
         What::Nothing => Ok(0),
         What::Out(_) => Err(no::BAD_NUMBER),
         What::Random => random(to).map(|()| to.len() as u64),
+        What::Talk(t) => if at.is_some() { Err(no::NO_SEEK) } else { t.read(to, false) },
+        What::Screen(_) => Err(no::WRONG),
         What::File(f) => {
             let mut part = |from: u64| -> Answer<u64> {
                 let mut done = 0;
@@ -495,6 +567,8 @@ fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
 fn write(number: u64, at: Option<u64>, from: &[u8]) -> Answer {
     match &*linux().get(number)? {
         What::Nothing | What::Random => {}
+        What::Talk(t) => return if at.is_some() { Err(no::NO_SEEK) } else { t.write(from) },
+        What::Screen(s) => return s.write(at.ok_or(no::WRONG)?, from),
         What::Out(line) => line.with(|line| {
             for part in from.split_inclusive(|c| *c == b'\n') {
                 line.extend(part);
@@ -531,6 +605,98 @@ fn write(number: u64, at: Option<u64>, from: &[u8]) -> Answer {
         }
     }
     Ok(from.len() as u64)
+}
+
+const QUICK: u64 = 0o4000;
+
+fn talk<T>(number: u64, what: impl FnOnce(&Talk) -> Answer<T>) -> Answer<T> {
+    match &*linux().get(number)? {
+        What::Talk(t) => what(t),
+        _ => Err(88), // no socket
+    }
+}
+
+/// Another open thing. `flags`: if it never waits, and if other programs don't get it.
+fn add(t: Talk, flags: u64) -> Answer {
+    t.quick.store(flags & QUICK != 0, Ordering::Relaxed);
+    linux().put(Open { what: Arc::new(What::Talk(t)), own: flags & 0o2_000_000 != 0 }, 0)
+}
+
+fn two_ends(both: bool, to: u64, flags: u64) -> Answer {
+    let [first, second] = Talk::pair(both)?;
+    let first = add(first, flags)?;
+    let second = add(second, flags).inspect_err(|_| _ = close(first))?;
+    put(to, [first as u32, second as u32]);
+    Ok(0)
+}
+
+/// The four numbers of the address, and the port.
+fn address(at: u64, size: u64) -> Answer<([u8; 4], u16)> {
+    if size < 8 {
+        return Err(no::WRONG);
+    }
+    let [family, port]: [u16; 2] = get(at);
+    if family == 2 { Ok((get(at + 4), u16::from_be(port))) } else { Err(no::NO_SUCH_KIND) }
+}
+
+fn put_address(to: u64, size: u64, port: u16) {
+    if to != 0 && size != 0 {
+        let mut all = [0u8; 16];
+        all[0] = 2;
+        all[2..4].copy_from_slice(&port.to_be_bytes());
+        all[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        let count = get::<u32>(size).min(16);
+        bytes_mut(to, count.into()).copy_from_slice(&all[..count as usize]);
+        put(size, 16u32);
+    }
+}
+
+fn poll(list: u64, count: u64, until: u64) -> Answer {
+    if count > 64 {
+        return Err(no::WRONG);
+    }
+    loop {
+        // What we wait for stays open until we are done.
+        let (mut sleep, mut open, mut keep, mut ready) = (vec![], vec![], vec![], 0);
+        for at in (0..count).map(|n| list + 8 * n) {
+            let (number, want): (i32, i16) = (get(at), get(at + 4));
+            let got = match linux().get(number as u64) {
+                _ if number < 0 => 0,
+                Err(_) => 0x20,
+                Ok(what) => {
+                    let got = match &*what {
+                        What::Talk(t) => t.ready(want, &mut sleep, &mut keep),
+                        // Files and our log are always ready.
+                        _ => want & (IN | OUT),
+                    };
+                    open.push(what);
+                    got
+                }
+            };
+            put(at + 6, got);
+            ready += u64::from(got != 0);
+        }
+        if ready > 0 || now() >= until {
+            return Ok(ready);
+        }
+        let _ = wait(&mut sleep, until);
+    }
+}
+
+/// Takes a file for this program alone, or together with others who only read, or gives it back.
+fn lock(number: u64, how: u64) -> Answer {
+    let kind = match how & !4 {
+        1 => 1,
+        2 => 2,
+        8 => 0,
+        _ => return Err(no::WRONG),
+    };
+    loop {
+        match file(number, |f| done(ask(&[files::LOCK, f.number, kind], b""))) {
+            Err(no::AGAIN) if how & 4 == 0 => sleep(10_000_000),
+            other => return other,
+        }
+    }
 }
 
 /// The names in a folder, as Linux gives them.

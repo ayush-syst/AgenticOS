@@ -1,6 +1,6 @@
 # Progress
 
-Last updated: 24 December 2026.
+Last updated: 25 December 2026.
 
 - **Phase 0, the Windows app:** finished.
 - **Phase 1, the system that starts by itself:** everything that we planned for the virtual machine works. Three parts are open, and you decided on 24 December 2026 that they wait: a real laptop, Wi-Fi (it needs the real laptop), and coding workers inside the system.
@@ -66,10 +66,11 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | 3. Disk, keyboard, mouse and screen work through normal programs that come back after a mistake | Done, in a virtual machine |
 | 4. The rules, the wallet and the storage of Phase 1 run there, unchanged, with all their tests | Done, in a virtual machine |
 | 5. Files stay on an encrypted disk, also after a power cut | Done, in a virtual machine |
-| 6 to 10. The Mascot, internet, updates, voice, security check | Not done |
+| 6. The Mascot, its board, the password screen and the service run there, the same files as on Linux | Done, in a virtual machine |
+| 7 to 10. Internet, updates, voice and planning model, security check | Not done |
 | 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
 
-You can't use it for anything yet: it shows the Mascot and a clock. MascotOS as you know it still runs on Linux, and it stays like that until our own kernel can do the same.
+The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory and the encrypted disk. The internet, the voice, the planning model, sleep and updates are still missing there. So the MascotOS that you start is still the one with Linux, and it stays like that until our own kernel can do the same.
 
 ## Who is in charge
 

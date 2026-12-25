@@ -39,6 +39,8 @@ pub struct System {
     first: Option<Rc<Program>>,
     /// Who hears of the interrupts of devices.
     events: Vec<Weak<Event>>,
+    /// And of the power button.
+    pub button: Weak<Event>,
 }
 
 static SYSTEM: Alone<UnsafeCell<Option<System>>> = Alone(UnsafeCell::new(None));
@@ -57,6 +59,7 @@ pub fn begin(files: &[u8], files_at: u64) -> ! {
         turn_over: false,
         first: None,
         events: Vec::new(),
+        button: Weak::new(),
     });
     if let Err(e) = archive::file(files, "init").ok_or("it is not there").and_then(|file| s.first(file, files, files_at)) {
         broken(format_args!("I can't start the first program: {e}"));
@@ -292,7 +295,18 @@ impl System {
                         None => {}
                     }
                 }
-                kernel::look_at_the_button();
+                if kernel::button() {
+                    match self.button.upgrade().filter(|e| !e.is_set()) {
+                        Some(e) => {
+                            e.set(true);
+                            continue; // somebody has to wake up now
+                        }
+                        None => {
+                            say!("the power button: I turn off");
+                            leave(ResetType::SHUTDOWN);
+                        }
+                    }
+                }
             }
             let runs = |s: &System, id: &u32| s.threads.get(id).is_some_and(|t| t.pause.is_none());
             if !self.turn_over && runs(self, &self.current) {

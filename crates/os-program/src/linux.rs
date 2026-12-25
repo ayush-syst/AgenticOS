@@ -2,7 +2,9 @@
 //! calls Linux, our kernel lets it go on here, and we do what Linux would do, with calls of our own.
 //! We have no more rights than the program, so nobody has to trust us.
 mod calls;
+mod devices;
 mod load;
+mod talk;
 
 use crate::files::{self, Facts, how};
 use crate::manager::find;
@@ -14,7 +16,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use devices::Screen;
 use os_core::abi::{error, right};
+use talk::{Stream, Talk};
 
 /// The numbers of Linux errors that we use here.
 pub mod no {
@@ -32,7 +36,15 @@ pub mod no {
     pub const NO_SEEK: i64 = 29;
     pub const RANGE: i64 = 34;
     pub const UNKNOWN: i64 = 38;
+    pub const NO_ROOM: i64 = 28;
+    pub const NOBODY_READS: i64 = 32;
+    pub const NO_SUCH_KIND: i64 = 97;
+    pub const IN_USE: i64 = 98;
+    pub const NO_WAY: i64 = 101;
+    pub const CONNECTED: i64 = 106;
+    pub const NOT_CONNECTED: i64 = 107;
     pub const TIME: i64 = 110;
+    pub const REFUSED: i64 = 111;
 }
 
 type Answer<T = u64> = Result<T, i64>;
@@ -43,6 +55,10 @@ pub struct Start<'a> {
     pub words: &'a [&'a str],
     /// Such as "HOME=/home/Mascot".
     pub settings: &'a [&'a str],
+    /// What it reads from and writes to at number 0. Else there is nothing.
+    pub first: Option<Handle>,
+    /// What it says about its mistakes is thrown away: there could be words of the user in it.
+    pub quiet: bool,
 }
 
 const ROLE: &[u8; 8] = b"linux\0\0\0";
@@ -52,7 +68,7 @@ const ROLE: &[u8; 8] = b"linux\0\0\0";
 /// the file that has the helper, in memory.
 fn message(start: &Start, size: usize, started: u64) -> Vec<u8> {
     let mut all = ROLE.to_vec();
-    all.extend(pack(&[size as u64, started, start.words.len() as u64]));
+    all.extend(pack(&[size as u64, started, start.words.len() as u64, start.quiet.into()]));
     for word in start.words.iter().chain(start.settings) {
         all.extend(word.as_bytes());
         all.push(0);
@@ -62,7 +78,7 @@ fn message(start: &Start, size: usize, started: u64) -> Vec<u8> {
 
 /// Starts a Linux program. `helper`: the file with this code in it. `manager`: its channel to the one
 /// who gives it what it may use.
-pub fn launch(helper: &[u8], file: &[u8], words: &Start, started: u64, limit: usize, manager: Handle) -> Result<Handle, i64> {
+pub fn launch(helper: &[u8], file: &[u8], words: Start, started: u64, limit: usize, manager: Handle) -> Result<Handle, i64> {
     let code = memory(file.len())?;
     let at = map(&code, file.len(), right::READ | right::WRITE)?;
     // SAFETY: the memory is new and large enough, and nobody uses the address after this.
@@ -72,7 +88,10 @@ pub fn launch(helper: &[u8], file: &[u8], words: &Start, started: u64, limit: us
     }
     let size = os_core::image::size(helper).ok_or(error::VALUE)?.all;
     let [here, there] = crate::channel()?;
-    send(&here, &message(words, size, started), vec![crate::log_copy()?, code, manager])?;
+    let first = message(&words, size, started);
+    let mut things = vec![crate::log_copy()?, code, manager];
+    things.extend(words.first);
+    send(&here, &first, things)?;
     crate::start(words.words.first().unwrap_or(&"?"), helper, limit, there)
 }
 
@@ -84,6 +103,8 @@ enum What {
     Nothing,
     Random,
     File(File),
+    Talk(Talk),
+    Screen(Screen),
 }
 
 struct File {
@@ -116,6 +137,8 @@ struct Linux {
     name: Vec<u8>,
     started: u64,
     files: Lock<Option<Handle>>,
+    /// To the program that brings others together.
+    talk: Lock<Option<Handle>>,
     open: Lock<Vec<Option<Open>>>,
     folder: Lock<Vec<u8>>,
     mask: AtomicU32,
@@ -230,7 +253,7 @@ pub fn run(m: Message) -> ! {
 fn start(m: Message) -> Result<Moment, &'static str> {
     const WRONG: &str = "the first message is wrong";
     const FULL: &str = "there is not enough memory";
-    let ([size, started, words], rest) = unpack::<3>(m.bytes.get(ROLE.len()..).ok_or(WRONG)?).ok_or(WRONG)?;
+    let ([size, started, words, quiet], rest) = unpack::<4>(m.bytes.get(ROLE.len()..).ok_or(WRONG)?).ok_or(WRONG)?;
     let mut things = m.handles.into_iter();
     let (file, manager) = (things.next().ok_or(WRONG)?, things.next().ok_or(WRONG)?);
     let mut all: Vec<&[u8]> = rest.split_inclusive(|c| *c == 0).collect();
@@ -238,12 +261,14 @@ fn start(m: Message) -> Result<Moment, &'static str> {
     let name = all.first().map(|n| n[..n.len() - 1].to_vec()).unwrap_or_default();
     let open = |what| Some(Open { what: Arc::new(what), own: false });
     let out = || open(What::Out(Lock::new(vec![])));
+    let first = open(things.next().map_or(What::Nothing, |h| What::Talk(Talk::of(Stream::new(h, true, true)))));
     let the = Linux {
         manager,
         name,
         started,
         files: Lock::new(None),
-        open: Lock::new(vec![open(What::Nothing), out(), out()]),
+        talk: Lock::new(None),
+        open: Lock::new(vec![first, out(), if quiet == 1 { open(What::Nothing) } else { out() }]),
         folder: Lock::new(b"/".to_vec()),
         mask: AtomicU32::new(0o022),
         stacks: Lock::new(vec![]),
@@ -352,6 +377,7 @@ impl Linux {
         let what = match &path[..] {
             b"/dev/null" => What::Nothing,
             b"/dev/urandom" | b"/dev/random" => What::Random,
+            _ if let Some(device) = devices::open(&path) => device?,
             _ => {
                 let kinds = [
                     (flags & 3 != 1, how::READ),

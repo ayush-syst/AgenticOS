@@ -66,6 +66,8 @@ numbers! {
     UNLOCK = 19,
     /// (length of the first), a new password and a new code -> the key for the agent's own files
     NEW_KEYS = 20,
+    /// (number, 0: nobody's, 1: ours and of others who only read, 2: ours alone)
+    LOCK = 21,
 }
 
 /// What the disk is like. Whoever has "keys" among its rights can ask, and change it.
@@ -126,6 +128,8 @@ struct Open {
     list: bool,
     /// Its rights and its time can be changed.
     change: bool,
+    /// See `LOCK`.
+    lock: u64,
 }
 
 struct Client {
@@ -226,7 +230,7 @@ pub fn run(control: &Handle, [most, start]: [u64; 2], key: &[u8], manager: Handl
     let begin = now() + start;
     let (disk, state, first) = find_disk(Box::leak(Box::new(manager)));
     let memory = if state == state::NONE { &FOLDERS[..] } else { &[] };
-    for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755)].iter().chain(memory) {
+    for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755), ("/dev", 0o755)].iter().chain(memory) {
         let _ = tree.make_folder(&all, folder.as_bytes(), *rights, begin);
     }
     tree.closed = state != state::NONE;
@@ -236,7 +240,7 @@ pub fn run(control: &Handle, [most, start]: [u64; 2], key: &[u8], manager: Handl
     {
         f.state = state::BAD;
     }
-    say!("the disk: {}", ["there is none", "new", "locked", "open", "it can't be used"][f.state as usize]);
+    say!("the disk {}", ["is not there", "is new", "is locked", "is open", "can't be used"][f.state as usize]);
     serve(control, &mut f)
 }
 
@@ -342,6 +346,20 @@ impl Files {
                 }
             };
         }
+        if what == LOCK {
+            let ([n, kind], _) = some(rest)?;
+            let node = opened(n)?.node;
+            let place = n.wrapping_sub(base) as usize;
+            let others = clients.iter().flat_map(|c| c.open.iter().enumerate().map(move |(at, o)| ((c.channel, at), o)));
+            let mut others = others.filter(|(who_, _)| *who_ != (who.0, place)).filter_map(|(_, o)| o.as_ref()).filter(|o| o.node == node);
+            if others.any(|o| o.lock * kind > 1) {
+                return Err(11);
+            }
+            if let Some(o) = clients.iter_mut().find(|c| c.channel == who.0).and_then(|c| c.open[place].as_mut()) {
+                o.lock = kind;
+            }
+            return Ok(vec![]);
+        }
         match what {
             OPEN => {
                 let ([flags, mode], path) = some(rest)?;
@@ -362,7 +380,7 @@ impl Files {
                 }
                 let folder = matches!(tree.node(node)?.kind, Kind::Folder(_));
                 let change = tree.may_change(may, path, !has(how::NO_LINK)).is_ok();
-                let one = Some(Open { node, change, read: has(how::READ), write: has(how::WRITE), list });
+                let one = Some(Open { node, change, read: has(how::READ), write: has(how::WRITE), list, lock: 0 });
                 if number == c.open.len() { c.open.push(one) } else { c.open[number] = one }
                 Ok(pack(&[base + number as u64, if folder { FOLDER_KIND } else { FILE }]))
             }

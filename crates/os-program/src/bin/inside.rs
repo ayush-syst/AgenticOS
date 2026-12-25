@@ -7,12 +7,12 @@ extern crate alloc;
 
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{Ended, SECOND, right, why};
+use os_core::abi::{Ended, Wait, SECOND, right, why};
 use os_core::archive;
 use os_program::linux::{self, Start};
 use os_program::machine::Machine;
-use os_program::manager::{Manager, drive, find, name};
-use os_program::{Handle, Message, channel, end, ended, files, format, log_copy, log_to, map, now, pack, receive, say, send, size, sleep, start, stop, unpack};
+use os_program::manager::{Manager, drive, find, form, name};
+use os_program::{Handle, Message, channel, end, ended, files, format, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, start, stop, unpack, wait};
 
 fn begin(from: Handle) {
     let Ok(mut m) = receive(&from) else { return };
@@ -22,6 +22,9 @@ fn begin(from: Handle) {
         "linux" => linux::run(m),
         "stops" => stops(&m.handles[0], core::str::from_utf8(&m.bytes[8..]).unwrap()),
         "user" => user(&m.handles[0]),
+        "asks" => asks(&m.handles[0]),
+        "house" => keep_house(m),
+        "crashes" => crashes(&m.handles[0], &m.handles[1]),
         name => drive(name, &from, m),
     }
 }
@@ -30,7 +33,7 @@ os_program::program!(begin);
 
 const MB: usize = 1 << 20;
 const SETTINGS: [&str; 5] = ["HOME=/home/Mascot", "TMPDIR=/data", "XDG_RUNTIME_DIR=/run", "RUST_BACKTRACE=0", "NOBODY=\u{e4}"];
-const ALL: &str = "files0 /tmp=w /run=w /data=w /home/Mascot=w";
+const ALL: &str = "files0 /tmp=w /run=w /data=w /home/Mascot=w; talk0 listen";
 
 struct Inside<'a> {
     me: &'a [u8],
@@ -58,8 +61,8 @@ impl Inside<'_> {
             .map(|(words, may)| {
                 let file = archive::files(self.files).find(|f| f.0.starts_with(words[0])).expect("the file is there").1;
                 let [here, there] = channel().unwrap();
-                self.manager.serve(here, &[may]);
-                linux::launch(self.me, file, &Start { words, settings: &SETTINGS }, self.started, limit, there).unwrap()
+                self.manager.serve(here, &may.split("; ").collect::<Vec<_>>());
+                linux::launch(self.me, file, Start { words, settings: &SETTINGS, first: None, quiet: false }, self.started, limit, there).unwrap()
             })
             .collect();
         self.manager.run();
@@ -126,8 +129,12 @@ fn stops(manager: &Handle, name: &str) {
     let who = if name == "files0" { None } else { Some(find(manager, name).unwrap()) };
     let all = find(manager, "files0").unwrap();
     let mut ask = pack(&[files::LOOK, files::BY_PATH, 1]);
-    ask.extend(b"/data/ready");
-    ask.extend(if name == "files0" { "" } else { "-disk" }.bytes());
+    let ready: &[u8] = match name {
+        "disk1" => b"/data/ready-disk",
+        "talk0" => b"/data/ready-talk",
+        _ => b"/data/ready",
+    };
+    ask.extend(ready);
     loop {
         send(&all[0], &ask, vec![]).unwrap();
         if unpack::<1>(&receive(&all[0]).unwrap().bytes).unwrap().0 == [0] {
@@ -136,6 +143,80 @@ fn stops(manager: &Handle, name: &str) {
         sleep(5_000_000);
     }
     stop(&who.as_ref().unwrap_or(&all)[1]).unwrap();
+    if name == "talk0" {
+        let mut remove = pack(&[files::REMOVE, 0]);
+        remove.extend(ready);
+        send(&all[0], &remove, vec![]).unwrap();
+        assert_eq!(unpack::<1>(&receive(&all[0]).unwrap().bytes).unwrap().0, [0]);
+    }
+}
+
+/// Has the rights of the window or of the service, and asks for more.
+fn asks(manager: &Handle) {
+    let to = find(manager, "files0").unwrap().remove(0);
+    for what in [files::STATE, files::UNLOCK, files::NEW_KEYS] {
+        send(&to, &pack(&[what, 0]), vec![]).unwrap();
+        assert_eq!(unpack::<1>(&receive(&to).unwrap().bytes).unwrap().0, [13]);
+    }
+    assert!(find(manager, "disk0").is_err());
+    // Nobody but the house brings others.
+    let [here, _there] = channel().unwrap();
+    send(manager, b"files0 /=w keys", vec![here]).unwrap();
+    assert_ne!(unpack::<1>(&receive(manager).unwrap().bytes).unwrap().0, [0]);
+}
+
+/// The real house, but "crashes" gets each program that it starts.
+fn keep_house(m: Message) {
+    let ([started], _) = unpack(&m.bytes[8..]).unwrap();
+    let mut given = m.handles.into_iter();
+    let (manager, files, watch) = (given.next().unwrap(), given.next().unwrap(), given.next());
+    let whole = size(&files).unwrap();
+    // SAFETY: as in `first`.
+    let files = unsafe { core::slice::from_raw_parts(map(&files, whole, right::READ).unwrap(), whole) };
+    let file = |name| archive::file(files, name).unwrap();
+    let mut h = house::House::new(manager, file("init"), file("mascot"), started).unwrap();
+    h.watch = watch;
+    h.run().unwrap();
+}
+
+/// Ends the window and then the service. Each has to come back alone. Then the program with the files:
+/// after that, the service has to begin again, because what it had open is gone.
+fn crashes(watch: &Handle, manager: &Handle) {
+    let next = |name: &str| {
+        let mut m = receive(watch).unwrap();
+        assert_eq!(m.bytes, name.as_bytes());
+        m.handles.remove(0)
+    };
+    let runs = |p: &Handle| wait(&mut [Wait { handle: p.0, want: 0, got: 0 }], 0).is_err();
+    let (service, window) = (next("service"), next("window"));
+    sleep(3 * SECOND);
+    stop(&window).unwrap();
+    let window = next("window");
+    assert!(runs(&service), "a mistake of the window ended the service");
+    stop(&service).unwrap();
+    let mut service = next("service");
+    assert!(runs(&window), "a mistake of the service ended the window");
+    sleep(3 * SECOND);
+    stop(&find(manager, "files0").unwrap()[1]).unwrap();
+    let old = core::mem::replace(&mut service, next("service"));
+    assert!(!runs(&old) && runs(&window), "after a mistake of the files, only the service begins again");
+    // Nobody does anything now. The first picture is over soon.
+    sleep(5 * SECOND);
+    let (begin, before) = (now(), [&window, &service].map(|p| ran(p).unwrap()));
+    sleep(10 * SECOND);
+    let all = now() - begin;
+    let after = [&window, &service].map(|p| ran(p).unwrap());
+    for (name, n) in [("window", 0), ("service", 1)] {
+        let part = (after[n] - before[n]) * 100 / all;
+        say!("INSIDE: the {name} needs {part}% of the processor while nobody does anything");
+        assert!(part < 50, "it should sleep");
+    }
+    assert!(runs(&window) && runs(&service));
+    say!("INSIDE: the window and the service came back: ok");
+    // The house still wants to tell somebody.
+    loop {
+        let _ = receive(watch).map_err(|_| end(0));
+    }
 }
 
 fn first(m: Message) {
@@ -143,6 +224,7 @@ fn first(m: Message) {
     let (files, machine) = (things.next().unwrap(), things.next().unwrap());
     let whole = size(&files).unwrap();
     let at = map(&files, whole, right::READ).unwrap();
+    let archive = files;
     // SAFETY: the kernel put the files there, and nobody can change them.
     let files = unsafe { core::slice::from_raw_parts(at, whole) };
     let me = archive::file(files, "init").unwrap();
@@ -150,7 +232,7 @@ fn first(m: Message) {
     let date = machine.date().unwrap();
     say!("INSIDE: the date is {date}");
     let started = date * SECOND - now();
-    let manager = Manager::new(machine.0, Some([48 * MB as u64, started]), None, me);
+    let manager = Manager::new(machine.0, Some([48 * MB as u64, started]), things.next().zip(form(&m.bytes)), me);
     let mut i = Inside { me, files, started, manager };
     let good = |e: &Ended| (e.why, e.code) == (why::DONE, 0);
 
@@ -191,6 +273,8 @@ fn first(m: Message) {
         say!("INSIDE: {what}: {}", if ok { "ok" } else { "FAILED" });
         failed += u32::from(!ok);
     };
+    let how = i.run(64 * MB, &[(&one("walls::each_gets_its_own_answer"), "files0 /tmp=w; keys0")]);
+    check("many threads ask the manager at the same time", good(&how[0]));
     let before = i.run(64 * MB, &[(&one("walls::first"), ALL)]);
     let how = i.run(64 * MB, &[(&one("walls::less"), "files0 /tmp/own=w /tmp/look=r"), (&one("walls::writes"), "files0 /tmp/both=w"), (&one("walls::reads"), "files0 /tmp/both=r")]);
     check("each program has only its folders", good(&before[0]) && how.iter().all(good));
@@ -201,6 +285,24 @@ fn first(m: Message) {
     check("each end is known, and the others go on", kinds == [(why::DONE, 134), (why::FAULT, 14), (why::FAULT, 14), (why::DONE, 42), (why::DONE, 0)]);
     let how = i.run(64 * MB, &[(&one("walls::full"), ALL)]);
     check("no more room for files", good(&how[0]));
+    let both = "files0 /data=w; talk0 listen";
+    i.manager.open = true;
+    let stopper = i.role("stops", "talk0", &["files0 /data=w", "talk0"]);
+    let how = i.run(64 * MB, &[(&one("calls::answers"), both), (&one("calls::asks"), both)]);
+    check("the one who connects programs starts again", how.iter().all(good) && good(&ended(&stopper).unwrap()));
+    i.manager.open = false;
+    let how = i.run(64 * MB, &[(&one("calls::may_not"), "files0 /tmp=w")]);
+    check("a program that may not call", good(&how[0]));
+    let how = i.run(64 * MB, &[(&one("calls::only_calls"), "files0 /tmp=w; talk0")]);
+    check("a program that may only call", good(&how[0]));
+    let (window, service) = (house::WINDOW.join("; "), house::SERVICE.join("; "));
+    let how = i.run(64 * MB, &[(&one("walls::window"), &window), (&one("walls::service"), &service)]);
+    check("the walls between the window and the service", how.iter().all(good));
+    for may in [&house::WINDOW[..], &house::PASSWORD, &house::SERVICE] {
+        let who = i.role("asks", "", may);
+        i.manager.run();
+        check("nobody else gets the keys", good(&ended(&who).unwrap()));
+    }
     // This one takes all files away, so it comes last.
     if state == files::state::NONE {
         i.manager.open = true;
@@ -208,10 +310,27 @@ fn first(m: Message) {
         let how = i.run(64 * MB, &[(&["test-linux", "--ignored", "--exact", "files_restart"], ALL)]);
         check("the files start again", good(&how[0]) && good(&ended(&stopper).unwrap()));
     }
+    if state == files::state::NONE && archive::file(files, "mascot").is_some() {
+        let ([here, there], [side, begin], [tells, hears]) = (channel().unwrap(), channel().unwrap(), channel().unwrap());
+        i.manager.serve(here, &["others", "screen0", "power0", "files0 /=w keys"]);
+        let mut first = b"house\0\0\0".to_vec();
+        first.extend(pack(&[started]));
+        send(&side, &first, vec![log_copy().unwrap(), there, archive.copy(right::READ | right::GIVE).unwrap(), tells]).unwrap();
+        let house = start("house", me, house::MEMORY, begin).unwrap();
+        let [side, begin] = channel().unwrap();
+        let [here, there] = channel().unwrap();
+        i.manager.serve(here, &["files0 /tmp=r"]);
+        i.manager.open = true; // so it can end the program with the files
+        send(&side, b"crashes\0", vec![log_copy().unwrap(), hears, there]).unwrap();
+        let crashes = start("crashes", me, 16 * MB, begin).unwrap();
+        // The house goes on until somebody presses the button. Its test ends before that, if it fails.
+        let how = i.manager.run_for(&house);
+        check("the house ends when the user wants it", good(&how) && good(&ended(&crashes).unwrap()));
+    }
     // Not for Linux, and damaged ones.
     let [_here, there] = channel().unwrap();
-    let words = Start { words: &["damaged"], settings: &[] };
-    let p = linux::launch(me, me, &words, started, 16 * MB, there).unwrap();
+    let words = Start { words: &["damaged"], settings: &[], first: None, quiet: false };
+    let p = linux::launch(me, me, words, started, 16 * MB, there).unwrap();
     check("a file that is no Linux program", (ended(&p).unwrap().why, ended(&p).unwrap().code) == (why::DONE, 127));
     if state == files::state::NEW && failed == 0 {
         i.run(64 * MB, &[(&disk("disk::endless"), ALL)]);

@@ -8,7 +8,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, Wait, call, error, news, right, why};
+use os_core::abi::{BUTTON, END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, Wait, call, error, news, right, why};
 use os_core::maps::DEVICE;
 use os_core::pages::PAGE;
 
@@ -326,6 +326,11 @@ fn port(me: &Program, number: u64, at: u64, size: u64, need: u32) -> Answer<u16>
 fn interrupt(s: &mut System, me: &Program, number: u64, line: u64, to: u64) -> Answer {
     machine(me, number)?;
     enough()?;
+    if line == BUTTON {
+        let event = Rc::new(Event::default());
+        s.button = Rc::downgrade(&event);
+        return add(me, Thing::Event(event));
+    }
     let (event, vector) = s.interrupt()?;
     if line == MESSAGE_LINE {
         // To this processor, and with this number.

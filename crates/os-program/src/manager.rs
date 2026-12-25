@@ -2,11 +2,11 @@
 //! drivers have in common.
 use crate::machine::{Device, Machine, Pci};
 use crate::picture::Form;
-use crate::{Answer, Handle, Message, channel, disk, end, files, input, log_copy, look, now, pack, picture, receive, say, send, start, unpack, wait};
+use crate::{Answer, Handle, Lock, Message, channel, disk, end, files, input, log_copy, look, now, pack, picture, receive, say, send, start, talk, unpack, wait};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{Ended, NEVER, Wait, error, news, right};
+use os_core::abi::{Ended, NEVER, Wait, error, news, right, why};
 
 /// What a driver does for others. Each has its own channel.
 pub trait Service {
@@ -95,6 +95,8 @@ pub fn drive(name: &str, control: &Handle, m: Message) -> ! {
         "disk" => unpack(numbers).map(|(n, _)| disk::run(control, [next(), next(), next()], n)),
         "mouse" => unpack(numbers).map(|(n, _)| input::mouse(control, [next(), next(), next()], n)),
         "keys" => Some(input::keys(control, next(), next())),
+        "power" => Some(input::power(control, next())),
+        "talk" => Some(talk::run(control)),
         "files" => unpack(numbers).map(|(n, more)| files::run(control, n, more, next())),
         "screen" => unpack(numbers).map(|(n, _)| picture::run(control, &next(), n)),
         _ => None,
@@ -171,6 +173,10 @@ impl<'a> Manager<'a> {
         if let (Ok(ports), Ok(event)) = (machine.ports(0x60, 5), machine.line(1)) {
             m.add("keys", vec![ports.0, event], vec![], None);
         }
+        if let Ok(event) = machine.button() {
+            m.add("power", vec![event], vec![], None);
+        }
+        m.add("talk", vec![], vec![], None);
         let found: Vec<_> = m.pci.iter().flat_map(|p| p.all().into_iter().filter_map(|d| Some((d, p.virtio(d)?, p.open(&machine, d))))).collect();
         for (d, kind, parts) in found {
             let name = match kind {
@@ -245,6 +251,24 @@ impl<'a> Manager<'a> {
     /// Goes on until all clients are gone.
     pub fn run(&mut self) {
         while !self.clients.is_empty() {
+            self.turn(None);
+        }
+    }
+
+    /// Goes on until this program has ended.
+    pub fn run_for(&mut self, program: &Handle) -> Ended {
+        loop {
+            self.turn(Some(program));
+            let mut how = Ended::default();
+            if ask!(ENDED, program.0, &raw mut how).is_ok() && how.why != why::NOT {
+                return how;
+            }
+        }
+    }
+
+    /// Does what there is to do, or waits until something happens.
+    fn turn(&mut self, also: Option<&Handle>) {
+        {
             for n in 0..self.drivers.len() {
                 if self.drivers[n].next <= now() && self.start(n).is_err() {
                     self.ended(n);
@@ -252,9 +276,10 @@ impl<'a> Manager<'a> {
             }
             let runs = self.drivers.iter().filter_map(|d| Some(Wait { handle: d.runs.as_ref()?.0.0, want: news::ENDED, got: 0 }));
             let mut all: Vec<_> = runs.chain(self.clients.iter().chain(&self.helper).map(|c| Wait { handle: c.0.0, want: news::MESSAGE, got: 0 })).collect();
+            all.extend(also.map(|h| Wait { handle: h.0, want: news::ENDED, got: 0 }));
             let next = self.drivers.iter().map(|d| d.next).min().unwrap_or(NEVER);
             if wait(&mut all, next).is_err() {
-                continue; // a driver has to start again
+                return; // a driver has to start again
             }
             for w in all.iter().filter(|w| w.got != 0) {
                 if let Some(n) = self.drivers.iter().position(|d| d.runs.as_ref().is_some_and(|r| r.0.0 == w.handle)) {
@@ -262,7 +287,13 @@ impl<'a> Manager<'a> {
                     let _ = ask!(ENDED, w.handle, &raw mut how);
                     self.ended(n);
                 } else if let Some((client, may)) = self.clients.iter().chain(&self.helper).find(|c| c.0.0 == w.handle) {
-                    let answered = look(client).and_then(|m| {
+                    let mut new = None;
+                    let answered = look(client).and_then(|mut m| {
+                        // One who may bring others has a new one, and says what it may use.
+                        if let (true, Some(one)) = (may.iter().any(|m| m == "others"), m.handles.pop()) {
+                            new = Some((one, String::from_utf8_lossy(&m.bytes).lines().map(String::from).collect()));
+                            return send(client, &pack(&[0]), vec![]);
+                        }
                         let whole = name(&m.bytes);
                         let things = match may.iter().find(|m| m.split(' ').next() == Some(whole)) {
                             Some(m) => self.connect(whole, m[whole.len()..].trim_start(), client),
@@ -274,6 +305,7 @@ impl<'a> Manager<'a> {
                         self.clients.retain(|c| c.0.0 != w.handle);
                         self.helper.take_if(|c| c.0.0 == w.handle);
                     }
+                    self.clients.extend(new);
                 }
             }
         }
@@ -308,9 +340,10 @@ pub fn form(bytes: &[u8]) -> Option<Form> {
 
 /// Asks the manager for a driver, and waits while it starts again.
 pub fn find(manager: &Handle, whole: &str) -> Answer<Vec<Handle>> {
+    // Only one thread asks at a time. Else each could get the answer for another one.
+    static ONE: Lock<()> = Lock::new(());
     loop {
-        send(manager, whole.as_bytes(), vec![])?;
-        let m = receive(manager)?;
+        let m = ONE.with(|()| send(manager, whole.as_bytes(), vec![]).and_then(|()| receive(manager)))?;
         match unpack::<1>(&m.bytes).ok_or(error::VALUE)?.0[0] as i64 {
             0 => return Ok(m.handles),
             // It starts again, or so many ask at the same time that its channel is full.

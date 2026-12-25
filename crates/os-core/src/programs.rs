@@ -314,6 +314,10 @@ impl Event {
             self.waiting.news();
         }
     }
+
+    pub fn is_set(&self) -> bool {
+        self.set.get()
+    }
 }
 
 #[derive(Clone)]

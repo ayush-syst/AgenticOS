@@ -3,8 +3,11 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write, pipe};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, RwLock, mpsc};
@@ -291,6 +294,156 @@ fn words_and_settings() {
     std::env::set_current_dir("/").unwrap();
 }
 
+/// What `poll` says about these: something to read (1), room to write (4), the other side is gone (16).
+fn ready(all: &[(i32, i16)], most: i32) -> Vec<i16> {
+    #[repr(C)]
+    struct Poll(i32, i16, i16);
+    unsafe extern "C" {
+        fn poll(all: *mut Poll, count: u64, most: i32) -> i32;
+    }
+    let mut list: Vec<Poll> = all.iter().map(|(fd, want)| Poll(*fd, *want, 0)).collect();
+    // SAFETY: the list has this length and lives until the call is over.
+    let count = unsafe { poll(list.as_mut_ptr(), list.len() as u64, most) };
+    assert_eq!(count as usize, list.iter().filter(|p| p.2 != 0).count());
+    list.iter().map(|p| p.2).collect()
+}
+
+#[test]
+fn pipes_carry_all_in_order() {
+    let (mut from, mut to) = pipe().unwrap();
+    assert_eq!(ready(&[(from.as_raw_fd(), 1), (to.as_raw_fd(), 4)], 0), [0, 4]);
+    // Much more than a pipe can hold, so both have to wait for each other.
+    let big: Vec<u8> = (0..700_000u32).flat_map(|n| n.to_le_bytes()).collect();
+    let copy = big.clone();
+    let writer = thread::spawn(move || {
+        to.write_all(&copy).unwrap();
+        let mut second = to.try_clone().unwrap();
+        drop(to);
+        second.write_all(b"end").unwrap();
+    });
+    let mut all = vec![0; 3];
+    from.read_exact(&mut all).unwrap(); // a small part of a large one
+    from.read_to_end(&mut all).unwrap();
+    writer.join().unwrap();
+    assert!(all.strip_suffix(b"end").unwrap() == big);
+    assert_eq!(from.read(&mut [0; 9]).unwrap(), 0, "it stays at its end");
+
+    // Nobody reads any more.
+    let (from, mut to) = pipe().unwrap();
+    drop(from);
+    assert_eq!(to.write(b"x").unwrap_err().kind(), ErrorKind::BrokenPipe);
+    // The wrong side.
+    let (from, _to) = pipe().unwrap();
+    // SAFETY: `from` stays open until the end, and `ManuallyDrop` does not close it twice.
+    let mut wrong = std::mem::ManuallyDrop::new(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(from.as_raw_fd()) });
+    assert_eq!(error(wrong.write(b"x")), 9);
+}
+
+#[test]
+fn poll_wakes_up_for_the_right_one() {
+    let (mut a, wake_a) = pipe().unwrap();
+    let (b, wake_b) = pipe().unwrap();
+    let both = [(a.as_raw_fd(), 1), (b.as_raw_fd(), 1), (-1, 1)];
+    let start = Instant::now();
+    assert_eq!(ready(&both, 30), [0; 3]);
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    let later = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        (&wake_a).write_all(b"12").unwrap();
+        wake_a
+    });
+    assert_eq!(ready(&both, -1), [1, 0, 0]);
+    let _wake_a = later.join().unwrap();
+    a.read_exact(&mut [0]).unwrap();
+    assert_eq!(ready(&both, -1), [1, 0, 0], "one byte is still there");
+    a.read_exact(&mut [0]).unwrap();
+    assert_eq!(ready(&both, 0), [0; 3]);
+    drop(wake_b);
+    assert_eq!(ready(&both, -1)[1] & 16, 16, "the other side is gone");
+}
+
+#[test]
+fn two_sides_talk() {
+    let (mut a, mut b) = UnixStream::pair().unwrap();
+    a.write_all(b"one\ntwo\n").unwrap();
+    let mut four = [0; 4];
+    b.read_exact(&mut four).unwrap();
+    assert_eq!(&four, b"one\n");
+    b.write_all(b"back").unwrap();
+    a.read_exact(&mut four).unwrap();
+    assert_eq!(&four, b"back");
+    // Only as long as it was told to wait.
+    a.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    assert_eq!(a.read(&mut four).unwrap_err().kind(), ErrorKind::WouldBlock);
+    a.set_nonblocking(true).unwrap();
+    assert_eq!(a.read(&mut four).unwrap_err().kind(), ErrorKind::WouldBlock);
+    // One direction ends, and the other one goes on.
+    a.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut rest = vec![];
+    b.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, b"two\n");
+    assert_eq!(a.write(b"x").unwrap_err().kind(), ErrorKind::BrokenPipe);
+    b.write_all(b"last").unwrap();
+    a.set_nonblocking(false).unwrap();
+    a.read_exact(&mut four).unwrap();
+    assert_eq!(&four, b"last");
+}
+
+#[test]
+fn calls_inside_the_computer() {
+    let house = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = house.local_addr().unwrap();
+    assert!(at.port() != 0 && at.ip().is_loopback());
+    assert_eq!(TcpListener::bind(at).unwrap_err().kind(), ErrorKind::AddrInUse);
+    let calls: Vec<_> = (0..8u32)
+        .map(|n| {
+            thread::spawn(move || {
+                let mut s = TcpStream::connect(at).unwrap();
+                assert_eq!(s.peer_addr().unwrap(), at);
+                s.write_all(&n.to_le_bytes()).unwrap();
+                let mut big = vec![];
+                s.read_to_end(&mut big).unwrap();
+                assert!(big.len() == 200_000 && big.iter().all(|b| *b == n as u8));
+            })
+        })
+        .collect();
+    let mut seen = 0;
+    for _ in 0..8 {
+        let (mut s, from) = house.accept().unwrap();
+        assert!(from.ip().is_loopback());
+        let mut n = [0; 4];
+        s.read_exact(&mut n).unwrap();
+        seen |= 1 << n[0];
+        s.write_all(&vec![n[0]; 200_000]).unwrap();
+    }
+    calls.into_iter().for_each(|c| c.join().unwrap());
+    assert_eq!(seen, 0xFF);
+    drop(house);
+    assert_eq!(TcpStream::connect(at).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+    TcpListener::bind(at).unwrap();
+}
+
+#[test]
+fn a_locked_file_is_taken() {
+    let t = Folder::new();
+    let open = || OpenOptions::new().write(true).create(true).truncate(false).open(t.at("lock")).unwrap();
+    let (one, two) = (open(), open());
+    one.lock().unwrap();
+    assert!(matches!(two.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    assert!(matches!(two.try_lock_shared(), Err(fs::TryLockError::WouldBlock)));
+    let waits = thread::spawn(move || {
+        two.lock().unwrap();
+        two
+    });
+    thread::sleep(Duration::from_millis(20));
+    one.unlock().unwrap();
+    let two = waits.join().unwrap();
+    assert!(one.try_lock().is_err());
+    drop(two); // closing it is enough
+    one.try_lock_shared().unwrap();
+    open().try_lock_shared().unwrap();
+}
+
 /// These run only on our own kernel. `src/bin/inside.rs` starts them, each with other folders.
 mod walls {
     use super::*;
@@ -304,6 +457,16 @@ mod walls {
         fs::write("/tmp/look/book", "book").unwrap();
         fs::write("/tmp/secret/s", "secret").unwrap();
         let _ = symlink("/tmp/secret", "/tmp/own/door");
+    }
+
+    /// It may use the keyboard and not the mouse. Each time it opens one, it asks for it again.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn each_gets_its_own_answer() {
+        let open = |n: usize| (0..1000).filter(|_| File::open(format!("/dev/input/event{}", n % 2)).is_ok()).count();
+        let all: Vec<_> = (0..4).map(|n| thread::spawn(move || open(n))).collect();
+        let all: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(all, [1000, 0, 1000, 0]);
     }
 
     #[test]
@@ -352,6 +515,29 @@ mod walls {
             assert_eq!(there(&format!("/tmp/both/{n}")), format!("{n}."));
         }
         assert_eq!(error(fs::remove_file("/tmp/both/1")), 30);
+    }
+
+    /// With the rights of the real window.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn window() {
+        assert!(OpenOptions::new().read(true).write(true).open("/dev/fb0").is_ok());
+        assert!(File::open("/dev/input/event0").is_ok());
+        for no in ["/data", "/home/Mascot", "/run/mascot", "/run/mascot/mascot.key"] {
+            assert!(fs::read_dir(no).is_err() && File::open(no).is_err(), "{no}");
+        }
+        assert!(fs::write("/run/meeting/session", "").is_err());
+        assert!(fs::write("/dev/input/event9", "").is_err());
+    }
+
+    /// With the rights of the real service.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn service() {
+        for no in ["/dev/fb0", "/dev/input/event0", "/dev/input/event1", "/dev/input/event2", "/run/screen"] {
+            assert!(File::open(no).is_err(), "{no}");
+        }
+        fs::write("/data/mine", "").and_then(|()| fs::remove_file("/data/mine")).unwrap();
     }
 
     #[test]
@@ -475,6 +661,75 @@ mod disk {
             fs::write("/data/count.new", n.to_string()).unwrap();
             fs::rename("/data/count.new", "/data/count").unwrap();
             println!("saved {n}");
+        }
+    }
+}
+
+/// Who may call whom.
+mod calls {
+    use super::*;
+
+    const AT: &str = "127.0.0.1:4711";
+
+    /// Answers until somebody says "end".
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn answers() {
+        let house = TcpListener::bind(AT).unwrap();
+        loop {
+            let (mut s, _) = house.accept().unwrap();
+            let mut word = [0; 3];
+            s.read_exact(&mut word).unwrap();
+            s.write_all(&word).unwrap();
+            if &word == b"end" {
+                return;
+            }
+        }
+    }
+
+    /// Calls again and again. The one who connects them ends in between.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn asks() {
+        let call = |word: &[u8; 3]| {
+            let mut s = loop {
+                match TcpStream::connect(AT) {
+                    Ok(s) => break s,
+                    // The other one is not there yet, or not again.
+                    Err(e) => assert_eq!(e.kind(), ErrorKind::ConnectionRefused),
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            s.write_all(word).unwrap();
+            s.read_exact(&mut [0; 3]).unwrap();
+            s
+        };
+        let _old = call(b"one");
+        fs::write("/data/ready-talk", "").unwrap();
+        while Path::new("/data/ready-talk").exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        call(b"two");
+        call(b"end");
+    }
+
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn may_not() {
+        assert_eq!(error(TcpStream::connect(AT)), 13);
+        assert_eq!(error(TcpListener::bind(AT)), 13);
+        assert!(UnixStream::pair().is_ok());
+    }
+
+    /// This one may call, but nobody may call it.
+    #[test]
+    #[ignore = "only on our own kernel"]
+    fn only_calls() {
+        assert_eq!(TcpStream::connect(AT).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+        assert_eq!(error(TcpListener::bind(AT)), 13);
+        assert!(!Path::new("/dev/fb0").exists() || File::open("/dev/fb0").is_err());
+        for n in 0..3 {
+            assert!(File::open(format!("/dev/input/event{n}")).is_err());
         }
     }
 }

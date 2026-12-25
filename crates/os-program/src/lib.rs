@@ -28,12 +28,14 @@ macro_rules! ask {
 pub mod clients;
 pub mod disk;
 pub mod files;
+pub mod house;
 pub mod input;
 pub mod linux;
 pub mod machine;
 pub mod manager;
 pub mod picture;
 pub mod store;
+pub mod talk;
 pub mod tree;
 pub mod virtio;
 
@@ -207,6 +209,11 @@ pub fn start(name: &str, file: &[u8], limit: usize, gift: Handle) -> Answer<Hand
     Ok(p)
 }
 
+/// So many billionths of a second this program had the processor.
+pub fn ran(p: &Handle) -> Answer {
+    ask!(RAN, p.0)
+}
+
 /// Ends a program at once.
 pub fn stop(p: &Handle) -> Answer {
     ask!(STOP, p.0)
@@ -243,6 +250,12 @@ pub fn random(to: &mut [u8]) -> Answer<()> {
 pub struct Lock<T>(AtomicU32, UnsafeCell<T>);
 // SAFETY: see above.
 unsafe impl<T: Send> Sync for Lock<T> {}
+
+impl<T: Default> Default for Lock<T> {
+    fn default() -> Lock<T> {
+        Lock::new(T::default())
+    }
+}
 
 impl<T> Lock<T> {
     pub const fn new(inside: T) -> Lock<T> {
