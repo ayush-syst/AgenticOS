@@ -6,7 +6,10 @@
 #   appliance.ps1 build     only build the image
 #   appliance.ps1 test      run the acceptance tests of SPEC.md in the virtual machine
 #   appliance.ps1 get       only get the base files (270 MB) into the folder "base"
-param([ValidateSet('start', 'build', 'test', 'get')][string]$do = 'start')
+#   appliance.ps1 core      only build the images with our own kernel (Phase 2). The same source, version
+#                           and key always give the same bytes, in any folder.
+param([ValidateSet('start', 'build', 'test', 'get', 'core')][string]$do = 'start',
+  [long]$version = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), [string]$key = 'keys\system.key')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very slow
 Set-Location (Split-Path $PSScriptRoot)
@@ -85,22 +88,48 @@ function Get-Brain {
 $thinking = '-m', '2560', '-smp', '6', '-drive', "if=virtio,format=raw,readonly=on,file=$brain"
 
 $linux = 'x86_64-unknown-linux-musl'
-$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() # the version
+$uefi = 'target\x86_64-unknown-uefi\release'
+$now = $version
 $out = 'target\appliance'
+# Names of folders of this computer would go into the programs. The variables can't hold a name with a
+# space. Then all works, but another folder gives other bytes.
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
+if ("$cargo$PWD" -notmatch ' ') {
+  $env:CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS = "--remap-path-prefix=$cargo=cargo --remap-path-prefix=$PWD=mascot"
+  $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = $env:CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS
+}
 
 # The image with our program as the first and only program, or with the tests. Or an update.
 function New-Image($name, $version, $first, $more) {
   $drivers = (Get-ChildItem base\drivers -Recurse -Filter modules.dep).DirectoryName
-  Run cargo run --locked --release -q -p os-image '--' "$out\$name" keys\system.key $version target\x86_64-unknown-uefi\release\os-boot.efi base\linux\boot\vmlinuz-virt $drivers $first @more
+  Run cargo run --locked --release -q -p os-image '--' "$out\$name" $key $version $uefi\os-boot.efi base\linux\boot\vmlinuz-virt $drivers $first @more
 }
 
-function Build-Image {
+# The programs that both systems need. The window and the service are the same file in both.
+function Build-Common {
   New-Item -ItemType Directory -Force $out | Out-Null
   # The secret key makes a system that the appliance trusts. The first build makes it. It never
   # leaves this computer, and the programs only get the public half.
-  $env:MASCOT_KEY = Run cargo run --locked --release -q -p os-image '--' key keys\system.key
+  $env:MASCOT_KEY = Run cargo run --locked --release -q -p os-image '--' key $key
   Run cargo build --locked --release -p os-shell --bin os-shell --target $linux
   Run cargo build --locked --release -p os-boot --target x86_64-unknown-uefi
+  # The tests build it once more, with other options.
+  Copy-Item "target\$linux\release\os-shell" "$out\mascot"
+}
+
+# An image or an update with our own kernel, this first program and these files.
+function New-Core($name, $version, $first, [string[]]$more) {
+  Run cargo run --locked --release -q -p os-image '--' "$out\$name" $key $version $uefi\os-boot.efi $uefi\os-core.efi '-' $first @more
+}
+
+function Build-Core {
+  Run cargo build --locked --release -p os-program --target x86_64-unknown-uefi
+  Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi
+  foreach ($name in 'core.img', 'core.recovery.img') { New-Core $name $now $uefi\first.efi "$out\mascot" }
+}
+
+function Build-Image {
+  Build-Common
   # The voice, and the speech model without the parts for Windows.
   & scripts\get-voice.ps1
   & scripts\get-ears.ps1
@@ -147,6 +176,11 @@ function New-Disk($path, $size) {
 $sound = '-audiodev', 'dsound,id=sound', '-device', 'virtio-sound-pci,audiodev=sound'
 $qemu = "$PWD\base\qemu\qemu-system-x86_64.exe"
 
+if ($do -eq 'core') {
+  Build-Common
+  Build-Core
+  return
+}
 Get-Base
 if ($do -eq 'get') { return }
 Build-Image
@@ -176,7 +210,7 @@ $built = Run cargo test --locked --release @core --target $linux --no-run --mess
 $inside = "$out\inside"
 if (Test-Path $inside) { Remove-Item $inside -Recurse -Force }
 New-Item -ItemType Directory $inside | Out-Null
-Copy-Item "target\$linux\release\os-shell" "$inside\mascot"
+Copy-Item "$out\mascot" "$inside\mascot"
 $first = ($built | Where-Object { $_.target.name -eq 'tests-inside' }).executable
 $built | Where-Object { $_.profile.test -and $_.target.kind -notcontains 'example' -and $_.target.name -notin 'boot', 'real', 'known' } |
   ForEach-Object { Copy-Item $_.executable ('{0}\test-{1}-{2}' -f $inside, $_.target.name, $_.target.kind[0]) }
@@ -189,18 +223,31 @@ New-Image large.update ($now + 86402) "target\$linux\release\os-shell" @("$out\e
 
 # Phase 2: our own kernel without Linux, and the same one with mistakes on purpose.
 Run cargo build --locked --release -p os-program --target x86_64-unknown-uefi
-foreach ($kind in 'tries', 'core') {
-  $features = if ($kind -eq 'tries') { @('--features', 'tries') } else { @() }
-  Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi @features
-  $program = if ($kind -eq 'tries') { 'tries' } else { 'first' }
-  $uefi = 'target\x86_64-unknown-uefi\release'
-  # The window and the service are the same file as on Linux.
-  [string[]]$files = if ($kind -eq 'core') { @("$inside\mascot") } else { @() }
-  Run cargo run --locked --release -q -p os-image '--' "$out\$kind.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\$program.efi" @files
-}
+Run cargo build --locked --release -p os-core --target x86_64-unknown-uefi --features tries
+New-Core tries.img $now $uefi\tries.efi @()
+Build-Core
+New-Core ours-newer.update ($now + 86400) $uefi\first.efi "$out\mascot"
+New-Core ours-broken.update ($now + 86401) scripts\appliance.ps1 @()
+New-Core ours-large.update ($now + 86402) $uefi\first.efi @("$out\mascot", "$out\ears", 'voice')
 # The rules, the storage, the wallet and the mascot on our own kernel: the same files as above.
 $ours = Get-ChildItem $inside | Where-Object Name -match '^(mascot$|test-(linux|policy_engine|storage|wallet_service)-)' | ForEach-Object FullName
-Run cargo run --locked --release -q -p os-image '--' "$out\ours.img" keys\system.key $now $uefi\os-boot.efi $uefi\os-core.efi '-' "$uefi\inside.efi" @ours
+New-Core ours.img $now $uefi\inside.efi $ours
+
+# The same source once more, in another folder and from the beginning. All bytes have to be the same.
+# It can't be inside this one, or cargo would read the settings of both.
+$copy = "$([IO.Path]::GetTempPath())mascot-same"
+if (Test-Path $copy) { Remove-Item $copy -Recurse -Force }
+foreach ($f in git ls-files) {
+  if (-not (Test-Path $f)) { continue }
+  New-Item -ItemType Directory -Force (Split-Path "$copy\$f") | Out-Null
+  Copy-Item $f "$copy\$f"
+}
+Run powershell -ExecutionPolicy Bypass -File "$copy\scripts\appliance.ps1" core -version $now -key "$PWD\keys\system.key"
+foreach ($name in 'core.img', 'core.recovery.img') {
+  if ((Get-FileHash "$out\$name").Hash -ne (Get-FileHash "$copy\$out\$name").Hash) { throw "The second build of $name is not the same." }
+}
+Remove-Item $copy -Recurse -Force
+'Built twice: the images with our own kernel are the same, to the last byte'
 $env:MASCOT_OURS = "$PWD\$out\ours.img"
 $env:MASCOT_CORE = "$PWD\$out\core.img"
 $env:MASCOT_TRIES = "$PWD\$out\tries.img"

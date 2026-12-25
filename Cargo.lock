@@ -2731,6 +2731,7 @@ dependencies = [
  "chacha20poly1305",
  "disk-keys",
  "os-core",
+ "os-update",
  "smoltcp",
  "zeroize",
 ]
@@ -2741,7 +2742,6 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "disk-keys",
- "ed25519-dalek",
  "egui",
  "getrandom 0.4.4",
  "libc",

@@ -18,6 +18,9 @@ enum Step {
     Code(String),
     /// The disk can't be opened at all.
     Stuck,
+    /// Only on a recovery disk: ask if the system should be put back.
+    Repair,
+    Repaired,
 }
 
 pub struct Lock {
@@ -50,6 +53,16 @@ impl Lock {
         Lock { step, change: false, words: Default::default(), show: false, note: String::new(), busy: false, battery: None }
     }
 
+    /// The page of a recovery disk.
+    pub fn repair(ctx: &Context) -> Lock {
+        Lock { step: Step::Repair, ..Lock::new(ctx, false) }
+    }
+
+    /// The system is back on its disk.
+    pub fn repaired(&mut self) {
+        (self.step, self.busy) = (Step::Repaired, false);
+    }
+
     /// The password was wrong.
     pub fn wrong(&mut self, ctx: &Context) {
         self.again(ctx, "That is not the password, and not the recovery code. Please try again.");
@@ -75,7 +88,10 @@ impl Lock {
 
     /// No password helps here.
     pub fn trouble(&mut self, why: &str) {
-        self.note = format!("I can't open the disk. I did not change anything that was on it. {why}");
+        self.note = match self.step {
+            Step::Repair => why.into(),
+            _ => format!("I can't open the disk. I did not change anything that was on it. {why}"),
+        };
         (self.busy, self.step) = (false, Step::Stuck);
     }
 
@@ -101,6 +117,8 @@ impl Lock {
                     Step::Choose => "Choose a new password",
                     Step::Code(_) => "Write down this recovery code",
                     Step::Open => "Hello! Please type your password",
+                    Step::Repair => "This is the recovery disk",
+                    Step::Repaired => "It is done",
                 };
                 ui.label(RichText::new(title).heading());
                 match &self.step {
@@ -123,6 +141,17 @@ impl Lock {
                         }
                     }
                     Step::Stuck => {}
+                    Step::Repair => {
+                        ui.label("It helps when your computer does not start any more. I put the system back that was new when this recovery disk was made.");
+                        ui.label("I only change the system disk. Your notes, wallet and files are on another disk, and I don't open it.");
+                        done = strong_button(ui, "Repair the system", BLUE, !self.busy);
+                        if self.busy {
+                            ui.label(soft("One moment ... Please don't turn me off."));
+                        }
+                    }
+                    Step::Repaired => {
+                        ui.label("Please turn me off, take the recovery disk out, and start again. Your password is the same as before.");
+                    }
                 }
                 if !self.note.is_empty() {
                     ui.label(RichText::new(&self.note).color(RED));
@@ -169,7 +198,11 @@ impl Lock {
 
     fn check(&mut self, ctx: &Context) -> Option<String> {
         let new = match self.step {
-            _ if self.busy || self.step == Step::Stuck => return None,
+            _ if self.busy || [Step::Stuck, Step::Repaired].contains(&self.step) => return None,
+            Step::Repair => {
+                self.busy = true;
+                return Some("repair".into());
+            }
             Step::Code(_) => {
                 self.busy = true;
                 return Some(String::new());
@@ -256,5 +289,27 @@ mod tests {
         assert_eq!(typed(&ctx, &mut l, "five green cars\nfive green cars\n").as_deref(), Some("five green cars"));
         l.code("7K2MQ-00000-00000-00000-00000");
         assert_eq!(typed(&ctx, &mut l, "\n\nmore\n"), None);
+    }
+
+    #[test]
+    fn a_slow_click_counts_too() {
+        let ctx = Context::default();
+        let mut l = Lock::repair(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let mut frame = |time, events| {
+            let mut got = None;
+            let raw = RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| got = l.frame(ui));
+            out.textures_delta.clear();
+            let text = |s: &Shape| if let Shape::Text(t) = s { (t.galley.text() == "Repair the system").then(|| t.visual_bounding_rect().center()) } else { None };
+            (got, out.shapes.iter().find_map(|s| text(&s.shape)))
+        };
+        frame(0.0, vec![]);
+        let pos = frame(0.1, vec![]).1.expect("the button");
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(0.2, vec![Event::PointerMoved(pos)]);
+        assert_eq!(frame(0.3, vec![button(true)]).0, None);
+        // A slow hand, or a slow computer.
+        assert_eq!(frame(5.0, vec![button(false)]).0.as_deref(), Some("repair"));
     }
 }

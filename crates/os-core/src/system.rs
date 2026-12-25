@@ -10,7 +10,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use os_core::abi::{Ended, NEVER, error, right, why};
+use os_core::abi::{AGAIN, Ended, NEVER, error, right, why};
 use os_core::maps::COLLECT;
 use os_core::pages::PAGE;
 use os_core::{archive, image};
@@ -129,12 +129,14 @@ impl System {
         let [here, there] = Side::pair(&p.limit).map_err(|_| FULL)?;
         let files = Handle { thing: Thing::Memory(Memory::fixed(files_at, files.len() as u64, 0)), rights: right::READ | right::COPY | right::GIVE };
         let mut handles = vec![Handle::new(Thing::Log), files, Handle::new(Thing::Machine)];
-        let mut bytes = vec![];
+        // The size of the screen, and what our loader said. The first zero says that this is no role for
+        // a program.
+        let mut numbers = [0; 5];
         if let Some(s) = kernel::shown() {
             handles.push(Handle { thing: Thing::Memory(Memory::fixed(s.at, s.size as u64, COLLECT)), rights: right::ALL & !right::RUN });
-            // The zero says that this is no role for a program.
-            bytes = [0, s.width, s.height, s.line, s.red_first.into()].iter().flat_map(|n| (*n as u32).to_le_bytes()).collect();
+            numbers = [0, s.width, s.height, s.line, s.red_first.into()];
         }
+        let bytes = numbers.iter().flat_map(|n| (*n as u32).to_le_bytes()).chain(kernel::options()).collect();
         here.send(Message { bytes, handles }).map_err(|_| FULL)?;
         let number = p.handles.borrow_mut().add(Handle::new(Thing::Channel(there)));
         self.thread(&p, PROGRAM + size.first as u64, top, number.into(), 0).map_err(|_| FULL)?;
@@ -231,6 +233,10 @@ impl System {
         p.limit.give(p.threads.take());
         p.end(how);
         if self.first.as_ref().is_some_and(|first| Rc::ptr_eq(first, p)) {
+            if how.why == why::DONE && how.code == AGAIN {
+                say!("the first program is done: I start again");
+                leave(ResetType::COLD);
+            }
             if how.why == why::DONE && how.code == 0 {
                 say!("the first program is done: I turn off");
                 leave(ResetType::SHUTDOWN);

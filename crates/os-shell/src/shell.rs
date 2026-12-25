@@ -81,7 +81,7 @@ impl Page for Board {
         self.app.battery = now;
         let offer = fs::read_to_string(update::OFFER).unwrap_or_default();
         self.app.update = offer.parse().ok();
-        self.app.too_large = offer == update::TOO_LARGE;
+        self.app.too_large = offer == os_update::TOO_LARGE;
     }
 }
 
@@ -129,6 +129,7 @@ impl Page for Password {
                 }
                 "wrong" => self.lock.wrong(ui.ctx()),
                 "choose" => self.lock.choose(ui.ctx()),
+                "done" => self.lock.repaired(),
                 "awake" => {
                     self.lock.awake(ui.ctx());
                     (self.asleep, self.woke) = (false, Instant::now());
@@ -183,6 +184,15 @@ impl Password {
 /// `new`: the user chooses a password for a new disk. `sleep`: the disk is open. The computer
 /// sleeps now, and asks for the password when it wakes.
 pub fn password(new: bool, sleep: bool) -> Result<(), String> {
+    page(move |ctx| Lock::new(ctx, new), sleep)
+}
+
+/// The page of a recovery disk. The one who started it does the work.
+pub fn recovery() -> Result<(), String> {
+    page(Lock::repair, false)
+}
+
+fn page(lock: impl FnOnce(&Context) -> Lock, sleep: bool) -> Result<(), String> {
     // SAFETY: the first process gave us this socket in the place of the usual input, and nothing
     // else here uses that.
     let first = unsafe { UnixStream::from_raw_fd(0) };
@@ -196,7 +206,7 @@ pub fn password(new: bool, sleep: bool) -> Result<(), String> {
                 ctx2.request_repaint();
             }
         });
-        Password { lock: Lock::new(ctx, new), first, answers, told: false, sleep_first: sleep, asleep: false, woke: Instant::now() }
+        Password { lock: lock(ctx), first, answers, told: false, sleep_first: sleep, asleep: false, woke: Instant::now() }
     })
     .map(drop)
 }

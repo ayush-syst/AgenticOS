@@ -32,6 +32,7 @@ A small desktop agent you talk to. It plans, does real work, asks before anythin
 | `crates/os-boot` | The appliance's loader, started by the computer's firmware |
 | `crates/disk-keys` | How the password and the recovery code open the disk, for Linux and for our own kernel |
 | `crates/os-core` | Our own kernel (Phase 2). It will replace Linux in the appliance |
+| `crates/os-update` | The rules for a new version of the system, for the loader, for Linux and for our own kernel |
 | `crates/os-program` | Programs for our own kernel, also the drivers, the one that keeps the files, and the helper that lets programs for Linux run there |
 | `crates/os-image` | Builds the appliance's disk image, as a normal file |
 

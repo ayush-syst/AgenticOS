@@ -15,7 +15,7 @@ mod boot {
     use core::ptr::{null_mut, slice_from_raw_parts_mut};
     use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
     use core::time::Duration;
-    use os_update::{Check, Head, PAYLOAD, SECTOR, Tries, order, places};
+    use os_update::{Check, Head, PAYLOAD, SECTOR, Tries, is_recovery, order, places};
     use uefi::boot::{self, AllocateType, LoadImageSource, MemoryType, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
     use uefi::prelude::*;
     use uefi::proto::device_path::DevicePath;
@@ -32,6 +32,8 @@ mod boot {
         cstr16!("console=ttyS0 quiet loglevel=4 vt.global_cursor_default=0 panic=10 mascot.place=0"),
         cstr16!("console=ttyS0 quiet loglevel=4 vt.global_cursor_default=0 panic=10 mascot.place=1"),
     ];
+    /// The same on a recovery disk. It has only one system.
+    const RECOVERY: &CStr16 = cstr16!("mascot.place=0 mascot.recovery");
 
     const KEY: Option<[u8; 32]> = os_update::key(option_env!("MASCOT_KEY"));
 
@@ -69,7 +71,7 @@ mod boot {
                 let id = disk.media().media_id();
                 let _ = disk.write_blocks(id, places[n].start + 1, &next.0).and_then(|()| disk.flush_blocks());
             }
-            if let Err(e) = run(system, head, OPTIONS[n]) {
+            if let Err(e) = run(system, head, if is_recovery(&first.0) { RECOVERY } else { OPTIONS[n] }) {
                 last = e;
             }
         }

@@ -20,7 +20,6 @@ thinker.workspace = true
 tool-runtime.workspace = true
 
 [dev-dependencies]
-ed25519-dalek = { version = "3", default-features = false }
 mascot-ui.workspace = true
 os-update.workspace = true
 serde_json.workspace = true

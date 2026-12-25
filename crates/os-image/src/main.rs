@@ -3,7 +3,7 @@
 //! archive that the kernel unpacks into memory. It signs the system, and it also makes updates.
 use ed25519_dalek::{Signer, SigningKey};
 use fatfs::{FileSystem, FormatVolumeOptions, FsOptions};
-use os_update::{Head, KIND, PAYLOAD, PLACE};
+use os_update::{CORE, Head, KIND, PAYLOAD, PLACE, RECOVERY};
 use std::error::Error;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Write};
@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let [out, key, version, loader, kernel, drivers, init, more @ ..] = &args[..] else {
-        return Err("Use: os-image key KEY-FILE\n or: os-image OUT.img|OUT.update KEY-FILE VERSION LOADER.efi KERNEL DRIVERS-FOLDER|- INIT [MORE-FILES-OR-FOLDERS ...]".into());
+        return Err("Use: os-image key KEY-FILE\n or: os-image OUT.img|OUT.update|OUT.recovery.img KEY-FILE VERSION LOADER.efi KERNEL DRIVERS-FOLDER|- INIT [MORE-FILES-OR-FOLDERS ...]".into());
     };
     if !may_write(Path::new(out)) {
         return Err(format!("{out} is not a normal file.").into());
@@ -48,16 +48,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         let name = Path::new(f).file_name().ok_or("no file name")?.to_string_lossy();
         if Path::new(f).is_dir() {
             a.folder(&name);
-            for f in fs::read_dir(f)? {
-                let f = f?;
-                a.file(&format!("{name}/{}", f.file_name().to_string_lossy()), 0o644, &fs::read(f.path())?);
+            // Windows and Linux give them in different orders.
+            let mut files = fs::read_dir(f)?.map(|f| f.map(|f| f.path())).collect::<Result<Vec<_>, _>>()?;
+            files.sort();
+            for f in files {
+                a.file(&format!("{name}/{}", f.file_name().unwrap_or_default().to_string_lossy()), 0o644, &fs::read(&f)?);
             }
         } else {
             a.file(&name, 0o755, &fs::read(f)?);
         }
     }
     let place = system(&signing_key(Path::new(key))?, version.parse()?, &fs::read(kernel)?, &a.finish())?;
-    let image = if out.ends_with(".update") { place } else { disk(&fs::read(loader)?, &place)? };
+    let mut image = if out.ends_with(".update") { place } else { disk(&fs::read(loader)?, &place)? };
+    if out.ends_with(".recovery.img") {
+        image[..RECOVERY.len()].copy_from_slice(RECOVERY);
+    } else if drivers == "-" && !out.ends_with(".update") {
+        image[..CORE.len()].copy_from_slice(CORE);
+    }
     fs::write(out, &image)?;
     println!("{out}: {} MB", image.len() / 1_000_000);
     Ok(())

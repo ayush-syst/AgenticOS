@@ -68,10 +68,11 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | 5. Files stay on an encrypted disk, also after a power cut | Done, in a virtual machine |
 | 6. The Mascot, its board, the password screen and the service run there, the same files as on Linux | Done, in a virtual machine |
 | 7. The internet, over a network card | Done, in a virtual machine |
-| 8 to 10. Updates, voice and planning model, security check | Not done |
+| 8. Updates that we signed, and a recovery disk that repairs a computer that does not start | Done, in a virtual machine |
+| 9 and 10. Voice and planning model, security check | Not done |
 | 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
 
-The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk and the internet. The voice, the planning model, sleep and updates are still missing there. So the MascotOS that you start is still the one with Linux, and it stays like that until our own kernel can do the same.
+The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk, the internet and updates. The voice, the planning model and sleep are still missing there. So the MascotOS that you start is still the one with Linux, and it stays like that until our own kernel can do the same.
 
 ## Who is in charge
 
@@ -154,6 +155,8 @@ It also has a memory you can read and delete, a log that shows if somebody chang
   - **What it needs:** about 3 GB of free memory in Windows. With less, the system starts without it and tells you.
 
 - **The wall** passed its test inside the system. A program with the rights of the service tried to open every microphone, speaker, keyboard and the screen, and to look into the window. The kernel refused all of it. The window could open them, so the test is a real one.
+
+- **Slow clicks** now count. Before, a click that took longer than 0.8 seconds did nothing, on Windows too. A test on a busy computer showed it.
 
 - **Three old faults** are fixed. One test on GitHub failed once, because two tests disturbed each other. Another one failed later, because Windows sometimes gives out a connection number that is still blocked. Our program now asks for another one. And a new version that is too large for an old system disk is now refused with a clear text, before anything is written.
 

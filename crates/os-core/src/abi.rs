@@ -189,3 +189,6 @@ numbers! {
         MEMORY = 4,
     }
 }
+
+/// The first program ends with this code to start the computer again. 0 turns it off.
+pub const AGAIN: u64 = 2;

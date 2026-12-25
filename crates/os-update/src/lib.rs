@@ -181,6 +181,177 @@ pub fn places(first: &[u8; SECTOR]) -> Option<[Place; 2]> {
     apart.then_some([one, two])
 }
 
+/// The first bytes of a system disk with our own kernel. The ones with Linux don't have it. The data
+/// disks are different, so nobody may put one system in the place of the other.
+pub const CORE: &[u8; 16] = b"MASCOT CORE    \n";
+/// The first bytes of a recovery disk. Nobody signs them. They only choose what the user sees first.
+pub const RECOVERY: &[u8; 16] = b"MASCOT RECOVERY\n";
+
+pub fn is_recovery(first: &[u8; SECTOR]) -> bool {
+    first.starts_with(RECOVERY)
+}
+
+/// Where our loader is, from the first sector of a disk.
+fn loader(first: &[u8; SECTOR]) -> Option<Place> {
+    let number = |at: usize| u32::from_le_bytes([first[at], first[at + 1], first[at + 2], first[at + 3]]).into();
+    let place = Place { start: number(454), size: number(458) };
+    let good = first[450] == 0xEF && place.start > 0 && place.size > 0 && place.start + place.size <= places(first)?[0].start;
+    good.then_some(place)
+}
+
+/// A disk can't do it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Broken;
+
+impl From<Broken> for &'static str {
+    fn from(_: Broken) -> &'static str {
+        "a disk made a mistake"
+    }
+}
+
+/// A disk for whoever replaces a system. `at` counts sectors, and all sizes are whole sectors.
+pub trait Disk {
+    fn read(&mut self, at: u64, to: &mut [u8]) -> Result<(), Broken>;
+    fn write(&mut self, at: u64, data: &[u8]) -> Result<(), Broken>;
+    /// What was written before stays, also after a power cut.
+    fn keep(&mut self) -> Result<(), Broken>;
+}
+
+fn sector(disk: &mut impl Disk, at: u64) -> Result<[u8; SECTOR], Broken> {
+    let mut out = [0; SECTOR];
+    disk.read(at, &mut out).map(|()| out)
+}
+
+fn put(disk: &mut impl Disk, at: u64, data: &[u8; SECTOR]) -> Result<(), Broken> {
+    disk.write(at, data)?;
+    disk.keep()
+}
+
+/// The window says this in its own words.
+pub const TOO_LARGE: &str = "it is too large for this disk";
+const DAMAGED: &str = "it is damaged";
+
+/// The system that runs now, on its disk. `own` is always this disk. `room` is for the pieces that are
+/// copied, and has a whole number of sectors.
+#[derive(Debug, Clone, PartialEq)]
+pub struct System {
+    key: [u8; 32],
+    used: Place,
+    other: Place,
+    head: Head,
+}
+
+impl System {
+    /// `None`: this is not the disk from which we started. `used` and `recovery` are from the loader.
+    pub fn on(own: &mut impl Disk, used: usize, recovery: bool, key: [u8; 32]) -> Option<System> {
+        let first = sector(own, 0).ok()?;
+        let places = places(&first).filter(|_| is_recovery(&first) == recovery)?;
+        let used = *places.get(used)?;
+        let other = if used == places[0] { places[1] } else { places[0] };
+        Some(System { key, used, other, head: Head::read(&sector(own, used.start).ok()?, &key)? })
+    }
+
+    pub fn version(&self) -> u32 {
+        self.head.version
+    }
+
+    /// This system works, so the loader keeps it.
+    pub fn works(&self, own: &mut impl Disk) -> Result<(), Broken> {
+        let tries = Tries::read(&sector(own, self.used.start + 1)?);
+        if tries.good { Ok(()) } else { put(own, self.used.start + 1, &Tries { good: true, ..tries }.sector()) }
+    }
+
+    /// A newer system on this disk. It is an error when the disk says so, but it is not true.
+    pub fn newer(&self, own: &mut impl Disk, from: &mut impl Disk, room: &mut [u8]) -> Result<Option<Head>, &'static str> {
+        let Ok(first) = sector(from, 0) else { return Ok(None) };
+        if !Head::claims(&first) {
+            return Ok(None);
+        }
+        let head = Head::read(&first, &self.key).ok_or("nobody we trust made it")?;
+        if head.version <= self.head.version {
+            return Err("it is not newer");
+        }
+        if !self.other.holds(&head) {
+            return Err(TOO_LARGE);
+        }
+        let mut there = |at| sector(own, at).unwrap_or([0; SECTOR]);
+        if there(self.other.start) == first && Tries::read(&there(self.other.start + 1)).hopeless() {
+            return Err("it did not work before");
+        }
+        copy(from, 0, &head, room, |_, _| Ok(())).map_err(|_| DAMAGED)?;
+        Ok(Some(head))
+    }
+
+    /// The old system stays in its place. A power cut in the middle leaves only the old one.
+    pub fn install(&self, own: &mut impl Disk, from: &mut impl Disk, head: &Head, room: &mut [u8]) -> Result<(), &'static str> {
+        let first = sector(from, 0)?;
+        if Head::read(&first, &self.key).as_ref() != Some(head) {
+            return Err("the disk is another one now");
+        }
+        fill(own, self.other, from, 0, head, room)
+    }
+
+    /// Only for a recovery disk: puts its system and its loader onto the disk `to`, whatever is wrong
+    /// there. After a power cut in the middle, this has to be done again.
+    pub fn repair(&self, own: &mut impl Disk, to: &mut impl Disk, room: &mut [u8]) -> Result<(), &'static str> {
+        let (ours, theirs) = (sector(own, 0)?, sector(to, 0)?);
+        let [one, two] = damaged(&theirs).ok_or("it is not a system disk of mine")?;
+        let (from, at) = (loader(&ours).ok_or(DAMAGED)?, loader(&theirs).ok_or("it is not a system disk of mine")?);
+        if at.size < from.size || !one.holds(&self.head) {
+            return Err(TOO_LARGE);
+        }
+        // Nothing is written if our own copy is damaged.
+        copy(own, self.used.start, &self.head, room, |_, _| Ok(())).map_err(|_| "this recovery disk is damaged")?;
+        let mut done = 0;
+        while done < from.size {
+            let now = room.len().min((from.size - done) as usize * SECTOR);
+            own.read(from.start + done, &mut room[..now])?;
+            to.write(at.start + done, &room[..now])?;
+            done += (now / SECTOR) as u64;
+        }
+        fill(to, one, own, self.used.start, &self.head, room)?;
+        // Else a newer one there would start first.
+        Ok(put(to, two.start, &[0; SECTOR])?)
+    }
+}
+
+/// The places of a system disk that a recovery disk may repair.
+pub fn damaged(first: &[u8; SECTOR]) -> Option<[Place; 2]> {
+    places(first).filter(|_| first.starts_with(CORE) && loader(first).is_some())
+}
+
+/// Puts the system that begins there into this place. Until all is there, the place is empty.
+fn fill(to: &mut impl Disk, place: Place, from: &mut impl Disk, at: u64, head: &Head, room: &mut [u8]) -> Result<(), &'static str> {
+    // Before anything is written: behind this place there is something else.
+    if !place.holds(head) {
+        return Err(TOO_LARGE);
+    }
+    let first = sector(from, at)?;
+    put(to, place.start, &[0; SECTOR])?;
+    copy(from, at, head, room, |n, piece| to.write(place.start + n, piece))?;
+    to.keep()?;
+    put(to, place.start + 1, &Tries::default().sector())?;
+    Ok(put(to, place.start, &first)?)
+}
+
+/// Reads the whole system that begins there, and gives each piece on. It is an error when it is not the
+/// signed one.
+fn copy(from: &mut impl Disk, at: u64, head: &Head, room: &mut [u8], mut to: impl FnMut(u64, &[u8]) -> Result<(), Broken>) -> Result<(), &'static str> {
+    let (mut check, mut n, mut left) = (Check::new(), (PAYLOAD / SECTOR) as u64, head.size() as usize);
+    while left > 0 {
+        let now = left.min(room.len());
+        let piece = &mut room[..now.next_multiple_of(SECTOR)];
+        from.read(at + n, piece)?;
+        // Nobody signed what is behind the end.
+        piece[now..].fill(0);
+        check.take(&piece[..now]);
+        to(n, piece)?;
+        n += (piece.len() / SECTOR) as u64;
+        left -= now;
+    }
+    if check.is(head) { Ok(()) } else { Err(DAMAGED) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +440,132 @@ mod tests {
             other[at] = value;
             assert_eq!(places(&other), None, "byte {at}");
         }
+    }
+
+    impl Disk for Vec<u8> {
+        fn read(&mut self, at: u64, to: &mut [u8]) -> Result<(), Broken> {
+            to.copy_from_slice(self.get(at as usize * SECTOR..).and_then(|s| s.get(..to.len())).ok_or(Broken)?);
+            Ok(())
+        }
+        fn write(&mut self, at: u64, data: &[u8]) -> Result<(), Broken> {
+            self.get_mut(at as usize * SECTOR..).and_then(|s| s.get_mut(..data.len())).ok_or(Broken)?.copy_from_slice(data);
+            Ok(())
+        }
+        fn keep(&mut self) -> Result<(), Broken> {
+            Ok(())
+        }
+    }
+
+    /// Small places, so that the test is quick. Behind the second one there is something else.
+    const LOADER: Place = Place { start: 8, size: 100 };
+    const ONE: Place = Place { start: 2048, size: 1024 };
+    const TWO: Place = Place { start: 3072, size: 1024 };
+    const ROOM: usize = 1024 * SECTOR - PAYLOAD;
+
+    fn ours() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    /// An update file with so many bytes inside.
+    fn system(version: u32, size: usize) -> Vec<u8> {
+        let inside: Vec<u8> = (0..size).map(|n| (n % 251) as u8 + 1).collect();
+        let mut out = signed(&Head::new(version, &inside, b""), &ours()).to_vec();
+        out.resize(PAYLOAD, 0);
+        out.extend(inside);
+        out.resize(out.len().next_multiple_of(SECTOR), 0);
+        out
+    }
+
+    /// A disk on which version 5 runs in the first place.
+    fn disk() -> Vec<u8> {
+        let mut disk = vec![0xEE; 8192 * SECTOR];
+        disk[..SECTOR].fill(0);
+        disk[..16].copy_from_slice(CORE);
+        for (n, kind, place) in [(0, 0xEF, LOADER), (1, KIND, ONE), (2, KIND, TWO)] {
+            let at = 446 + 16 * n;
+            disk[at + 4] = kind;
+            disk[at + 8..at + 12].copy_from_slice(&(place.start as u32).to_le_bytes());
+            disk[at + 12..at + 16].copy_from_slice(&(place.size as u32).to_le_bytes());
+        }
+        disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+        disk.write(ONE.start, &system(5, 100_000)).unwrap();
+        disk
+    }
+
+    fn on(disk: &mut Vec<u8>, recovery: bool) -> Option<System> {
+        System::on(disk, 0, recovery, ours().verifying_key().to_bytes())
+    }
+
+    #[test]
+    fn a_system_that_does_not_fit_is_refused_and_nothing_is_written() {
+        let room = &mut [0; 8 * SECTOR];
+        // One byte too much, and so much that it would reach over everything behind its place.
+        for size in [ROOM + 1, 4 * ROOM] {
+            let (mut own, mut update) = (disk(), system(6, size));
+            let s = on(&mut own, false).unwrap();
+            assert_eq!(s.newer(&mut own, &mut update, room), Err(TOO_LARGE));
+            // Also when somebody forgets to ask first.
+            let head = Head::read(update.first_chunk().unwrap(), &s.key).unwrap();
+            assert_eq!(s.install(&mut own, &mut update, &head, room), Err(TOO_LARGE));
+            assert!(own == disk(), "{size}: something was written");
+        }
+    }
+
+    #[test]
+    fn a_system_that_fits_exactly_changes_only_its_own_place() {
+        let room = &mut [0; 8 * SECTOR];
+        let (mut own, mut update, mut wanted) = (disk(), system(6, ROOM), disk());
+        let s = on(&mut own, false).unwrap();
+        let head = s.newer(&mut own, &mut update, room).unwrap().unwrap();
+        s.install(&mut own, &mut update, &head, room).unwrap();
+        // The rest of the first 4096 bytes is not used, so it stays as it was.
+        let place = &mut wanted[TWO.start as usize * SECTOR..];
+        place[..SECTOR].copy_from_slice(&update[..SECTOR]);
+        place[SECTOR..2 * SECTOR].copy_from_slice(&Tries::default().sector());
+        place[PAYLOAD..PAYLOAD + ROOM].copy_from_slice(&update[PAYLOAD..]);
+        assert!(own == wanted);
+    }
+
+    #[test]
+    fn a_recovery_disk_repairs_only_a_system_disk_of_ours() {
+        let room = &mut [0; 8 * SECTOR];
+        let mut stick = disk();
+        stick[..16].copy_from_slice(RECOVERY);
+        stick[LOADER.start as usize * SECTOR..][..100 * SECTOR].fill(0x11);
+        assert_eq!((on(&mut stick, false), on(&mut disk(), true)), (None, None), "the loader said something else");
+        let s = on(&mut stick, true).unwrap();
+
+        // The loader and both systems are damaged, and the second one is newer.
+        let mut broken = disk();
+        broken[LOADER.start as usize * SECTOR + 7] ^= 1;
+        broken[ONE.start as usize * SECTOR..][..3 * PAYLOAD].fill(0x22);
+        broken.write(TWO.start, &system(9, 1000)).unwrap();
+        let mut wanted = broken.clone();
+        s.repair(&mut stick, &mut broken, room).unwrap();
+        wanted.write(LOADER.start, &[0x11; 100 * SECTOR]).unwrap();
+        let new = system(5, 100_000);
+        wanted.write(ONE.start, &new[..SECTOR]).unwrap();
+        wanted.write(ONE.start + 1, &Tries::default().sector()).unwrap();
+        wanted.write(ONE.start + 8, &new[PAYLOAD..]).unwrap();
+        wanted.write(TWO.start, &[0; SECTOR]).unwrap();
+        assert!(broken == wanted);
+        assert_eq!(on(&mut broken, false).unwrap().version(), 5);
+
+        // Another recovery disk, one with Linux, one without our places, and one where our loader has too little room.
+        let foreign = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut d = disk();
+            change(&mut d);
+            d
+        };
+        let smaller = |d: &mut Vec<u8>| d[458] = 99;
+        for mut other in [stick.clone(), foreign(&|d| d[..16].fill(0)), foreign(&|d| d[466] = 7), foreign(&|d| d[450] = 7), foreign(&smaller)] {
+            let before = other.clone();
+            assert!(s.repair(&mut stick, &mut other, room).is_err() && other == before);
+        }
+        // The recovery disk itself is damaged.
+        stick[(ONE.start as usize + 50) * SECTOR] ^= 1;
+        let mut other = disk();
+        assert_eq!(s.repair(&mut stick, &mut other, room), Err("this recovery disk is damaged"));
+        assert!(other == disk());
     }
 }

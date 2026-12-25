@@ -4,15 +4,15 @@
 use crate::files::{self, how, state};
 use crate::linux::{self, Start};
 use crate::manager::{GIVEN_UP, find};
-use crate::{Answer, Handle, channel, ended, format, now, pack, receive, say, send, sleep, unpack, wait};
+use crate::{Answer, Handle, channel, ended, format, look, now, pack, receive, say, send, sleep, unpack, update, wait};
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{Ended, NEVER, SECOND, Wait, error, news, right, why};
+use os_core::abi::{AGAIN, Ended, NEVER, SECOND, Wait, error, news, right, why};
 use zeroize::Zeroizing;
 
 /// What the window may use. It never sees the user's files or the agent's data.
-pub const WINDOW: [&str; 6] = ["screen0", "keys0", "mouse0", "power0", "talk0", "files0 /dev=r /run/meeting=r /run/screen=w"];
+pub const WINDOW: [&str; 6] = ["screen0", "keys0", "mouse0", "power0", "talk0", "files0 /dev=r /run/meeting=r /run/update=r /run/screen=w"];
 /// The password screen: the same, but it can call nobody.
 pub const PASSWORD: [&str; 5] = ["screen0", "keys0", "mouse0", "power0", "files0 /dev=r /run/screen=w"];
 /// The service has the data and the way to the internet, and no device.
@@ -30,6 +30,12 @@ const LIMIT: usize = 384 << 20;
 pub const MEMORY: usize = (32 << 20) + 2 * LIMIT;
 /// The window ends with this number when the user wants the computer to sleep.
 const SLEEP: u64 = 3;
+/// And with this one when the user wants the newer system.
+const INSTALL: u64 = 4;
+/// The window reads here which newer system there is. It can't write here.
+const OFFER: &str = "/run/update";
+/// The window makes this file when the board is on.
+const SHOWN: &str = "/run/screen/shown";
 /// So long the service may take to end by itself, and the check of the log to finish.
 const PATIENCE: u64 = 60 * SECOND;
 
@@ -51,12 +57,20 @@ pub struct House<'a> {
     gone: bool,
     /// The key for the agent's own files, if the disk is open.
     key: Option<Zeroizing<Vec<u8>>>,
+    /// The program for a newer system, if our loader said which place is in use.
+    update: Option<Handle>,
+    /// We asked it, and it did not answer yet.
+    asked: bool,
+    /// What the window should read about it.
+    offer: Option<String>,
+    /// The board was on the screen, so this system works.
+    works: bool,
     /// For tests: who gets each program that we start.
     pub watch: Option<Handle>,
 }
 
-/// Returns when the computer should turn off.
-pub fn run(manager: Handle, me: &[u8], mascot: &[u8], started: u64) -> Answer<()> {
+/// Returns when the computer should turn off (0) or start again.
+pub fn run(manager: Handle, me: &[u8], mascot: &[u8], started: u64) -> Answer<u64> {
     House::new(manager, me, mascot, started)?.run()
 }
 
@@ -71,16 +85,20 @@ fn is_good(e: &Ended) -> bool {
 impl<'a> House<'a> {
     pub fn new(manager: Handle, me: &'a [u8], mascot: &'a [u8], started: u64) -> Answer<House<'a>> {
         let files = one(&manager, "files0")?;
-        Ok(House { manager, me, mascot, started, files, lost: true, stale: false, gone: false, key: None, watch: None })
+        Ok(House { manager, me, mascot, started, files, lost: true, stale: false, gone: false, key: None, update: None, asked: false, offer: None, works: false, watch: None })
     }
 
-    pub fn run(&mut self) -> Answer<()> {
+    pub fn run(&mut self) -> Answer<u64> {
         match find(&self.manager, "screen0") {
             Err(error::EMPTY | GIVEN_UP) => {
                 say!("there is no screen, so I only wait for the power button");
-                return receive(&one(&self.manager, "power0")?).map(|_| ());
+                return receive(&one(&self.manager, "power0")?).map(|_| 0);
             }
             other => drop(other?),
+        }
+        self.update = one(&self.manager, "update0").ok();
+        if self.ask_update(update::RECOVERY).is_some_and(|(yes, _)| yes == 1) {
+            return self.repair();
         }
         let disk = self.state() != state::NONE;
         if disk && !self.open(false) {
@@ -88,12 +106,13 @@ impl<'a> House<'a> {
         }
         let mut service = Service::No;
         // The service goes on while the window is closed, so no task is lost.
-        while self.keep_running(&mut service)? == SLEEP {
+        let end = loop {
+            let end = self.keep_running(&mut service)?;
             // There is no real sleep yet. But whoever comes back has to know the password.
-            if disk && !self.open(true) {
-                break;
+            if end != SLEEP || (disk && !self.open(true)) {
+                break end;
             }
-        }
+        };
         if let Service::Yes(p) = service {
             // It ends by itself: the window has told it.
             let _ = wait(&mut [Wait { handle: p.0, want: news::ENDED, got: 0 }], now() + PATIENCE);
@@ -103,7 +122,17 @@ impl<'a> House<'a> {
         if let Err(e) = self.check_log() {
             say!("audit log: I could not check it: {e}");
         }
-        self.save()
+        self.save()?;
+        if end != INSTALL {
+            return Ok(0);
+        }
+        match self.ask_update(update::INSTALL) {
+            Some((_, why)) if why.is_empty() => say!("update: it is in"),
+            Some((_, why)) => say!("update: {why}"),
+            None => say!("update: the program for it ended"),
+        }
+        say!("starting again");
+        Ok(AGAIN)
     }
 
     fn check_log(&self) -> Answer<()> {
@@ -114,12 +143,94 @@ impl<'a> House<'a> {
         if is_good(&ended(&log)?) { Ok(()) } else { Err(error::VALUE) }
     }
 
-    fn save(&mut self) -> Answer<()> {
+    /// Asks the program for a newer system, and waits. After a mistake it asks the next one: all that it
+    /// can do may be done twice. `None`: there is none, or it ended too often.
+    fn ask_update(&mut self, what: u64) -> Option<(u64, String)> {
+        loop {
+            let to = self.update.as_ref()?;
+            match send(to, &pack(&[what]), vec![]).and_then(|()| receive(to)) {
+                Ok(m) => return update::answer(&m.bytes),
+                Err(_) => self.update = one(&self.manager, "update0").ok(),
+            }
+        }
+    }
+
+    /// As soon as the board was on, says that this system works, and then looks for a newer one. That can
+    /// take some seconds, so nobody waits for the answer.
+    fn look_for_update(&mut self) {
+        if self.update.is_none() || (!self.works && self.ask(&[files::LOOK, files::BY_PATH, 1], SHOWN.as_bytes()).is_err()) {
+            return;
+        }
+        let Some(to) = &self.update else { return };
+        let mut there = Ok(());
+        if !self.works {
+            there = send(to, &pack(&[update::WORKS]), vec![]);
+            self.works = there.is_ok();
+        }
+        if there.is_err() {
+            // The next one comes below.
+        } else if self.asked {
+            match look(to) {
+                Ok(m) => {
+                    let (version, why) = update::answer(&m.bytes).unwrap_or_default();
+                    if version > 0 {
+                        say!("update: there is {version}");
+                    }
+                    let offer = if version > 0 { format!("{version}") } else { why };
+                    self.write(OFFER, offer.as_bytes());
+                    (self.asked, self.offer) = (false, Some(offer));
+                }
+                Err(error::EMPTY) => {}
+                Err(e) => there = Err(e),
+            }
+        } else if self.offer.is_none() {
+            there = send(to, &pack(&[update::NEWS]), vec![]);
+            self.asked = true;
+        }
+        if there.is_err() {
+            // It ended. If it does that too often, there is no more of it.
+            (self.update, self.asked) = (one(&self.manager, "update0").ok(), false);
+        }
+    }
+
+    /// We started from a recovery disk. It never opens the user's data.
+    fn repair(&mut self) -> Answer<u64> {
+        say!("this is a recovery disk");
+        loop {
+            self.refresh();
+            let trouble = self.ask_update(update::NEWS).map_or("I can't look at the disks.".into(), |(_, why)| why);
+            let [ours, theirs] = channel()?;
+            let screen = self.start(&["window", "recovery"], &PASSWORD, &OF_WINDOW, Some(theirs), false)?;
+            if !trouble.is_empty() {
+                say!("recovery: {trouble}");
+                send(&ours, format!("{trouble}\n").as_bytes(), vec![])?;
+            }
+            while let Ok(m) = receive(&ours) {
+                let answer = match &m.bytes[..] {
+                    b"sleep\n" => "awake".into(),
+                    b"repair\n" => {
+                        let why = self.ask_update(update::INSTALL).map_or("its program ended".into(), |(_, why)| why);
+                        say!("recovery: {}", if why.is_empty() { "done" } else { &why });
+                        if why.is_empty() { "done".into() } else { format!("I could not repair it: {why}.") }
+                    }
+                    _ => continue,
+                };
+                let _ = send(&ours, format!("{answer}\n").as_bytes(), vec![]);
+            }
+            if is_good(&ended(&screen)?) {
+                return Ok(0);
+            }
+            say!("window: it ended, starting it again");
+            sleep(SECOND);
+        }
+    }
+
+    fn save(&mut self) -> Answer<u64> {
         match self.ask(&[files::KEEP, files::BY_PATH], b"") {
             Ok(_) => say!("all is saved"),
             Err(e) => say!("not all is saved: {e}"),
         }
-        Ok(())
+        Ok(0)
     }
 
     /// Asks the program that keeps the files.
@@ -160,6 +271,9 @@ impl<'a> House<'a> {
             }
             for n in 0..3 {
                 self.write(&format!("/dev/input/event{n}"), &[]);
+            }
+            if let Some(offer) = self.offer.clone() {
+                self.write(OFFER, offer.as_bytes());
             }
             if let Some(key) = self.key.clone() {
                 // `storage` looks for its key here.
@@ -266,17 +380,20 @@ impl<'a> House<'a> {
             if window.is_none() {
                 window = self.start(&["window", "shell"], &WINDOW, &OF_WINDOW, None, false).inspect_err(|e| say!("window: error {e}")).ok();
             }
+            self.look_for_update();
             let all = [window.as_ref(), if let Service::Yes(p) = &*service { Some(p) } else { None }];
-            // Something did not start: again in a second.
-            let until = if window.is_none() || matches!(service, Service::No) { now() + SECOND } else { NEVER };
+            // Something did not start, or the board is not there yet: again in a second.
+            let soon = self.update.is_some() && !self.asked && self.offer.is_none();
+            let until = if soon || window.is_none() || matches!(service, Service::No) { now() + SECOND } else { NEVER };
             let mut all: Vec<Wait> = all.into_iter().flatten().chain([&self.files]).map(|h| Wait { handle: h.0, want: 0, got: 0 }).collect();
+            all.extend(self.update.iter().filter(|_| self.asked).map(|h| Wait { handle: h.0, want: news::MESSAGE, got: 0 }));
             let _ = wait(&mut all, until);
             let how = |h: &Handle| {
                 let mut e = Ended::default();
                 (ask!(ENDED, h.0, &raw mut e).is_ok() && e.why != why::NOT).then_some(e)
             };
             if let Some(e) = window.as_ref().and_then(how) {
-                if e.why == why::DONE && [0, SLEEP].contains(&e.code) {
+                if e.why == why::DONE && [0, SLEEP, INSTALL].contains(&e.code) {
                     return Ok(e.code);
                 }
                 say!("window: it ended, starting it again");

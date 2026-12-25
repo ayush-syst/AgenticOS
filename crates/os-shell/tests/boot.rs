@@ -309,8 +309,21 @@ impl Vm {
         // This takes a second. Before that, the page of before can still be on the screen, and its
         // button is at another place.
         let code = self.code();
+        let (x, y) = self.button("the page with the code");
+        self.picture("code");
+        assert!(!self.serial().contains("the board") && !self.serial().contains(&code[..5]), "{}", self.serial());
+        // A slow hand. A click that takes long still counts.
+        self.hold((x, y), true);
+        std::thread::sleep(Duration::from_secs(1));
+        self.hold((x, y), false);
+        self.board();
+        code
+    }
+
+    /// Waits for the blue button on a page such as the password screen.
+    fn button(&mut self, what: &str) -> (usize, usize) {
         let mut place = None;
-        self.until("the page with the code", |vm| {
+        self.until(what, |vm| {
             // The mascot on the left has the same blue.
             let mut s = vm.screen();
             let half = s.width / 2;
@@ -319,12 +332,7 @@ impl Vm {
             place = s.area(BODY).map(|(left, right, y)| (half + (left + right) / 2, y));
             place.is_some()
         });
-        self.picture("code");
-        assert!(!self.serial().contains("the board") && !self.serial().contains(&code[..5]), "{}", self.serial());
-        let (x, y) = place.unwrap();
-        self.click(x, y);
-        self.board();
-        code
+        place.unwrap()
     }
 
     /// Opens a disk that has a password, and waits for the board.
@@ -919,14 +927,14 @@ struct Installed(PathBuf);
 
 impl Installed {
     fn new(name: &str) -> Installed {
-        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-system.img"));
-        std::fs::copy(std::env::var("MASCOT_IMAGE").unwrap(), &file).unwrap();
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-system.img", own(name)));
+        std::fs::copy(image(), &file).unwrap();
         Installed(file)
     }
 
     /// As our image builder made it until 24 December 2026, with places of 128 MB.
     fn small(name: &str, system: &Path) -> Installed {
-        let mut image = std::fs::File::open(std::env::var("MASCOT_IMAGE").unwrap()).unwrap();
+        let mut image = std::fs::File::open(image()).unwrap();
         let mut first = [0; 512];
         image.read_exact(&mut first).unwrap();
         let start = os_update::places(&first).unwrap()[0].start as u32;
@@ -940,7 +948,7 @@ impl Installed {
         all[..512].copy_from_slice(&first);
         all.extend(std::fs::read(system).unwrap());
         all.resize((start + 2 * size) as usize * 512, 0);
-        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-system.img"));
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-system.img", own(name)));
         std::fs::write(&file, all).unwrap();
         Installed(file)
     }
@@ -950,7 +958,7 @@ impl Installed {
         let line = line.replace(&format!("readonly=on,file={image}"), &format!("file={}", self.0.display()));
         assert!(line.contains(&*self.0.to_string_lossy()), "{line}");
         let more: Vec<_> = updates.iter().flat_map(|u| ["-drive".into(), format!("if=virtio,format=raw,readonly=on,file={}", u.display())]).collect();
-        Vm::start_line(&line, name, disk, &more.iter().map(String::as_str).collect::<Vec<_>>())
+        Vm::start_line(&line, &own(name), disk, &more.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// Some bytes of one place.
@@ -974,8 +982,14 @@ impl Installed {
     }
 }
 
+/// All of a system disk but the partition with the loader: there, QEMU's firmware keeps a file "NvVars".
+fn places(file: &Path) -> Vec<u8> {
+    let mut all = std::fs::read(file).unwrap();
+    all.split_off(os_update::places(all.first_chunk().unwrap()).unwrap()[0].start as usize * 512)
+}
+
 fn update(name: &str) -> PathBuf {
-    Path::new(&std::env::var("MASCOT_IMAGE").unwrap()).with_file_name(name)
+    Path::new(&image()).with_file_name(own(name))
 }
 
 /// The version that runs now.
@@ -1046,11 +1060,6 @@ fn a_newer_version_comes_in_after_a_yes() {
 fn a_version_that_is_too_large_for_an_old_disk_is_refused() {
     let (system, disk, large) = (Installed::small("small", &update("newer.update")), new_disk("small"), update("large.update"));
     assert!(std::fs::metadata(&large).unwrap().len() > 128 << 20, "it must not fit");
-    // The partition before the places is left out: there, QEMU's firmware keeps a file "NvVars".
-    let places = |file: &Path| {
-        let mut all = std::fs::read(file).unwrap();
-        all.split_off(os_update::places(all.first_chunk().unwrap()).unwrap()[0].start as usize * 512)
-    };
     let before = places(&system.0);
 
     // 7. This version is new and the disk is old. It runs, and it is marked as good.
@@ -1087,7 +1096,7 @@ fn a_bad_new_version_does_no_harm() {
     let changed = |name: &str, at: usize| {
         let mut bytes = std::fs::read(&newer).unwrap();
         bytes[at] ^= 1;
-        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(own(name));
         std::fs::write(&file, bytes).unwrap();
         file
     };
@@ -1118,7 +1127,7 @@ fn a_bad_new_version_does_no_harm() {
     vm.ends();
     for _ in 0..3 {
         let mut vm = system.start("bad", None, &[]);
-        vm.says("Kernel panic");
+        vm.says(if ours() { "FAULT: " } else { "Kernel panic" });
     }
     let mut vm = system.start("bad", None, &[&broken]);
     vm.board();
