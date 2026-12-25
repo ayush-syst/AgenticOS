@@ -290,4 +290,26 @@ mod tests {
         l.code("7K2MQ-00000-00000-00000-00000");
         assert_eq!(typed(&ctx, &mut l, "\n\nmore\n"), None);
     }
+
+    #[test]
+    fn a_slow_click_counts_too() {
+        let ctx = Context::default();
+        let mut l = Lock::repair(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let mut frame = |time, events| {
+            let mut got = None;
+            let raw = RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| got = l.frame(ui));
+            out.textures_delta.clear();
+            let text = |s: &Shape| if let Shape::Text(t) = s { (t.galley.text() == "Repair the system").then(|| t.visual_bounding_rect().center()) } else { None };
+            (got, out.shapes.iter().find_map(|s| text(&s.shape)))
+        };
+        frame(0.0, vec![]);
+        let pos = frame(0.1, vec![]).1.expect("the button");
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(0.2, vec![Event::PointerMoved(pos)]);
+        assert_eq!(frame(0.3, vec![button(true)]).0, None);
+        // A slow hand, or a slow computer.
+        assert_eq!(frame(5.0, vec![button(false)]).0.as_deref(), Some("repair"));
+    }
 }

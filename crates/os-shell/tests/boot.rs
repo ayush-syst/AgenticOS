@@ -312,7 +312,10 @@ impl Vm {
         let (x, y) = self.button("the page with the code");
         self.picture("code");
         assert!(!self.serial().contains("the board") && !self.serial().contains(&code[..5]), "{}", self.serial());
-        self.click(x, y);
+        // A slow hand. A click that takes long still counts.
+        self.hold((x, y), true);
+        std::thread::sleep(Duration::from_secs(1));
+        self.hold((x, y), false);
         self.board();
         code
     }

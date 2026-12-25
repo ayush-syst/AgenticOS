@@ -54,6 +54,8 @@ pub fn style(ctx: &Context) {
     fonts.families.insert(FontFamily::Name("bold".into()), bold);
     ctx.set_fonts(fonts);
     ctx.set_theme(Theme::Light);
+    // Else a click that takes longer than 0.8 seconds does nothing: a slow hand, or a slow computer.
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
     ctx.all_styles_mut(|s| {
         for (style, size) in [(TextStyle::Body, 14.5), (TextStyle::Button, 14.0), (TextStyle::Small, 12.0), (TextStyle::Heading, 18.0)] {
             s.text_styles.insert(style, FontId::proportional(size));
