@@ -675,7 +675,8 @@ fn saving_limits_does_not_bring_back_a_shop() {
 fn a_disconnected_model_stays_disconnected() {
     let mut rig = Rig::with_ollama();
     let haiku = "Could you jot down a haiku for me in a file called haiku.txt?";
-    assert_eq!(rig.finish(rig.ask(haiku)).status, Status::Done);
+    let t = rig.finish(rig.ask(haiku));
+    assert_eq!(t.status, Status::Done, "{t:#?}");
     // The first model in the list runs on Ollama's own servers, so it must not count as local.
     assert!(rig.snapshot().model.unwrap().contains("local-mock"));
 
