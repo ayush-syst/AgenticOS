@@ -355,6 +355,27 @@ Edge cases: a Linux call that we don't know gives the usual error, and the log n
 
 Not here: programs that start other programs, and connections between programs. Milestone 6 needs them.
 
+#### Phase 2, milestone 5 — It remembers
+
+The "files" program now keeps `/data` and `/home` on the data disk. Everything there is encrypted, and each block has a seal, so a changed block is noticed. Nothing that counts is ever written over: a change goes to a free place, and one small write at the end makes it count. So after a power cut, the disk holds the state of the last save, whole.
+
+The password and the recovery code work as in Phase 1, with the same recipe. The disk has another mark, because the inside is different. So the Linux system never touches a disk of our kernel, and our kernel never touches one of the Linux system. How an old disk moves over is decided when the appliance changes to our kernel.
+
+Acceptance tests:
+
+1. On this computer, with a pretended disk: many random changes, and a power cut at any write, also in the middle of one. After each cut, the disk opens, and everything is there that was saved before the cut. Nothing is half there.
+2. In the virtual machine: a new disk gets a password and a recovery code. A Linux program writes files. The power is cut. After the next start, a wrong password is refused, the right one and also the code open the disk, and the files are there.
+3. Nothing of it can be read in the file of the disk from outside: no name, no text, no password.
+4. A block that somebody changed is noticed: a file gives an error, and a damaged list of files does not open. Nothing is written to such a disk.
+5. A disk without our mark, and one of the Linux system, is never changed.
+6. The "files" program or the disk driver ends in the middle of the work. It comes back without a new password, and all that was saved is there.
+7. When the disk is full, writing gives "no space". What was there stays, and deleting still works and gives the space back.
+8. The tests of the storage and the wallet also pass with their files on the disk.
+
+Edge cases: no disk (then all is in memory only), a disk that is read-only, a very small disk. Without the password, `/data` and `/home` are not there. Moving a file between memory and disk gives the usual error, and programs copy it then.
+
+What it can't notice: somebody who has the disk puts back an old copy of the whole disk.
+
 ### Phase 3 — Product
 
 - Pilot users, pricing, support, legal/tax/payment setup before real money.

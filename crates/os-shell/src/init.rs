@@ -2,7 +2,8 @@
 //! off. It is the only part that runs as root. The window, the service and the planning model are
 //! three different users, so the kernel keeps them apart (DECISIONS.md, 27 and 31).
 use crate::disk::{self, Disk};
-use crate::keys_on_disk::{Keys, Kind, recovery_code};
+use crate::disk::random;
+use disk_keys::{Keys, Kind, recovery_code};
 use crate::{net, update};
 use std::ffi::CStr;
 use std::fs;
@@ -120,7 +121,7 @@ fn ask(disk: &mut Disk, page: &str, asleep: bool) -> io::Result<Option<bool>> {
     let mut screen = screen("/init", page).stdin(OwnedFd::from(theirs)).spawn()?;
     let mut lines = BufReader::new(ours.try_clone()?);
     // Known keys wait for a new password.
-    let mut keys = if disk.kind == Kind::New { Some(Keys::new().map_err(io::Error::other)?) } else { None };
+    let mut keys = if disk.kind == Kind::New { Some(Keys::new(random).map_err(io::Error::other)?) } else { None };
     let mut fresh: Option<(Zeroizing<String>, Zeroizing<String>)> = None;
     let (mut opened, mut seen) = (false, false);
     loop {
@@ -141,7 +142,7 @@ fn ask(disk: &mut Disk, page: &str, asleep: bool) -> io::Result<Option<bool>> {
             let line = line.trim_end_matches('\n');
             if let Some(keys) = &keys {
                 let Some((password, code)) = &fresh else {
-                    let code = recovery_code()?;
+                    let code = recovery_code(random)?;
                     let answer = Zeroizing::new(format!("code {}", *code));
                     fresh = Some((Zeroizing::new(line.into()), code));
                     return Ok(answer);

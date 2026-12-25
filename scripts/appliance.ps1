@@ -171,7 +171,7 @@ if (-not (Get-Brain)) { throw 'The tests need the planning model: lfm3:1.7b in O
 $env:MASCOT_MODEL = $brain
 
 # Test 8: the tests of the shared core inside the appliance, and crashes of the window and the service.
-$core = 'policy-engine', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell', 'os-program', 'voice', 'thinker' | ForEach-Object { '-p', $_ }
+$core = 'policy-engine', 'disk-keys', 'storage', 'wallet-service', 'tool-runtime', 'worker-adapters', 'agent-core', 'mascot-ui', 'os-shell', 'os-program', 'voice', 'thinker' | ForEach-Object { '-p', $_ }
 $built = Run cargo test --locked --release @core --target $linux --no-run --message-format=json | ForEach-Object { try { $_ | ConvertFrom-Json } catch {} } | Where-Object executable
 $inside = "$out\inside"
 if (Test-Path $inside) { Remove-Item $inside -Recurse -Force }

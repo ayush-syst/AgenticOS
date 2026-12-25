@@ -33,6 +33,7 @@ pub mod linux;
 pub mod machine;
 pub mod manager;
 pub mod picture;
+pub mod store;
 pub mod tree;
 pub mod virtio;
 
@@ -217,6 +218,25 @@ pub fn ended(p: &Handle) -> Answer<Ended> {
     let mut how = Ended::default();
     ask!(ENDED, p.0, &raw mut how)?;
     Ok(how)
+}
+
+/// Fills this with bytes that nobody can guess.
+pub fn random(to: &mut [u8]) -> Answer<()> {
+    let there = core::arch::x86_64::__cpuid(1).ecx >> 30 & 1 == 1;
+    for part in to.chunks_mut(8) {
+        let (mut n, mut good) = (0u64, 0u8);
+        for _ in 0..100 {
+            if there && good == 0 {
+                // SAFETY: the processor has this command.
+                unsafe { asm!("rdrand {n}", "setc {good}", n = out(reg) n, good = out(reg_byte) good, options(nomem, nostack)) };
+            }
+        }
+        if good == 0 {
+            return Err(error::VALUE); // better nothing than something that somebody can guess
+        }
+        part.copy_from_slice(&n.to_le_bytes()[..part.len()]);
+    }
+    Ok(())
 }
 
 /// Only one thread at a time gets what is inside. The others sleep.

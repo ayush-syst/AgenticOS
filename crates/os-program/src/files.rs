@@ -2,11 +2,23 @@
 //!
 //! A request is some numbers and then bytes. The first number says what. The answer begins with 0, or
 //! with the number of a Linux error.
+//!
+//! With a disk of ours, `/data` and `/home` are on it. They are there after the right password.
+use crate::clients::Disk;
+use crate::disk::SECTOR;
 use crate::manager::{Service, serve};
-use crate::tree::{BAD_NUMBER, CLOSED, Kind, READ_ONLY, Tree, View, WRONG, view};
-use crate::{Answer, Handle, now, pack, unpack};
+use crate::store::{self, Blocks, Store};
+use crate::tree::{BAD_NUMBER, BROKEN, CLOSED, Kind, READ_ONLY, Tree, View, WRONG, view};
+use crate::{Answer, Handle, format, now, pack, say, send, unpack};
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
+use disk_keys::{Keys, Kind as Mark, OURS};
+use os_core::abi::{NEVER, SECOND, error, right};
+use os_core::pages::PAGE;
 
 macro_rules! numbers {
     ($($(#[$what:meta])* $name:ident = $n:expr,)*) => { $($(#[$what])* pub const $name: u64 = $n;)* };
@@ -24,7 +36,7 @@ numbers! {
     LOOK = 4,
     /// (number, size)
     CUT = 5,
-    /// (number)
+    /// (number, or `BY_PATH` for all)
     KEEP = 6,
     /// (number, bytes in the answer), the name before -> for each: thing, kind, length of the name, name
     LIST = 7,
@@ -44,10 +56,26 @@ numbers! {
     RIGHTS = 14,
     /// (number or `BY_PATH`, time or `NOW`, follow), path
     TIME = 15,
-    /// -> bytes for all, free bytes
+    /// -> bytes for all, free bytes, 1 if it is a disk
     SPACE = 16,
     /// (path of a folder or a file, need to change) -> nothing
     MAY = 17,
+    /// -> see `state`
+    STATE = 18,
+    /// password or code -> 1 if it was the code, and the key for the agent's own files
+    UNLOCK = 19,
+    /// (length of the first), a new password and a new code -> the key for the agent's own files
+    NEW_KEYS = 20,
+}
+
+/// What the disk is like. Whoever has "keys" among its rights can ask, and change it.
+pub mod state {
+    pub const NONE: u64 = 0;
+    pub const NEW: u64 = 1;
+    pub const LOCKED: u64 = 2;
+    pub const OPEN: u64 = 3;
+    /// It is ours, but it is damaged or can't be changed.
+    pub const BAD: u64 = 4;
 }
 
 pub const AT_END: u64 = u64::MAX;
@@ -103,6 +131,7 @@ struct Open {
 struct Client {
     channel: u32,
     may: View,
+    keys: bool,
     open: Vec<Option<Open>>,
 }
 
@@ -114,24 +143,178 @@ struct Files {
     /// file with an old number.
     base: u64,
     clients: Vec<Client>,
+    disk: Real,
+    state: u64,
+    first: [u8; SECTOR],
+    /// The key of the open disk goes there, so the next one of us gets it after a mistake.
+    control: Handle,
+    /// When something has to be saved in any case.
+    save: u64,
+    /// Somebody has typed the code, or the password again while the disk was open. So the password may be
+    /// changed, once. To open the disk with the password is not enough: that was perhaps long ago.
+    known: Option<Keys>,
 }
 
-/// `most`: so much memory for files. `start`: when the computer started, since 1970.
-pub fn run(control: &Handle, [most, start]: [u64; 2]) -> Answer<()> {
+/// The disk itself, and its number of blocks. `None`: there is none.
+#[derive(Clone)]
+struct Real(Rc<RefCell<Option<Disk<'static>>>>, u64);
+
+const SECTORS: u64 = (PAGE / SECTOR) as u64;
+
+impl Real {
+    fn with<T>(&self, what: impl FnOnce(&mut Disk<'static>) -> Answer<T>) -> Result<T, u64> {
+        what(self.0.borrow_mut().as_mut().ok_or(BROKEN)?).map_err(|_| BROKEN)
+    }
+}
+
+impl Blocks for Real {
+    fn count(&self) -> u64 {
+        self.1
+    }
+
+    fn read(&mut self, first: u64, count: usize) -> store::Answer<Vec<u8>> {
+        self.with(|d| d.read(first * SECTORS, count * SECTORS as usize))
+    }
+
+    fn write(&mut self, first: u64, data: &[u8]) -> store::Answer<()> {
+        self.with(|d| d.write(first * SECTORS, data))
+    }
+
+    fn keep(&mut self) -> store::Answer<()> {
+        self.with(Disk::keep)
+    }
+}
+
+/// The first disk with our mark. Of all others only the first sector is read. If there is none, but one
+/// that we can't read, that is perhaps ours. So it is not `NONE`: else new files would only be in memory.
+fn find_disk(manager: &'static Handle) -> (Real, u64, [u8; SECTOR]) {
+    let mut none = state::NONE;
+    for n in 0..8 {
+        let mut d = match Disk::new(manager, &format!("disk{n}")) {
+            Ok(d) => d,
+            Err(error::EMPTY) => break, // there are no more
+            Err(_) => {
+                none = state::BAD;
+                continue;
+            }
+        };
+        let (Ok(first), Ok((sectors, read_only))) = (d.read(0, 1), d.info()) else {
+            none = state::BAD;
+            continue;
+        };
+        let Ok(first) = <[u8; SECTOR]>::try_from(first) else { continue };
+        let state = match disk_keys::kind(&first, OURS) {
+            Some(_) if read_only => state::BAD,
+            Some(Mark::New) => state::NEW,
+            Some(Mark::Locked) => state::LOCKED,
+            None => continue,
+        };
+        return (Real(Rc::new(RefCell::new(Some(d))), sectors / SECTORS), state, first);
+    }
+    (Real(Rc::default(), 0), none, [0; SECTOR])
+}
+
+const FOLDERS: [(&str, u64); 3] = [("/data", 0o700), ("/home", 0o755), ("/home/Mascot", 0o755)];
+/// So long a change can wait before it is saved. Nobody waits for it: whoever has to be sure says `KEEP`.
+const LATER: u64 = SECOND;
+
+/// `most`: so much memory for files. `start`: when the computer started, since 1970. `key`: the disk was
+/// open before, with this one. `manager`: who gives us the disks.
+pub fn run(control: &Handle, [most, start]: [u64; 2], key: &[u8], manager: Handle) -> Answer<()> {
     let mut tree = Tree::new(most as usize);
     let all = view("/=w");
     let begin = now() + start;
-    for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755), ("/data", 0o700), ("/home", 0o755), ("/home/Mascot", 0o755)] {
-        let _ = tree.make_folder(&all, folder.as_bytes(), rights, begin);
+    let (disk, state, first) = find_disk(Box::leak(Box::new(manager)));
+    let memory = if state == state::NONE { &FOLDERS[..] } else { &[] };
+    for (folder, rights) in [("/tmp", 0o1777), ("/run", 0o755)].iter().chain(memory) {
+        let _ = tree.make_folder(&all, folder.as_bytes(), *rights, begin);
     }
-    serve(control, &mut Files { tree, start, base: now() / 1000 * MOST_OPEN as u64, clients: vec![] })
+    tree.closed = state != state::NONE;
+    let mut f = Files { tree, start, base: now() / 1000 * MOST_OPEN as u64, clients: vec![], disk, state, first, control: control.copy(right::ALL)?, save: NEVER, known: None };
+    if let Ok(key) = key.try_into()
+        && f.open(key).is_err()
+    {
+        f.state = state::BAD;
+    }
+    say!("the disk: {}", ["there is none", "new", "locked", "open", "it can't be used"][f.state as usize]);
+    serve(control, &mut f)
 }
 
 fn both(count: u64, bytes: &[u8]) -> Result<(&[u8], &[u8]), u64> {
     bytes.split_at_checked(count as usize).ok_or(WRONG)
 }
 
+/// The key for the blocks, and the one for the agent's own files.
+fn parts(keys: &Keys) -> (&[u8; 32], &[u8]) {
+    (keys.disk().first_chunk().expect("it is longer"), keys.storage())
+}
+
+fn random(to: &mut [u8]) -> Result<(), String> {
+    crate::random(to).map_err(|_| "there are no random numbers".into())
+}
+
 impl Files {
+    /// Shows what is on the disk.
+    fn open(&mut self, key: &[u8; 32]) -> Result<(), u64> {
+        let (store, records) = Store::open(Box::new(self.disk.clone()), key)?;
+        self.tree.use_old(store, &records)?;
+        self.is_open(key);
+        Ok(())
+    }
+
+    fn is_open(&mut self, key: &[u8; 32]) {
+        self.state = state::OPEN;
+        // If this fails, somebody has to type the password again after a mistake of ours.
+        let _ = send(&self.control, key, vec![]);
+    }
+
+    fn unlock(&mut self, typed: &[u8]) -> Result<Vec<u8>, u64> {
+        if ![state::LOCKED, state::OPEN].contains(&self.state) {
+            return Err(WRONG);
+        }
+        let typed = core::str::from_utf8(typed).map_err(|_| CLOSED)?;
+        let (keys, by_code) = Keys::open(&self.first, typed).map_err(|_| BROKEN)?.ok_or(CLOSED)?;
+        let (key, storage) = parts(&keys);
+        let again = self.state == state::OPEN;
+        if !again {
+            self.open(key).inspect_err(|_| self.state = state::BAD)?;
+        }
+        let answer = [&pack(&[by_code.into()]), storage].concat();
+        self.known = (again || by_code).then_some(keys);
+        Ok(answer)
+    }
+
+    /// The new password and code count from now on. A new disk is set up first.
+    fn new_keys(&mut self, password: &[u8], code: &[u8]) -> Result<Vec<u8>, u64> {
+        let (Ok(password), Ok(code)) = (core::str::from_utf8(password), core::str::from_utf8(code)) else { return Err(WRONG) };
+        let keys = match self.state {
+            state::NEW => Keys::new(random).map_err(|_| BROKEN)?,
+            // See `known`.
+            state::OPEN => self.known.take().ok_or(CLOSED)?,
+            _ => return Err(WRONG),
+        };
+        let sector = keys.seal(OURS, password, code, random).map_err(|_| WRONG)?;
+        let (key, storage) = parts(&keys);
+        if self.state == state::NEW {
+            let store = Store::format(Box::new(self.disk.clone()), key)?;
+            self.tree.use_new(store, &FOLDERS, self.start + now()).inspect_err(|_| self.state = state::BAD)?;
+        }
+        // The keys come last. After a power cut before that, the disk is still new.
+        if let Err(e) = self.disk.with(|d| d.write(0, &sector).and_then(|()| d.keep())) {
+            // Without the keys on it, nobody could open a new disk again. So nothing goes there.
+            if self.state == state::NEW {
+                self.tree.stop_saving();
+                self.state = state::BAD;
+            }
+            return Err(e);
+        }
+        self.first = sector;
+        if self.state == state::NEW {
+            self.is_open(key);
+        }
+        Ok(storage.to_vec())
+    }
+
     fn ask(&mut self, who: &Handle, bytes: &[u8]) -> Result<Vec<u8>, u64> {
         fn some<const N: usize>(bytes: &[u8]) -> Result<([u64; N], &[u8]), u64> {
             unpack(bytes).ok_or(WRONG)
@@ -145,6 +328,20 @@ impl Files {
         let writes = |n: u64| opened(n).and_then(|o| if o.write { Ok(o.node) } else { Err(WRONG) });
         let changes = |n: u64| opened(n).and_then(|o| if o.change { Ok(o.node) } else { Err(READ_ONLY) });
         let ([what], rest) = some(bytes)?;
+        if [STATE, UNLOCK, NEW_KEYS].contains(&what) {
+            if !c.keys {
+                return Err(CLOSED);
+            }
+            return match what {
+                STATE => Ok(pack(&[self.state])),
+                UNLOCK => self.unlock(rest),
+                _ => {
+                    let ([count], texts) = some(rest)?;
+                    let (password, code) = both(count, texts)?;
+                    self.new_keys(password, code)
+                }
+            };
+        }
         match what {
             OPEN => {
                 let ([flags, mode], path) = some(rest)?;
@@ -173,7 +370,8 @@ impl Files {
                 let ([n], _) = some(rest)?;
                 let old = c.open.get_mut(n.wrapping_sub(base) as usize).and_then(Option::take).ok_or(BAD_NUMBER)?;
                 tree.close(old.node);
-                Ok(vec![])
+                // Not all programs say `KEEP`. A file that is ready should stay.
+                if old.write { tree.save_for(old.node).map(|()| vec![]) } else { Ok(vec![]) }
             }
             READ => {
                 let ([n, at, count], _) = some(rest)?;
@@ -205,7 +403,7 @@ impl Files {
             }
             KEEP => {
                 let ([n], _) = some(rest)?;
-                opened(n).map(|_| vec![]) // the memory is all that there is
+                if n == BY_PATH { tree.save() } else { tree.save_for(opened(n)?.node) }.map(|()| vec![])
             }
             LIST => {
                 let ([n, most], after) = some(rest)?;
@@ -239,7 +437,9 @@ impl Files {
             RENAME => {
                 let ([keep, count], paths) = some(rest)?;
                 let (from, to) = both(count, paths)?;
-                tree.rename(may, from, to, keep != 0, time).map(|()| vec![])
+                tree.rename(may, from, to, keep != 0, time)?;
+                let node = tree.look(may, to, false)?;
+                tree.save_for(node).map(|()| vec![])
             }
             LINK | SOFT_LINK => {
                 let ([count], paths) = some(rest)?;
@@ -259,7 +459,7 @@ impl Files {
             }
             SPACE => {
                 let (all, free) = tree.space();
-                Ok(pack(&[all, free]))
+                Ok(pack(&[all, free, (self.state == state::OPEN).into()]))
             }
             MAY => {
                 let ([change], path) = some(rest)?;
@@ -272,7 +472,8 @@ impl Files {
 
 impl Service for Files {
     fn comes(&mut self, who: &Handle, may: &str) {
-        self.clients.push(Client { channel: who.0, may: view(may), open: vec![] });
+        let keys = may.split_whitespace().any(|w| w == "keys");
+        self.clients.push(Client { channel: who.0, may: view(may), keys, open: vec![] });
     }
 
     fn gone(&mut self, who: &Handle) {
@@ -282,8 +483,21 @@ impl Service for Files {
         }
     }
 
+    fn until(&self) -> u64 {
+        self.save
+    }
+
+    fn late(&mut self) {
+        self.save = NEVER;
+        if self.tree.save().is_err() {
+            say!("the disk can't save any more");
+        }
+    }
+
     fn message(&mut self, who: &Handle, bytes: &[u8], _: Vec<Handle>) -> Option<Vec<u8>> {
-        Some(match self.ask(who, bytes) {
+        let answer = self.ask(who, bytes);
+        self.save = if !self.tree.unsaved() { NEVER } else { self.save.min(now() + LATER) };
+        Some(match answer {
             Ok(mut answer) => {
                 answer.splice(0..0, [0; 8]);
                 answer

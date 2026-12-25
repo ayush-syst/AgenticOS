@@ -904,6 +904,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk-keys"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "chacha20poly1305",
+ "getrandom 0.4.4",
+ "zeroize",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2662,6 +2672,8 @@ dependencies = [
 name = "os-program"
 version = "0.1.0"
 dependencies = [
+ "chacha20poly1305",
+ "disk-keys",
  "os-core",
 ]
 
@@ -2670,8 +2682,7 @@ name = "os-shell"
 version = "0.1.0"
 dependencies = [
  "agent-core",
- "argon2",
- "chacha20poly1305",
+ "disk-keys",
  "ed25519-dalek",
  "egui",
  "getrandom 0.4.4",

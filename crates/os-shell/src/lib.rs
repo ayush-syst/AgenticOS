@@ -4,7 +4,6 @@
 pub mod dhcp;
 pub mod ext4;
 pub mod keys;
-pub mod keys_on_disk;
 pub mod paint;
 
 #[cfg(target_os = "linux")]

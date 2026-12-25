@@ -206,10 +206,10 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
             } else {
                 l.get(a)?;
             }
-            let ([all, free], _) = unpack(&ask(&[files::SPACE], b"")?).ok_or(no::BROKEN)?;
+            let ([all, free, disk], _) = unpack(&ask(&[files::SPACE], b"")?).ok_or(no::BROKEN)?;
             let page = PAGE as u64;
-            // It is in memory only, and says so.
-            put(b, [0x0102_1994, page, all / page, free / page, free / page, 1 << 20, 1 << 20, 0, 255, page, 0, 0, 0, 0, 0]);
+            // Some programs want to know if it is a disk ("ext") or only memory ("tmpfs").
+            put(b, [if disk == 1 { 0xEF53 } else { 0x0102_1994 }, page, all / page, free / page, free / page, 1 << 20, 1 << 20, 0, 255, page, 0, 0, 0, 0, 0]);
             Ok(0)
         }
         217 => list(a, bytes_mut(b, c)),
