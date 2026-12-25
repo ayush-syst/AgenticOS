@@ -65,6 +65,7 @@ fn answer(mut s: TcpStream) -> Option<()> {
             s.read_exact(&mut what).ok()?;
             s.peek(&mut what).ok().map(|_| ())
         }
-        _ => s.read(&mut what).ok().map(|_| ()),
+        SILENT => s.read(&mut what).ok().map(|_| ()),
+        _ => None,
     }
 }

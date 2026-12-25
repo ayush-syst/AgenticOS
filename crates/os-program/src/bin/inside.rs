@@ -5,6 +5,7 @@
 #![cfg_attr(target_os = "uefi", no_main, no_std)]
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use os_core::abi::{Ended, Wait, SECOND, right, why};
@@ -33,13 +34,15 @@ os_program::program!(begin);
 
 const MB: usize = 1 << 20;
 const SETTINGS: [&str; 5] = ["HOME=/home/Mascot", "TMPDIR=/data", "XDG_RUNTIME_DIR=/run", "RUST_BACKTRACE=0", "NOBODY=\u{e4}"];
-const ALL: &str = "files0 /tmp=w /run=w /data=w /home/Mascot=w; talk0 listen";
+const ALL: &str = "files0 /tmp=w /run=w /data=w /home/Mascot=w; talk0 listen; net0";
 
 struct Inside<'a> {
     me: &'a [u8],
     files: &'a [u8],
     started: u64,
     manager: Manager<'a>,
+    /// "FAR=" and where somebody outside is.
+    far: String,
 }
 
 impl Inside<'_> {
@@ -62,7 +65,9 @@ impl Inside<'_> {
                 let file = archive::files(self.files).find(|f| f.0.starts_with(words[0])).expect("the file is there").1;
                 let [here, there] = channel().unwrap();
                 self.manager.serve(here, &may.split("; ").collect::<Vec<_>>());
-                linux::launch(self.me, file, Start { words, settings: &SETTINGS, first: None, quiet: false }, self.started, limit, there).unwrap()
+                let mut settings = SETTINGS.to_vec();
+                settings.push(&self.far);
+                linux::launch(self.me, file, Start { words, settings: &settings, first: None, quiet: false }, self.started, limit, there).unwrap()
             })
             .collect();
         self.manager.run();
@@ -72,6 +77,19 @@ impl Inside<'_> {
 
 const PASSWORD: &str = "three red buses";
 const CODE: &str = "7K2MQ-7K2MQ-7K2MQ-7K2MQ-7K2MQ";
+
+/// The text that the test gave QEMU for us: `-fw_cfg name=opt/far,string=...`.
+fn far(machine: &Machine) -> String {
+    let ports = machine.ports(0x510, 2).unwrap();
+    let choose = |n: u32| ports.set(0, 2, n);
+    let next = || ports.get(1, 1) as u8;
+    choose(0x19); // the list of all texts
+    let count = u32::from_be_bytes([0; 4].map(|_| next()));
+    let one = (0..count.min(1000)).map(|_| [0; 64].map(|_| next())).find(|one| one[8..].starts_with(b"opt/far\0")).expect("the test says who is outside");
+    choose(u32::from_be_bytes([0, 0, one[4], one[5]]));
+    let text = (0..u32::from_be_bytes([one[0], one[1], one[2], one[3]])).map(|_| next()).collect();
+    format!("FAR={}", String::from_utf8(text).unwrap())
+}
 
 /// Does what the user would do with the disk. Its code at the end says what the disk was like.
 fn user(manager: &Handle) {
@@ -132,6 +150,8 @@ fn stops(manager: &Handle, name: &str) {
     let ready: &[u8] = match name {
         "disk1" => b"/data/ready-disk",
         "talk0" => b"/data/ready-talk",
+        "card0" => b"/data/ready-card",
+        "net0" => b"/data/ready-net",
         _ => b"/data/ready",
     };
     ask.extend(ready);
@@ -232,8 +252,9 @@ fn first(m: Message) {
     let date = machine.date().unwrap();
     say!("INSIDE: the date is {date}");
     let started = date * SECOND - now();
+    let far = far(&machine);
     let manager = Manager::new(machine.0, Some([48 * MB as u64, started]), things.next().zip(form(&m.bytes)), me);
-    let mut i = Inside { me, files, started, manager };
+    let mut i = Inside { me, files, started, manager, far };
     let good = |e: &Ended| (e.why, e.code) == (why::DONE, 0);
 
     let disk = |test: &'static str| ["test-linux", "--ignored", "--exact", "--nocapture", test];
@@ -290,6 +311,13 @@ fn first(m: Message) {
     let stopper = i.role("stops", "talk0", &["files0 /data=w", "talk0"]);
     let how = i.run(64 * MB, &[(&one("calls::answers"), both), (&one("calls::asks"), both)]);
     check("the one who connects programs starts again", how.iter().all(good) && good(&ended(&stopper).unwrap()));
+    i.manager.open = false;
+    let how = i.run(64 * MB, &[(&one("online::may_not"), "files0 /data=w; talk0 listen")]);
+    check("a program that may not go outside", good(&how[0]));
+    i.manager.open = true;
+    let stoppers = ["card0", "net0"].map(|name| i.role("stops", name, &["files0 /data=r", name]));
+    let how = i.run(64 * MB, &[(&one("online::comes_back"), "files0 /data=w; net0")]);
+    check("the way outside comes back", good(&how[0]) && stoppers.iter().all(|s| good(&ended(s).unwrap())));
     i.manager.open = false;
     let how = i.run(64 * MB, &[(&one("calls::may_not"), "files0 /tmp=w")]);
     check("a program that may not call", good(&how[0]));

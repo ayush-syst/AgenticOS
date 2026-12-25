@@ -516,6 +516,17 @@ Phase 2 replaces Linux by a small kernel of our own, `crates/os-core`. The kerne
 | What if the files start again? | They get the key from the first program. The house makes the folders in memory anew and starts the service again | Else the service would work with files that are gone |
 | Sleep? | For now it only locks the screen | Real sleep comes with milestone 9 |
 
+## 38. The internet on our own kernel
+
+| Question | Decision | Why |
+|---|---|---|
+| Write the language of the internet ourselves? | No. `smoltcp`, a Rust library made for small systems. Our part is the driver, and who may talk with whom | Mistakes there are easy to make and hard to see. Its licence (0BSD) allows everything |
+| One program for the card and the internet? | Two. "card" knows the device, "net" knows the network | "net" reads what strangers send, so it gets no device. If "card" ends, the calls go on |
+| Who may go outside? | Only the agent's service, as a right with a name ("net0") | On Linux, the window could do it, too |
+| Who encrypts? | The service itself, as before | "net" and "card" see only what everybody on the way sees |
+| A call breaks off? | The program gets an error, and never a normal end | Else half a page could look like a whole one |
+| Calls from outside? | There is no way to ask for them | Nothing of ours needs them |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

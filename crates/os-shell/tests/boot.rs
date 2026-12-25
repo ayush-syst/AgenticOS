@@ -467,6 +467,10 @@ const CABLE: [&str; 4] = ["-netdev", "user,id=cable", "-device", "virtio-net-pci
 #[test]
 #[ignore = "needs QEMU, the image and the internet: scripts\\appliance.ps1 test"]
 fn it_goes_online_by_cable() {
+    goes_online();
+}
+
+fn goes_online() {
     let mut vm = Vm::start_with("online", None, &CABLE);
 
     // 1. It connects by itself.

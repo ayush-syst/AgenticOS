@@ -696,6 +696,8 @@ mod walls {
     #[test]
     #[ignore = "only on our own kernel"]
     fn window() {
+        let far = std::env::var("FAR").unwrap();
+        assert_eq!(TcpStream::connect(far).unwrap_err().kind(), ErrorKind::PermissionDenied);
         assert!(OpenOptions::new().read(true).write(true).open("/dev/fb0").is_ok());
         assert!(File::open("/dev/input/event0").is_ok());
         for no in ["/data", "/home/Mascot", "/run/mascot", "/run/mascot/mascot.key"] {
