@@ -277,10 +277,10 @@ try {
   $env:MASCOT_IMAGE = "$PWD\$out\mascot-os.img"
   # Somebody who talks to the appliance.
   Add-Type -AssemblyName System.Speech
-  $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
-  $voice.SetOutputToWaveFile("$PWD\$out\talk.wav", (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 48000, 'Sixteen', 'Mono'))
-  $voice.Speak('How much battery and storage do I have?')
-  $voice.Dispose()
+  $somebody = New-Object System.Speech.Synthesis.SpeechSynthesizer
+  $somebody.SetOutputToWaveFile("$PWD\$out\talk.wav", (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 48000, 'Sixteen', 'Mono'))
+  $somebody.Speak('How much battery and storage do I have?')
+  $somebody.Dispose()
   $env:MASCOT_TALK = "$PWD\$out\talk.wav"
   $env:MASCOT_SPEAKER = "$PWD\$out\speaker.wav"
   # Each virtual machine takes 1 GB, so only a few run at the same time.
