@@ -285,6 +285,9 @@ fn drivers_come_back() {
         let (x, y) = (s.width / 4, s.dots.len() / s.width / 4);
         vm.click(x, y);
     }
+    vm.until("the end of the pictures", |vm| ["type now", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
+    vm.press(&"ab".repeat(50));
+    vm.click(5, 5);
     let all = vm.ends();
     assert!(all.contains("DRIVERS: all passed") && !all.contains("FAULT: "), "{all}");
     assert!(all.contains("disk1 ended 6 times, so I leave it"), "{all}");

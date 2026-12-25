@@ -208,20 +208,20 @@ fn drivers(manager: &Handle) -> Answer<()> {
     let mut keys = Line::new(manager, "keys0")?;
     let mut mouse = Line::new(manager, "mouse0")?;
     let [width, height, ..] = picture.form.map(|n| n as usize);
+    let next = |line: &mut Line, count: usize| {
+        let mut all = vec![];
+        while all.len() < count {
+            wait(&mut [Wait { handle: line.to.0, want: news::MESSAGE, got: 0 }], abi::NEVER).unwrap();
+            all.extend(events(line).unwrap());
+        }
+        all
+    };
     for (n, mistake) in [(0, false), (1, true), (2, true)] {
         // The test outside looks at the screen, presses a key and clicks.
         picture.dots.fill([0xFF0000, 0x00FF00, 0x0000FF][n]);
         picture.show([0, 0, width, height])?;
         picture.show([usize::MAX, 5, usize::MAX, usize::MAX])?; // nothing is there
         say!("look: {n}");
-        let next = |line: &mut Line, count: usize| {
-            let mut all = vec![];
-            while all.len() < count {
-                wait(&mut [Wait { handle: line.to.0, want: news::MESSAGE, got: 0 }], abi::NEVER).unwrap();
-                all.extend(events(line).unwrap());
-            }
-            all
-        };
         assert_eq!(next(&mut keys, 4), [[1, 30, 1], [1, 30, 0], [1, 48, 1], [1, 48, 0]], "a and b");
         // It moves there before it presses, and again before it lets go.
         let all = next(&mut mouse, 6);
@@ -242,6 +242,12 @@ fn drivers(manager: &Handle) -> Answer<()> {
         keys.again()?;
         mouse.again()?;
     }
+    // Somebody types while this program does not listen. It hears of the mouse when all is typed.
+    say!("type now");
+    next(&mut mouse, 6);
+    let typed = next(&mut keys, 200);
+    let wanted: Vec<_> = [30, 48].iter().cycle().take(100).flat_map(|k| [[1, *k, 1], [1, *k, 0]]).collect();
+    assert_eq!(typed, wanted, "no key gets lost");
     say!("TEST screen, keyboard and mouse: ok");
 
     // A driver that always ends is not started for ever.

@@ -327,7 +327,7 @@ The drivers for the disk, the keyboard, the mouse and the screen are normal prog
 Acceptance tests, in the virtual machine:
 
 1. A program reads the system disk, and writes to a second disk and reads it back. Afterwards, the file of this disk outside the virtual machine has the same bytes.
-2. Keys that somebody presses, and moves and clicks of the mouse, reach a program in the right order.
+2. Keys that somebody presses, and moves and clicks of the mouse, reach a program in the right order. Also when the program is busy for some seconds: no key gets lost.
 3. A program draws the picture. The kernel draws only its first picture and its faults.
 4. Each driver ends in the middle of its work, once by a mistake and once because somebody stops it. It comes back by itself. All other programs go on, and what the disk said is written is still there.
 5. A driver can't use another device, other ports or the memory of others.
