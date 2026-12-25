@@ -29,7 +29,7 @@ const SECTORS: usize = DATA + SECTOR;
 struct Disk(Virtio);
 
 pub fn run(control: &Handle, given: [Handle; 3], parts: [u64; 5]) -> Answer<()> {
-    let v = Virtio::start(given, parts, READ_ONLY | CAN_KEEP)?;
+    let v = Virtio::start(given, parts, READ_ONLY | CAN_KEEP, 1)?;
     serve(control, &mut Disk(v))
 }
 

@@ -25,6 +25,7 @@ macro_rules! ask {
     }};
 }
 
+pub mod card;
 pub mod clients;
 pub mod disk;
 pub mod files;
@@ -33,6 +34,7 @@ pub mod input;
 pub mod linux;
 pub mod machine;
 pub mod manager;
+pub mod net;
 pub mod picture;
 pub mod store;
 pub mod talk;

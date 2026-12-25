@@ -8,6 +8,7 @@ publish.workspace = true
 chacha20poly1305.workspace = true
 disk-keys.workspace = true
 os-core = { path = "../os-core" }
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-tcp-reno", "assembler-max-segment-count-32"] }
 zeroize.workspace = true
 
 [lints]

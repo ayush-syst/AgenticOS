@@ -392,7 +392,23 @@ Acceptance tests, in the virtual machine, with an image without Linux:
 
 Edge cases: the program that connects the others ends in the middle: new calls work again. The power button on the password screen, and while the disk is being opened. No mouse.
 
-Not yet: the internet (milestone 7), updates (8), voice, the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
+Not yet: updates (milestone 8), voice, the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
+
+#### Phase 2, milestone 7 — Online
+
+Two new programs. "card" drives the network card of the virtual machine, and knows nothing but packets. "net" speaks with the internet: it gets an address, and gives each call a channel of its own. The helper shows these calls to a Linux program as usual. The encryption stays where it is, in the agent's service, so neither of the two can read or change what goes over a secure connection.
+
+Acceptance tests, in the virtual machine:
+
+1. The same test with the internet as in Phase 1 passes: it connects by itself, reads Wikipedia, and asks before private words go out. Without the cable, it says why, and other work goes on. With the cable, it comes back alone.
+2. A test program passes on real Linux and on our kernel: much data in both directions, a slow reader, 80 calls and places for messages at the same time, single messages (UDP), and the usual errors: nobody there, broken off, too late.
+3. Only the agent's service can use the internet. The window, the password screen and all others can't.
+4. The driver of the card ends in the middle of a call: the call goes on. The other program ends: open calls are broken with an error, and new calls work again.
+5. Nobody outside can call this computer.
+
+Edge cases: no network card. A broken call never looks like a good end. A packet that is damaged, too short or too long does no harm.
+
+Not yet: Wi-Fi (a spare laptop), the new address format (IPv6), looking for a new address after sleep (9).
 
 ### Phase 3 — Product
 

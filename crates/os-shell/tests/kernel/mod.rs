@@ -1,7 +1,11 @@
-//! The acceptance tests of Phase 2, milestones 1 to 6 (SPEC.md): our own kernel, without Linux.
+//! The acceptance tests of Phase 2, milestones 1 to 7 (SPEC.md): our own kernel, without Linux.
 //! `MASCOT_CORE` is the real image. `MASCOT_TRIES` has the same kernel, but it also does things that
 //! no kernel should do. The option "opt/try" of QEMU says which one.
 use super::*;
+
+#[path = "../../../os-program/tests/far/mod.rs"]
+mod far;
+mod cable;
 
 /// The usual machine, but with this image, so much memory, and with these options.
 fn machine(image: &str, name: &str, memory: &str, more: &[&str], change: impl Fn(&str) -> Option<String>) -> Vm {
@@ -18,6 +22,13 @@ fn try_it(what: &str) -> Vm {
     machine("MASCOT_TRIES", what, "256", &["-fw_cfg", &format!("name=opt/try,string={what}")], as_usual)
 }
 
+/// The image with our own programs and their tests. They have somebody outside to talk with.
+fn with_our_programs(name: &str, memory: &str, more: &[&str]) -> Vm {
+    // For the virtual machine, this computer has the address 10.0.2.2.
+    let outside = format!("name=opt/far,string=10.0.2.2:{}", far::start().port());
+    machine("MASCOT_OURS", name, memory, &[&CABLE[..], &["-fw_cfg", &outside], more].concat(), as_usual)
+}
+
 /// The number before this word on the serial line.
 fn number(vm: &Vm, after: &str) -> u64 {
     let all = vm.serial();
@@ -25,13 +36,20 @@ fn number(vm: &Vm, after: &str) -> u64 {
     rest.split_whitespace().next().unwrap().parse().unwrap()
 }
 
-/// Milestones 1 and 6. The same tests as for Linux.
+/// Milestones 1, 6 and 7. The same tests as for Linux.
 mod as_with_linux {
     #[test]
     #[ignore = "needs QEMU"]
     fn it_does_what_the_spec_says() {
         super::OURS.set(true);
         super::the_image_starts_and_does_what_the_spec_says();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU and the internet"]
+    fn it_goes_online() {
+        super::OURS.set(true);
+        super::goes_online();
     }
 
     #[test]
@@ -237,7 +255,7 @@ fn drivers_come_back() {
 #[test]
 #[ignore = "needs QEMU"]
 fn our_own_programs_run() {
-    let mut vm = machine("MASCOT_OURS", "ours", "1024", &[], as_usual);
+    let mut vm = with_our_programs("ours", "1024", &[]);
     vm.until("the window and the service", |vm| ["the service came back: ok", "INSIDE: FAILED", "crashes: panicked", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
     vm.tell("system_powerdown", json!({}));
     let all = vm.stops();
@@ -252,13 +270,28 @@ fn our_own_programs_run() {
     assert!(now.abs_diff(there) < 3600, "{there} is not {now}");
 }
 
+/// Milestone 7. The test plays the network: bad packets, calls from outside, and nobody who answers.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_bad_network_does_no_harm() {
+    let (how, answers) = cable::start();
+    let more = ["-netdev", &how, CABLE[2], CABLE[3], "-fw_cfg", "name=opt/far,string=10.0.2.2:1"];
+    let mut vm = machine("MASCOT_OURS", "refused", "512", &more, as_usual);
+    vm.until("the answer", |vm| vm.serial().contains("INSIDE: nobody is there: ") || vm.serial().contains("FAULT: "));
+    let all = vm.serial();
+    assert!(all.contains("nobody is there: ok") && !all.contains(" ended"), "{all}");
+    // If it says something to somebody who calls, it is "no" (RST).
+    let answers = answers.lock().unwrap();
+    assert!(!answers.is_empty() && answers.iter().all(|a| a.1 & 6 == 4), "{answers:?}");
+}
+
 /// Milestone 5. The first start sets the disk up and works until we cut the power. The next one has to
 /// find all that was saved.
 #[test]
 #[ignore = "needs QEMU"]
 fn our_own_kernel_remembers() {
     let file = std::env::temp_dir().join(format!("mascot-ours-{}.img", std::process::id()));
-    let start = |name: &str, more: &str| machine("MASCOT_OURS", name, "512", &["-drive", &format!("if=virtio,format=raw,file={}{more}", file.display())], as_usual);
+    let start = |name: &str, more: &str| with_our_programs(name, "512", &["-drive", &format!("if=virtio,format=raw,file={}{more}", file.display())]);
     let mut new = vec![0; 24 << 20];
     new[..16].copy_from_slice(b"MASCOT NEW DISK\n");
     std::fs::write(&file, &new).unwrap();

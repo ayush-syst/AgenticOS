@@ -1,4 +1,5 @@
 //! The calls of Linux that we know, by their numbers.
+use super::online::Place;
 use super::talk::{IN, OUT, Talk};
 use super::{Answer, File, Moment, Open, Thread, What, error_of, go, linux, no, print, random, sleep_until, text, until};
 use crate::files::{self, AT_END, BY_PATH, Facts, NOW};
@@ -93,7 +94,7 @@ fn two(numbers: &[u64], first: &[u8], second: &[u8]) -> Answer {
 
 pub fn call(m: &Moment, thread: &Thread) -> Answer {
     let l = linux();
-    let [a, b, c, d, e, _] = m.with;
+    let [a, b, c, d, e, f] = m.with;
     let own_mode = |mode: u64| mode & !u64::from(l.mask.load(Ordering::Relaxed));
     match m.what {
         // Reading and writing.
@@ -147,35 +148,72 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
             _ => Err(no::NO_SUCH_KIND),
         },
         41 => match (a, b & 0xF) {
-            // Only calls that keep all in order, and only with the old kind of address.
+            // Calls that keep all in order, and single packets. Only with the old kind of address.
             (2, 1) => add(Talk::socket(), b),
+            (2, 2) => add(Talk::mail(), b),
             _ => Err(no::NO_SUCH_KIND),
         },
         42 => {
-            let (at, port) = address(b, c)?;
-            // Everything else is outside. There is no way yet.
-            talk(a, |t| if at[0] == 127 { t.call(port) } else { Err(no::NO_WAY) })
+            let to = address(b, c)?;
+            talk(a, |t| t.call(to))
         }
         43 | 288 => {
             let s = talk(a, Talk::accept)?;
-            put_address(b, c, s.ports[1]);
+            put_address(b, c, s.places[1]);
             add(Talk::of(s), if m.what == 43 { 0 } else { d })
         }
-        44 => talk(a, |t| if e == 0 { t.write(bytes(b, c)) } else { Err(no::CONNECTED) }),
-        45 => talk(a, |t| t.read(bytes_mut(b, c), d & 2 != 0)),
+        44 => talk(a, |t| send(t, &[bytes(b, c)], if e == 0 { None } else { Some(address(e, f)?) })),
+        45 => talk(a, |t| {
+            let (n, from) = receive(t, &mut [bytes_mut(b, c)], d)?;
+            if let Some(from) = from {
+                put_address(e, f, from);
+            }
+            Ok(n.min(c))
+        }),
+        // The same in several parts. In front are the address, its size, the parts and their number.
+        46 | 47 => talk(a, |t| {
+            let [at, size, parts, count] = get::<[u64; 4]>(b);
+            if count > 1024 {
+                return Err(no::TOO_LONG);
+            }
+            let parts = (0..count).map(|n| get::<[u64; 2]>(parts + 16 * n));
+            if m.what == 46 {
+                let to = if at == 0 || size as u32 == 0 { None } else { Some(address(at, size & 0xFFFF_FFFF)?) };
+                return send(t, &parts.map(|[at, size]| bytes(at, size)).collect::<Vec<_>>(), to);
+            }
+            let mut parts: Vec<_> = parts.map(|[at, size]| bytes_mut(at, size)).collect();
+            let room = parts.iter().map(|p| p.len() as u64).sum();
+            let (n, from) = receive(t, &mut parts, c)?;
+            match from {
+                Some(from) => put_address(at, b + 8, from),
+                None => put(b + 8, 0u32),
+            }
+            // Nothing else came with it. 0x20: there was more than fits.
+            put(b + 40, [0u64, if n > room { 0x20 } else { 0 }]);
+            Ok(n.min(room))
+        }),
         48 => talk(a, |t| t.end(b)),
         49 => {
             let (at, port) = address(b, c)?;
             // Also "all addresses" means only this computer.
-            talk(a, |t| if at[0] == 127 || at == [0; 4] { t.bind(port) } else { Err(no::WRONG) })
+            talk(a, |t| match t.post() {
+                // The network chooses the port.
+                Some(m) => m.and(if at == [0; 4] && port == 0 { Ok(0) } else { Err(no::NOT_OURS) }),
+                None if at[0] == 127 || at == [0; 4] => t.bind(port),
+                None => Err(no::WRONG),
+            })
         }
         50 => talk(a, Talk::listen),
         51 | 52 => talk(a, |t| {
-            let (mine, other) = t.ports();
+            let (mine, other) = t.places();
             put_address(b, c, if m.what == 51 { mine } else { other.ok_or(no::NOT_CONNECTED)? });
             Ok(0)
         }),
         54 => talk(a, |t| {
+            // Then it calls in the usual way.
+            if (b, c) == (6, 30) {
+                return Err(no::NOT_KNOWN);
+            }
             // How long it waits. All other wishes change nothing for us.
             if b == 1 && let Some(n) = [20, 21].iter().position(|w| *w == c) {
                 let time: [i64; 2] = get(d);
@@ -189,8 +227,8 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
                 put(d, [time / SECOND, time % SECOND / 1000]);
                 put(e, 16u32);
             } else {
-                // There is no error that waits for somebody.
-                put(d, 0u32);
+                // The only error that waits for somebody is about a call to the outside.
+                put(d, if (b, c) == (1, 4) { t.trouble() as u32 } else { 0 });
                 put(e, 4u32);
             }
             Ok(0)
@@ -537,6 +575,15 @@ fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
         What::Nothing => Ok(0),
         What::Out(_) => Err(no::BAD_NUMBER),
         What::Random => random(to).map(|()| to.len() as u64),
+        What::Text(text, place) => place.with(|place| {
+            let rest = &text[at.map_or(*place, |at| at as usize).min(text.len())..];
+            let count = to.len().min(rest.len());
+            to[..count].copy_from_slice(&rest[..count]);
+            if at.is_none() {
+                *place += count;
+            }
+            Ok(count as u64)
+        }),
         What::Talk(t) => if at.is_some() { Err(no::NO_SEEK) } else { t.read(to, false) },
         What::Screen(_) => Err(no::WRONG),
         What::File(f) => {
@@ -566,6 +613,7 @@ fn read(number: u64, at: Option<u64>, to: &mut [u8]) -> Answer {
 
 fn write(number: u64, at: Option<u64>, from: &[u8]) -> Answer {
     match &*linux().get(number)? {
+        What::Text(..) => return Err(no::BAD_NUMBER),
         What::Nothing | What::Random => {}
         What::Talk(t) => return if at.is_some() { Err(no::NO_SEEK) } else { t.write(from) },
         What::Screen(s) => return s.write(at.ok_or(no::WRONG)?, from),
@@ -639,12 +687,42 @@ fn address(at: u64, size: u64) -> Answer<([u8; 4], u16)> {
     if family == 2 { Ok((get(at + 4), u16::from_be(port))) } else { Err(no::NO_SUCH_KIND) }
 }
 
-fn put_address(to: u64, size: u64, port: u16) {
+/// All parts one behind the other, in one packet if `t` sends packets.
+fn send(t: &Talk, parts: &[&[u8]], to: Option<Place>) -> Answer {
+    match t.post() {
+        Some(m) => m?.send(&parts.concat(), to),
+        None if to.is_some() => Err(no::CONNECTED),
+        None => t.write(&parts.concat()),
+    }
+}
+
+/// How much came, and from whom if it is a packet. This can be more than there is room for.
+fn receive(t: &Talk, parts: &mut [&mut [u8]], how: u64) -> Answer<(u64, Option<Place>)> {
+    let Some(m) = t.post() else {
+        // Less than all is fine, too.
+        let Some(first) = parts.iter_mut().find(|p| !p.is_empty()) else { return Ok((0, None)) };
+        return Ok((t.read(first, how & 2 != 0)?, None));
+    };
+    // To look at a packet and leave it there: nobody needs this, so we don't pretend.
+    if how & 2 != 0 {
+        return Err(no::WRONG);
+    }
+    let (packet, from) = m?.receive(if how & 0x40 != 0 { 0 } else { t.patience(Some(0)) })?;
+    let mut rest = &packet[..];
+    for p in parts {
+        let (now, later) = rest.split_at(p.len().min(rest.len()));
+        p[..now.len()].copy_from_slice(now);
+        rest = later;
+    }
+    Ok((packet.len() as u64, Some(from)))
+}
+
+fn put_address(to: u64, size: u64, (at, port): Place) {
     if to != 0 && size != 0 {
         let mut all = [0u8; 16];
         all[0] = 2;
         all[2..4].copy_from_slice(&port.to_be_bytes());
-        all[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        all[4..8].copy_from_slice(&at);
         let count = get::<u32>(size).min(16);
         bytes_mut(to, count.into()).copy_from_slice(&all[..count as usize]);
         put(size, 16u32);

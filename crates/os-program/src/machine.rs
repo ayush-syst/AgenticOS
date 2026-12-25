@@ -254,7 +254,8 @@ impl Pci {
     }
 
     /// All that a driver for this device needs: its memory, its interrupt, and where the parts are.
-    pub fn open(&self, m: &Machine, d: Device) -> Option<(Vec<Handle>, [u64; 5])> {
+    /// `shared`: so much memory it gets that the device uses, too.
+    pub fn open(&self, m: &Machine, d: Device, shared: usize) -> Option<(Vec<Handle>, [u64; 5])> {
         let mut parts = [None; 5];
         let mut factor = 0;
         for at in self.more(d, 9) {
@@ -275,7 +276,7 @@ impl Pci {
         let (place, size) = self.memory(d, common.0)?;
         let event = self.interrupts(m, d)?;
         let memory = m.device(place, size.next_multiple_of(PAGE as u64)).ok()?;
-        let (shared, at) = m.shared(crate::virtio::SHARED).ok()?;
+        let (shared, at) = m.shared(shared).ok()?;
         Some((vec![memory, event, shared], [common.1.into(), notify.1.into(), factor.into(), own.1.into(), at]))
     }
 }

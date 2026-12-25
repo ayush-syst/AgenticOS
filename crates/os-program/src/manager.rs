@@ -2,7 +2,7 @@
 //! drivers have in common.
 use crate::machine::{Device, Machine, Pci};
 use crate::picture::Form;
-use crate::{Answer, Handle, Lock, Message, channel, disk, end, files, input, log_copy, look, now, pack, picture, receive, say, send, start, talk, unpack, wait};
+use crate::{Answer, Handle, Lock, Message, card, channel, disk, end, files, input, log_copy, look, net, now, pack, picture, receive, say, send, start, talk, unpack, virtio, wait};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -22,6 +22,13 @@ pub trait Service {
     fn gone(&mut self, _who: &Handle) {}
     /// A new client, and what it may do here.
     fn comes(&mut self, _who: &Handle, _may: &str) {}
+    /// What it also waits for, and what it does each time after something happened.
+    fn also(&self) -> Vec<Wait> {
+        vec![]
+    }
+    fn turn(&mut self) -> Answer<()> {
+        Ok(())
+    }
     /// When `late` is called, if nothing else happens before.
     fn until(&self) -> u64 {
         NEVER
@@ -41,16 +48,20 @@ pub fn serve(control: &Handle, s: &mut impl Service) -> Answer<()> {
     let mut programs: Vec<u64> = vec![];
     loop {
         let mut all: Vec<Wait> = [control].into_iter().chain(&clients).map(|h| Wait { handle: h.0, want: news::MESSAGE, got: 0 }).collect();
+        all.extend(s.also());
         all.extend(s.event().map(|h| Wait { handle: h.0, want: news::SET, got: 0 }));
         let done = wait(&mut all, s.until());
         if now() >= s.until() {
             s.late();
         }
         match done {
-            Err(error::TIME) => continue,
+            Err(error::TIME) => {
+                s.turn()?;
+                continue;
+            }
             done => done?,
         };
-        if all.last().is_some_and(|w| w.got & news::SET != 0) {
+        if s.event().is_some() && all.last().is_some_and(|w| w.got & news::SET != 0) {
             s.happened(&clients);
         }
         for w in all[1..=clients.len()].iter().filter(|w| w.got & (news::MESSAGE | news::CLOSED) != 0) {
@@ -83,6 +94,7 @@ pub fn serve(control: &Handle, s: &mut impl Service) -> Answer<()> {
                 programs.push(program[0]);
             }
         }
+        s.turn()?;
     }
 }
 
@@ -95,6 +107,8 @@ pub fn drive(name: &str, control: &Handle, m: Message) -> ! {
         "disk" => unpack(numbers).map(|(n, _)| disk::run(control, [next(), next(), next()], n)),
         "mouse" => unpack(numbers).map(|(n, _)| input::mouse(control, [next(), next(), next()], n)),
         "keys" => Some(input::keys(control, next(), next())),
+        "card" => unpack(numbers).map(|(n, _)| card::run(control, [next(), next(), next()], n)),
+        "net" => Some(net::run(control, next())),
         "power" => Some(input::power(control, next())),
         "talk" => Some(talk::run(control)),
         "files" => unpack(numbers).map(|(n, more)| files::run(control, n, more, next())),
@@ -151,8 +165,8 @@ pub struct Manager<'a> {
     drivers: Vec<Driver>,
     /// Programs that may ask for a driver by its name, and for which ones.
     clients: Vec<(Handle, Vec<String>)>,
-    /// The same for a driver that needs other drivers.
-    helper: Option<(Handle, Vec<String>)>,
+    /// The same for drivers that need other drivers.
+    helpers: Vec<(Handle, Vec<String>)>,
     /// For tests: a client also gets the driver's program.
     pub open: bool,
 }
@@ -162,7 +176,7 @@ impl<'a> Manager<'a> {
     /// `files`: so much memory there is for files, and the time of the start in billionths since 1970.
     pub fn new(machine: Handle, files: Option<[u64; 2]>, screen: Option<(Handle, Form)>, me: &'a [u8]) -> Manager<'a> {
         let machine = Machine(machine);
-        let mut m = Manager { pci: Pci::new(&machine).ok(), me, drivers: vec![], clients: vec![], helper: None, open: false };
+        let mut m = Manager { pci: Pci::new(&machine).ok(), me, drivers: vec![], clients: vec![], helpers: vec![], open: false };
         if let Some(files) = files {
             m.add("files", vec![], files.to_vec(), None);
             m.drivers[0].limit += files[0] as usize * 5 / 4 + PASSWORD;
@@ -177,17 +191,29 @@ impl<'a> Manager<'a> {
             m.add("power", vec![event], vec![], None);
         }
         m.add("talk", vec![], vec![], None);
-        let found: Vec<_> = m.pci.iter().flat_map(|p| p.all().into_iter().filter_map(|d| Some((d, p.virtio(d)?, p.open(&machine, d))))).collect();
-        for (d, kind, parts) in found {
-            let name = match kind {
-                2 => "disk",
-                18 => "mouse",
-                _ => continue,
-            };
+        let found: Vec<_> = m
+            .pci
+            .iter()
+            .flat_map(|p| p.all().into_iter().map(move |d| (p, d)))
+            .filter_map(|(p, d)| {
+                let (name, shared) = match p.virtio(d)? {
+                    1 => ("card", card::SHARED),
+                    2 => ("disk", virtio::SHARED),
+                    18 => ("mouse", virtio::SHARED),
+                    _ => return None,
+                };
+                Some((d, name, p.open(&machine, d, shared)))
+            })
+            .collect();
+        for (d, name, parts) in found {
             match parts {
                 Some((things, numbers)) => m.add(name, things, numbers.to_vec(), Some(d)),
                 None => say!("a {name} that I can't use"),
             }
+        }
+        if m.drivers.iter().any(|d| d.name == "card") {
+            m.add("net", vec![], vec![], None);
+            m.drivers.last_mut().expect("it was just added").limit += net::MEMORY;
         }
         m
     }
@@ -214,9 +240,14 @@ impl<'a> Manager<'a> {
         for t in &d.things {
             things.push(copy(t)?);
         }
-        if d.name == "files" {
+        let needs: Vec<String> = match d.name {
+            "files" => (0..8).map(|n| crate::format!("disk{n}")).collect(),
+            "net" => vec!["card0".into()],
+            _ => vec![],
+        };
+        if !needs.is_empty() {
             let [here, there] = channel()?;
-            self.helper = Some((here, (0..8).map(|n| crate::format!("disk{n}")).collect()));
+            self.helpers.push((here, needs));
             things.push(there);
         }
         let [here, there] = channel()?;
@@ -275,7 +306,7 @@ impl<'a> Manager<'a> {
                 }
             }
             let runs = self.drivers.iter().filter_map(|d| Some(Wait { handle: d.runs.as_ref()?.0.0, want: news::ENDED, got: 0 }));
-            let mut all: Vec<_> = runs.chain(self.clients.iter().chain(&self.helper).map(|c| Wait { handle: c.0.0, want: news::MESSAGE, got: 0 })).collect();
+            let mut all: Vec<_> = runs.chain(self.clients.iter().chain(&self.helpers).map(|c| Wait { handle: c.0.0, want: news::MESSAGE, got: 0 })).collect();
             all.extend(also.map(|h| Wait { handle: h.0, want: news::ENDED, got: 0 }));
             let next = self.drivers.iter().map(|d| d.next).min().unwrap_or(NEVER);
             if wait(&mut all, next).is_err() {
@@ -286,7 +317,7 @@ impl<'a> Manager<'a> {
                     let mut how = Ended::default();
                     let _ = ask!(ENDED, w.handle, &raw mut how);
                     self.ended(n);
-                } else if let Some((client, may)) = self.clients.iter().chain(&self.helper).find(|c| c.0.0 == w.handle) {
+                } else if let Some((client, may)) = self.clients.iter().chain(&self.helpers).find(|c| c.0.0 == w.handle) {
                     let mut new = None;
                     let answered = look(client).and_then(|mut m| {
                         // One who may bring others has a new one, and says what it may use.
@@ -303,7 +334,7 @@ impl<'a> Manager<'a> {
                     });
                     if answered.is_err() {
                         self.clients.retain(|c| c.0.0 != w.handle);
-                        self.helper.take_if(|c| c.0.0 == w.handle);
+                        self.helpers.retain(|c| c.0.0 != w.handle);
                     }
                     self.clients.extend(new);
                 }

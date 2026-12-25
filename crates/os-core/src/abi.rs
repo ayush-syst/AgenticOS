@@ -147,6 +147,8 @@ pub const MESSAGE_LINE: u64 = 256;
 /// The power button. While nobody has this event, or if it is still set from the time before, the
 /// kernel turns the computer off itself.
 pub const BUTTON: u64 = 257;
+/// So many things one `WAIT` can take.
+pub const MOST_WAITS: u64 = 256;
 /// Wait for ever.
 pub const NEVER: u64 = u64::MAX;
 /// In billionths.
