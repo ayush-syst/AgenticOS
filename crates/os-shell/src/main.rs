@@ -10,6 +10,7 @@ fn main() {
         Some("think") => os_shell::init::think().inspect_err(|e| println!("model: {e}")),
         Some("choose-password") => os_shell::shell::password(true, false),
         Some("ask-password") => os_shell::shell::password(false, false),
+        Some("recovery") => os_shell::shell::recovery(),
         Some("sleep") => os_shell::shell::password(false, true),
         Some("get-address") => os_shell::net::get_address(std::env::args().nth(2)),
         Some("check-log") => os_shell::init::check_log(),

@@ -2,7 +2,7 @@
 //! drivers have in common.
 use crate::machine::{Device, Machine, Pci};
 use crate::picture::Form;
-use crate::{Answer, Handle, Lock, Message, card, channel, disk, end, files, input, log_copy, look, net, now, pack, picture, receive, say, send, start, talk, unpack, virtio, wait};
+use crate::{Answer, Handle, Lock, Message, card, channel, disk, end, files, input, log_copy, look, net, now, pack, picture, receive, say, send, start, talk, unpack, update, virtio, wait};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -109,6 +109,7 @@ pub fn drive(name: &str, control: &Handle, m: Message) -> ! {
         "keys" => Some(input::keys(control, next(), next())),
         "card" => unpack(numbers).map(|(n, _)| card::run(control, [next(), next(), next()], n)),
         "net" => Some(net::run(control, next())),
+        "update" => unpack(numbers).map(|(n, _)| update::run(control, n, next())),
         "power" => Some(input::power(control, next())),
         "talk" => Some(talk::run(control)),
         "files" => unpack(numbers).map(|(n, more)| files::run(control, n, more, next())),
@@ -223,6 +224,14 @@ impl<'a> Manager<'a> {
         self.drivers.push(Driver { name, whole: crate::format!("{name}{n}"), things, numbers, remembers: vec![], device, limit: LIMIT, runs: None, since: 0, ends: 0, next: 0 });
     }
 
+    /// Also starts the program for a newer system. `options`: what our loader said to the kernel.
+    pub fn may_change(&mut self, options: &str) {
+        let word = |start| options.split_whitespace().find_map(|w| w.strip_prefix(start));
+        if let Some(place) = word("mascot.place=").and_then(|n: &str| n.parse().ok()) {
+            self.add("update", vec![], vec![place, word("mascot.recovery").is_some().into()], None);
+        }
+    }
+
     /// `client` may ask for these drivers from now on. Behind the name there can be a blank and what it
     /// may do there, such as "files0 /home=w /data=r".
     pub fn serve(&mut self, client: Handle, may: &[&str]) {
@@ -241,7 +250,7 @@ impl<'a> Manager<'a> {
             things.push(copy(t)?);
         }
         let needs: Vec<String> = match d.name {
-            "files" => (0..8).map(|n| crate::format!("disk{n}")).collect(),
+            "files" | "update" => (0..8).map(|n| crate::format!("disk{n}")).collect(),
             "net" => vec!["card0".into()],
             _ => vec![],
         };
@@ -366,7 +375,12 @@ fn copy(h: &Handle) -> Answer<Handle> {
 /// Sizes and form of the screen from the first message, if there is one.
 pub fn form(bytes: &[u8]) -> Option<Form> {
     let all: Vec<u64> = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b).into()).collect();
-    all.get(1..5)?.try_into().ok()
+    all.get(1..5)?.try_into().ok().filter(|f: &Form| f[0] > 0)
+}
+
+/// What our loader said to the kernel, from the same message.
+pub fn options(bytes: &[u8]) -> &str {
+    core::str::from_utf8(bytes.get(20..).unwrap_or_default()).unwrap_or_default()
 }
 
 /// Asks the manager for a driver, and waits while it starts again.

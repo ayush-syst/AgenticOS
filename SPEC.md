@@ -392,7 +392,7 @@ Acceptance tests, in the virtual machine, with an image without Linux:
 
 Edge cases: the program that connects the others ends in the middle: new calls work again. The power button on the password screen, and while the disk is being opened. No mouse.
 
-Not yet: updates (milestone 8), voice, the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
+Not yet: updates (they came with milestone 8), voice, the planning model, battery and sleep (9). Until then, the window says so, or does not show it.
 
 #### Phase 2, milestone 7 — Online
 
@@ -409,6 +409,24 @@ Acceptance tests, in the virtual machine:
 Edge cases: no network card. A broken call never looks like a good end. A packet that is damaged, too short or too long does no harm.
 
 Not yet: Wi-Fi (a spare laptop), the new address format (IPv6), looking for a new address after sleep (9).
+
+#### Phase 2, milestone 8 — Safe to change
+
+A new small program ("update") finds a newer system on another disk and puts it into the place that is not in use. The rules are the ones of Phase 1, and now both systems use the same code for them. Only "house" may ask it for something, and it changes nothing without a click of the user.
+
+The recovery image is a disk of its own, for the day when the computer does not start any more. It holds the same signed system with a mark. Started from it, the computer does not open the user's data. It shows one page with one button, which puts the system and its loader back onto the system disk.
+
+Acceptance tests:
+
+1. The same tests with updates as in Phase 1 pass, with the same code: a newer version after a yes, one that is too large, one that nobody we trust made, a damaged one, a power cut while it writes, and one that does not start.
+2. Only "house" can ask for an update. The window, the password screen and the service can't.
+3. Both places of the system disk and its loader are damaged, so the computer does not start. The recovery image shows its page. Nothing changes before the click. After it, the computer starts alone again, and the user's data is there with the old password.
+4. The recovery image writes only to our system disk. The data disk and a disk of somebody else stay as they are, to the last byte.
+5. Two builds of the same source, in two different folders, with the same version number and the same key, give the same image, to the last byte.
+
+Edge cases: the recovery image finds no system disk of ours, two of them, or one that is read-only: it says so in plain words and writes nothing. The recovery image is damaged itself: it writes nothing. A system disk whose list of partitions is gone is not found, because then nothing shows that it is ours; it needs a new system disk, and the data stays.
+
+Not here: an update from the internet, because that needs an account.
 
 ### Phase 3 — Product
 

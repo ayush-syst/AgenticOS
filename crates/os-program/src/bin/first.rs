@@ -8,7 +8,7 @@ use alloc::vec;
 use os_core::abi::{SECOND, right, why};
 use os_program::linux;
 use os_program::machine::Machine;
-use os_program::manager::{Manager, drive, form, name};
+use os_program::manager::{Manager, drive, form, name, options};
 use os_program::{Answer, Handle, Message, channel, end, house, log_copy, log_to, map, now, pack, receive, say, send, size, start, unpack};
 
 fn begin(from: Handle) {
@@ -18,14 +18,14 @@ fn begin(from: Handle) {
         "" => {
             let done = first(m);
             say!("it ends: {done:?}");
-            // Only this turns the computer off. After everything else, the kernel starts it again.
-            end(if done == Ok(true) { 0 } else { 1 })
+            // 0 turns the computer off, and `AGAIN` starts it again. All else is a mistake for the kernel.
+            end(done.unwrap_or(1))
         }
         "linux" => linux::run(m),
         "house" => {
             let done = keep_house(m);
             say!("it ends: {done:?}");
-            end(if done.is_ok() { 0 } else { 1 })
+            end(done.unwrap_or(1))
         }
         name => drive(name, &from, m),
     }
@@ -46,7 +46,7 @@ const WRONG: i64 = os_core::abi::error::VALUE;
 /// So much memory for files, if they are not on a disk.
 const FILES: u64 = 64 << 20;
 
-fn first(m: Message) -> Answer<bool> {
+fn first(m: Message) -> Answer<u64> {
     say!("the first program runs");
     let form = form(&m.bytes);
     let mut given = m.handles.into_iter();
@@ -55,18 +55,19 @@ fn first(m: Message) -> Answer<bool> {
     // A computer without a clock begins in 1970.
     let started = machine.date().unwrap_or(0).saturating_mul(SECOND).saturating_sub(now());
     let mut manager = Manager::new(machine.0, Some([FILES, started]), given.next().zip(form), me);
+    manager.may_change(options(&m.bytes));
     let ([here, there], [side, begin]) = (channel()?, channel()?);
-    manager.serve(here, &["others", "screen0", "power0", "files0 /=w keys"]);
+    manager.serve(here, &["others", "screen0", "power0", "update0", "files0 /=w keys"]);
     let mut first = vec![0; 8];
     first[..5].copy_from_slice(b"house");
     first.extend(pack(&[started]));
     send(&side, &first, vec![log_copy()?, there, files])?;
     let house = start("house", me, house::MEMORY, begin)?;
     let how = manager.run_for(&house);
-    Ok((how.why, how.code) == (why::DONE, 0))
+    Ok(if how.why == why::DONE { how.code } else { 1 })
 }
 
-fn keep_house(m: Message) -> Answer<()> {
+fn keep_house(m: Message) -> Answer<u64> {
     let ([started], _) = unpack(m.bytes.get(8..).ok_or(WRONG)?).ok_or(WRONG)?;
     let mut given = m.handles.into_iter();
     let (manager, files) = (given.next().ok_or(WRONG)?, given.next().ok_or(WRONG)?);

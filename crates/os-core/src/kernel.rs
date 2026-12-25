@@ -299,6 +299,11 @@ fn pressed(p: &Power) -> bool {
     unsafe { in16(p.happened) & BUTTON != 0 }
 }
 
+/// What our loader said to us.
+pub fn options() -> impl Iterator<Item = u8> {
+    FOUND.0.get().map(|f| f.options).unwrap_or([0; 128]).into_iter().take_while(|b| *b != 0)
+}
+
 /// The screen, for the program that draws there.
 pub fn shown() -> Option<Shown> {
     FOUND.0.get()?.screen

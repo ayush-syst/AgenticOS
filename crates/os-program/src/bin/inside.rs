@@ -8,7 +8,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use os_core::abi::{Ended, Wait, SECOND, right, why};
+use os_core::abi::{Ended, Wait, SECOND, error, right, why};
 use os_core::archive;
 use os_program::linux::{self, Start};
 use os_program::machine::Machine;
@@ -178,7 +178,9 @@ fn asks(manager: &Handle) {
         send(&to, &pack(&[what, 0]), vec![]).unwrap();
         assert_eq!(unpack::<1>(&receive(&to).unwrap().bytes).unwrap().0, [13]);
     }
-    assert!(find(manager, "disk0").is_err());
+    for name in ["disk0", "update0"] {
+        assert_eq!(find(manager, name).err(), Some(error::RIGHT), "{name}");
+    }
     // Nobody but the house brings others.
     let [here, _there] = channel().unwrap();
     send(manager, b"files0 /=w keys", vec![here]).unwrap();
@@ -196,7 +198,7 @@ fn keep_house(m: Message) {
     let file = |name| archive::file(files, name).unwrap();
     let mut h = house::House::new(manager, file("init"), file("mascot"), started).unwrap();
     h.watch = watch;
-    h.run().unwrap();
+    assert_eq!(h.run(), Ok(0));
 }
 
 /// Ends the window and then the service. Each has to come back alone. Then the program with the files:

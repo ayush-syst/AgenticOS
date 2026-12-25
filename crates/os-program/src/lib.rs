@@ -39,6 +39,7 @@ pub mod picture;
 pub mod store;
 pub mod talk;
 pub mod tree;
+pub mod update;
 pub mod virtio;
 
 pub type Answer<T = u64> = Result<T, i64>;

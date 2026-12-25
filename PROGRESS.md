@@ -68,10 +68,11 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | 5. Files stay on an encrypted disk, also after a power cut | Done, in a virtual machine |
 | 6. The Mascot, its board, the password screen and the service run there, the same files as on Linux | Done, in a virtual machine |
 | 7. The internet, over a network card | Done, in a virtual machine |
-| 8 to 10. Updates, voice and planning model, security check | Not done |
+| 8. Updates that we signed, and a recovery disk that repairs a computer that does not start | Done, in a virtual machine |
+| 9 and 10. Voice and planning model, security check | Not done |
 | 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
 
-The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk and the internet. The voice, the planning model, sleep and updates are still missing there. So the MascotOS that you start is still the one with Linux, and it stays like that until our own kernel can do the same.
+The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk, the internet and updates. The voice, the planning model and sleep are still missing there. So the MascotOS that you start is still the one with Linux, and it stays like that until our own kernel can do the same.
 
 ## Who is in charge
 

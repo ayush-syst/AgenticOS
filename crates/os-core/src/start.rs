@@ -53,6 +53,8 @@ pub struct Found {
     pub screen: Option<Shown>,
     pub lists: Option<u64>,
     pub files: (u64, usize),
+    /// What our loader said to us. Zeros are behind it.
+    pub options: [u8; 128],
     pub reset: Reset,
 }
 
@@ -90,7 +92,13 @@ fn start() -> uefi::Result {
     if cpu::five_steps() {
         return Err(Status::UNSUPPORTED.into());
     }
-    let (from, size) = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?.info();
+    let own = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?;
+    let mut options = [0; 128];
+    for (to, c) in options.iter_mut().zip(own.load_options_as_cstr16().iter().flat_map(|all| all.iter())) {
+        *to = u8::try_from(u16::from(*c)).unwrap_or(b'?');
+    }
+    let (from, size) = own.info();
+    drop(own);
     let (from, size) = (from as u64, size as usize);
     let screen = screen();
     let lists = uefi::system::with_config_table(|all| all.iter().find(|t| t.guid == ConfigTableEntry::ACPI2_GUID).map(|t| t.address as u64));
@@ -110,7 +118,7 @@ fn start() -> uefi::Result {
     let (bits, new) = unsafe { (&mut *slice_from_raw_parts_mut(bits as *mut u64, words), &mut *slice_from_raw_parts_mut(new as *mut u8, size)) };
     let pages_at = bits.as_ptr() as u64;
     let mut pages = Pages::new(bits);
-    let mut found = Found { root: 0, pages: (pages_at, words), later: [(0, 0); 200], memory: 0, screen, lists, files, reset };
+    let mut found = Found { root: 0, pages: (pages_at, words), later: [(0, 0); 200], memory: 0, screen, lists, files, options, reset };
     let mut count = 0;
     for d in all.entries().filter(|d| is_memory(d)) {
         found.memory += d.page_count * PAGE as u64;

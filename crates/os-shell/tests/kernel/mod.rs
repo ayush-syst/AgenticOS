@@ -1,4 +1,4 @@
-//! The acceptance tests of Phase 2, milestones 1 to 7 (SPEC.md): our own kernel, without Linux.
+//! The acceptance tests of Phase 2, milestones 1 to 8 (SPEC.md): our own kernel, without Linux.
 //! `MASCOT_CORE` is the real image. `MASCOT_TRIES` has the same kernel, but it also does things that
 //! no kernel should do. The option "opt/try" of QEMU says which one.
 use super::*;
@@ -36,7 +36,7 @@ fn number(vm: &Vm, after: &str) -> u64 {
     rest.split_whitespace().next().unwrap().parse().unwrap()
 }
 
-/// Milestones 1, 6 and 7. The same tests as for Linux.
+/// Milestones 1, 6, 7 and 8. The same tests as for Linux.
 mod as_with_linux {
     #[test]
     #[ignore = "needs QEMU"]
@@ -85,6 +85,27 @@ mod as_with_linux {
     fn a_foreign_disk() {
         super::OURS.set(true);
         super::a_disk_that_is_not_ours_is_never_changed();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn a_newer_version() {
+        super::OURS.set(true);
+        super::a_newer_version_comes_in_after_a_yes();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn a_too_large_version() {
+        super::OURS.set(true);
+        super::a_version_that_is_too_large_for_an_old_disk_is_refused();
+    }
+
+    #[test]
+    #[ignore = "needs QEMU"]
+    fn a_bad_version() {
+        super::OURS.set(true);
+        super::a_bad_new_version_does_no_harm();
     }
 }
 
@@ -336,4 +357,94 @@ fn our_own_kernel_remembers() {
         assert!(std::fs::read(&file).unwrap() == disk, "{name}: it changed");
     }
     std::fs::remove_file(&file).unwrap();
+}
+
+/// A disk and its options for QEMU.
+type Given<'a> = (&'a Path, &'a str);
+
+/// Milestone 8. The computer starts from the recovery image, and these are its other disks.
+fn recover(name: &str, disks: &[Given]) -> Vm {
+    let recovery = image().replace(".img", ".recovery.img");
+    let more: Vec<_> = disks.iter().flat_map(|(d, how)| ["-drive".into(), format!("if=virtio,format=raw,file={}{how}", d.display())]).collect();
+    let mut vm = machine(&recovery, name, "1024", &more.iter().map(String::as_str).collect::<Vec<_>>(), as_usual);
+    vm.says("this is a recovery disk");
+    vm
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_recovery_image_repairs_the_system() {
+    OURS.set(true);
+    let (system, disk) = (Installed::new("repair"), new_disk("repair"));
+    let mut vm = system.start("repair-1", Some(&disk), &[]);
+    vm.says("the password screen is on");
+    vm.write(PASSWORD);
+    vm.write(PASSWORD);
+    vm.note_the_code();
+    vm.write("Remember that buy milk");
+    vm.state("Done");
+    let lines = log_lines(&vm.off());
+
+    // 3. Both systems are damaged. The second one is newer, and says that it worked before.
+    let mut all = std::fs::read(&system.0).unwrap();
+    let places = os_update::places(all.first_chunk().unwrap()).unwrap().map(|p| p.start as usize * 512);
+    let newer = std::fs::read(update("newer.update")).unwrap();
+    all[places[1]..][..newer.len()].copy_from_slice(&newer);
+    all[places[1] + 512..][..512].copy_from_slice(&Tries { count: 1, good: true }.sector());
+    places.iter().for_each(|p| all[p + 1_000_000] ^= 1);
+    std::fs::write(&system.0, &all).unwrap();
+    let mut vm = system.start("repair-2", Some(&disk), &[]);
+    vm.says("I can't start the system");
+    drop(vm);
+    // And now the loader, too.
+    let mut before = std::fs::read(&system.0).unwrap();
+    before[2048 * 512..places[0]].fill(0);
+    std::fs::write(&system.0, &before).unwrap();
+
+    let foreign = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ours-repair-foreign.img");
+    let somebodys: Vec<u8> = (0..4u32 << 20).map(|n| (n / 3) as u8).collect();
+    std::fs::write(&foreign, &somebodys).unwrap();
+    let data = std::fs::read(&disk).unwrap();
+    let mut vm = recover("repair-3", &[(&foreign, ""), (&system.0, ""), (&disk, "")]);
+    let (x, y) = vm.button("the button");
+    vm.picture("ask");
+    assert!(std::fs::read(&system.0).unwrap() == before, "nobody clicked");
+    vm.click(x, y);
+    vm.says("recovery: done");
+    vm.until("the page after it", |vm| vm.screen().count(BODY) > 2000);
+    vm.picture("done");
+    vm.off();
+    // 4. All others are as they were.
+    assert!(std::fs::read(&foreign).unwrap() == somebodys && std::fs::read(&disk).unwrap() == data);
+    std::fs::remove_file(foreign).unwrap();
+
+    let mut vm = system.start("repair-4", Some(&disk), &[]);
+    vm.unlock();
+    assert!(log_lines(&vm.off()) >= lines);
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_recovery_image_changes_nothing_when_it_is_not_sure() {
+    OURS.set(true);
+    let (one, two, data) = (Installed::new("sure-1"), Installed::new("sure-2"), new_disk("sure"));
+    let before = places(&one.0);
+    let all: [(&str, &[Given], &str); 3] = [
+        ("none", &[(&data, "")], "I found no system disk of mine"),
+        ("two", &[(&one.0, ""), (&two.0, "")], "I found two system disks"),
+        ("read-only", &[(&one.0, ",readonly=on")], "The system disk can't be changed"),
+    ];
+    for (name, disks, says) in all {
+        let mut vm = recover(&format!("sure-{name}"), disks);
+        vm.says(says);
+        vm.says("the password screen is on");
+        vm.lamp("the sad mascot", SAD);
+        vm.picture("trouble");
+        // There is no button. Whoever clicks and types changes nothing.
+        let s = vm.screen();
+        vm.click(s.width * 3 / 4, s.dots.len() / s.width / 2);
+        vm.write("repair");
+        assert!(!vm.off().contains("recovery: done"));
+    }
+    assert!(places(&one.0) == before && places(&two.0) == before);
 }

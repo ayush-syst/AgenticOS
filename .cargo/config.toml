@@ -2,7 +2,8 @@
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
 
-# The loader and our own kernel's programs. The compiler crashes on the fast versions of the first two,
-# and the plain ones of all will do.
+# The loader and our own kernel's programs. No time of the build and no notes for finding faults go
+# into the file, so the same source gives the same bytes. The compiler crashes on the fast versions of
+# the first two libraries, and the plain ones of all will do.
 [target.x86_64-unknown-uefi]
-rustflags = ["--cfg", 'sha2_backend="soft"', "--cfg", 'curve25519_dalek_backend="serial"', "--cfg", 'chacha20_backend="soft"', "--cfg", 'poly1305_backend="soft"']
+rustflags = ["-Clink-args=/Brepro /DEBUG:NONE", "--cfg", 'sha2_backend="soft"', "--cfg", 'curve25519_dalek_backend="serial"', "--cfg", 'chacha20_backend="soft"', "--cfg", 'poly1305_backend="soft"']
