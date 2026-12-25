@@ -1132,7 +1132,9 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     let start = talk.windows(4).position(|w| w == b"data").unwrap() + 8;
     let sound = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("talk.raw");
     std::fs::write(&sound, &talk[start..]).unwrap();
-    // What the speaker says goes into this file. The script gives it to our ears afterwards.
+    // What the speaker says goes into this file. The script gives it to our ears afterwards. The speaker is
+    // a card of its own, with QEMU's own recorder: the one that plays the file above stops for ever when
+    // Windows refuses to write once.
     let speaker = PathBuf::from(std::env::var("MASCOT_SPEAKER").unwrap());
     let _ = std::fs::remove_file(&speaker);
     let seconds = Duration::from_secs_f32((talk.len() - start) as f32 / 96_000.0);
@@ -1140,14 +1142,15 @@ fn it_hears_what_somebody_says_and_answers_aloud() {
     unsafe {
         std::env::set_var("SDL_AUDIODRIVER", "disk");
         std::env::set_var("SDL_DISKAUDIOFILEIN", &sound);
-        std::env::set_var("SDL_DISKAUDIOFILE", &speaker);
     }
-    let card = "sdl,id=sound,in.frequency=48000,in.channels=1,in.format=s16,out.frequency=48000,out.channels=2,out.format=s16";
-    let mut vm = Vm::start_with("hears", None, &["-audiodev", card, "-device", "virtio-sound-pci,audiodev=sound"]);
+    let mouth = format!("wav,id=mouth,path={},out.frequency=48000,out.channels=2,out.format=s16", speaker.display());
+    let ear = "sdl,id=ear,in.frequency=48000,in.channels=1,in.format=s16";
+    let mut vm = Vm::start_with("hears", None, &["-audiodev", &mouth, "-device", "virtio-sound-pci,audiodev=mouth,streams=1", "-audiodev", ear, "-device", "virtio-sound-pci,audiodev=ear"]);
     vm.board();
-    // The answer to a typed request stays silent. QEMU makes the file when something plays, and
-    // nobody else can read it before QEMU ends.
-    let played = || std::fs::metadata(&speaker).map_or(0, |m| m.len());
+    // The answer to a typed request stays silent. QEMU makes the file when something plays. At first it
+    // has only its head.
+    const HEAD: u64 = 44;
+    let played = || std::fs::metadata(&speaker).map_or(0, |m| m.len().saturating_sub(HEAD));
     vm.write("How much battery and storage do I have");
     vm.state("Done");
     std::thread::sleep(Duration::from_secs(5));

@@ -423,7 +423,8 @@ fn our_own_ears_understand_our_own_voice() {
 #[ignore = "needs a recording: scripts\\appliance.ps1 test"]
 fn the_appliance_says_the_answer() {
     let all = std::fs::read(std::env::var("MASCOT_SPEAKER").unwrap()).unwrap();
-    let all: Vec<f32> = all.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    // Without the head of the file.
+    let all: Vec<f32> = all[44..].as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
     // From 48,000 numbers in one second and two sides to 16,000 and one side.
     let sound: Vec<f32> = all.as_chunks::<6>().0.iter().map(|t| t.iter().sum::<f32>() / 6.0).collect();
     let words = follow(&ears(), &sound).0.to_lowercase();
