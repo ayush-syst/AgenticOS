@@ -489,7 +489,7 @@ pub fn call(m: &Moment, thread: &Thread) -> Answer {
             if b < 8 {
                 return Err(no::WRONG);
             }
-            put(c, 1u64); // one processor
+            put(c, u64::MAX >> (64 - crate::processors().clamp(1, 64)));
             Ok(8)
         }
 

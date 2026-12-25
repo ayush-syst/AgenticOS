@@ -30,6 +30,8 @@ static TIME: Alone<OnceCell<Time>> = Alone(OnceCell::new());
 /// The firmware's lists that have code, and then empty ones. No computer has more.
 static CODE: Alone<OnceCell<[&[u8]; 64]>> = Alone(OnceCell::new());
 static LINES: Alone<OnceCell<Lines>> = Alone(OnceCell::new());
+/// The firmware's list with the processors.
+static PROCESSORS: Alone<OnceCell<&[u8]>> = Alone(OnceCell::new());
 
 /// The serial line. Whoever starts us in a virtual machine can read along.
 pub struct Serial;
@@ -170,7 +172,7 @@ unsafe fn screen() -> Option<Screen<'static>> {
 pub extern "sysv64" fn run(found: *const Found) -> ! {
     // SAFETY: `start` gives a good one. The memory under it is free only after this copy.
     let mut found = unsafe { *found };
-    cpu::start();
+    cpu::start(0);
     Serial::start();
     say!("\nMascotOS core {}", env!("CARGO_PKG_VERSION"));
     // SAFETY: the list lies there, and only we use it.
@@ -187,7 +189,9 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
         if whole { unsafe { from_raw_parts((ALL + at) as *const u8, size) } } else { &[][..] }
     };
     let mut list = |name| acpi::find(found.lists?, name, &mut bytes);
-    let (power, lines) = (list(b"FACP").and_then(Power::read), list(b"APIC").and_then(Lines::read));
+    let (power, processors) = (list(b"FACP").and_then(Power::read), list(b"APIC").unwrap_or_default());
+    let _ = PROCESSORS.0.set(processors);
+    let lines = Lines::read(processors);
     let mut code = [&[][..]; 64];
     if let Some(root) = found.lists {
         acpi::code(root, &mut code, &mut bytes);
@@ -197,6 +201,7 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
         map(&mut Tables { pages: &mut pages, offset: ALL }, found.root, LINES_AT, lines.at, PAGE, WRITE | NO_RUN | DEVICE).expect("no memory for our own tables");
         let _ = LINES.0.set(lines);
     }
+    cpu::ready();
     let time = TIME.0.get_or_init(|| Time::start(power));
     if let Some(p) = &time.power {
         listen(p);
@@ -212,7 +217,7 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
     let files = unsafe { from_raw_parts((ALL + found.files.0) as *const u8, found.files.1) };
     #[cfg(feature = "tries")]
     crate::tries::run();
-    system::begin(files, found.files.0)
+    system::begin(files, found.files.0, found.low)
 }
 
 /// If somebody pressed the power button since the last time.
@@ -315,6 +320,11 @@ pub fn code() -> impl Iterator<Item = &'static [u8]> {
     CODE.0.get().into_iter().flatten().copied()
 }
 
+/// All processors that the firmware knows.
+pub fn processors() -> impl Iterator<Item = u32> {
+    acpi::processors(PROCESSORS.0.get().copied().unwrap_or_default())
+}
+
 /// The screen, for the program that draws there.
 pub fn shown() -> Option<Shown> {
     FOUND.0.get()?.screen
@@ -322,6 +332,7 @@ pub fn shown() -> Option<Shown> {
 
 /// Turns the computer off, or starts it again.
 pub fn leave(how: ResetType) -> ! {
+    cpu::stop_others();
     if let Some(found) = FOUND.0.get() {
         // SAFETY: the firmware works at its old addresses, so it gets them back. We never go on after
         // this. The upper half of all addresses has the same tables, but forbids to run anything.
@@ -373,6 +384,7 @@ pub fn broken(what: fmt::Arguments) -> ! {
     if ONCE.swap(true, Ordering::Relaxed) {
         restart(); // even this went wrong
     }
+    cpu::stop_others();
     say!("\nFAULT: {what}");
     // SAFETY: whoever used the screen before never goes on.
     if let Some(s) = &mut unsafe { screen() } {

@@ -259,13 +259,32 @@ fn a_changed_kernel_is_not_started() {
 #[test]
 #[ignore = "needs QEMU"]
 fn programs_are_apart() {
-    let mut vm = machine("MASCOT_TRIES", "programs", "256", &[], as_usual);
-    vm.until("the end of the tests inside", |vm| ["DRIVERS: all passed", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
+    // With one processor, with a few, with more than this image uses, and with one that never comes.
+    let mut machines = [(1, "nothing"), (2, "nothing"), (4, "nothing"), (12, "nothing"), (4, "one never comes")].map(|(count, what)| {
+        let more = ["-smp", &count.to_string(), "-fw_cfg", &format!("name=opt/try,string={what}")];
+        (count, machine("MASCOT_TRIES", &format!("programs-{count}{what}"), "512", &more, as_usual))
+    });
+    for (count, vm) in &mut machines {
+        vm.until("the end of the tests inside", |vm| ["DRIVERS: all passed", "FAULT: "].iter().any(|end| vm.serial().contains(end)));
+        let all = vm.serial();
+        if *count == 1 {
+            assert!(all.contains("only one processor"), "{all}");
+        } else {
+            assert!(all.contains("two processors worked at the same time"), "{all}");
+            assert_eq!(number(vm, "processors: "), (*count).min(8), "{all}");
+        }
+    }
+    for (_, vm) in machines {
+        all_passed(vm);
+    }
+}
+
+fn all_passed(vm: Vm) {
     let all = vm.ends();
     assert!(all.contains("DRIVERS: all passed") && all.contains("there is no second disk") && !all.contains("FAULT: "), "{all}");
     assert!(all.contains("a name FORGED made a mistake") && !all.contains("\nFORGED"), "{all}");
     let count = all.matches("first: TEST ").count();
-    assert!(count >= 11, "{count}");
+    assert!(count >= 17, "{count}");
     println!("inside our own kernel: {count} tests passed");
 }
 

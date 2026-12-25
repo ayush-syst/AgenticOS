@@ -28,6 +28,11 @@ fn wanted(to: &mut [u8]) -> &str {
     ""
 }
 
+/// The last processor stays asleep.
+pub fn one_never_comes() -> bool {
+    wanted(&mut [0; 50]) == "one never comes"
+}
+
 pub fn run() {
     let mut text = [0; 50];
     let what = wanted(&mut text);

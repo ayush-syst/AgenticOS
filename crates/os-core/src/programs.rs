@@ -668,6 +668,8 @@ pub struct Thread {
     pub program: Rc<Program>,
     pub moment: Moment,
     pub fpu: Box<Fpu>,
+    /// The processor that had its decimal numbers last. They can still be there, see `System::go`.
+    pub home: usize,
     /// The address of its own data.
     pub own: u64,
     /// The end of its helper's stack, or 0. See `abi::call::HELPER`.

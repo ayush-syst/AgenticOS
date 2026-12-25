@@ -14,7 +14,7 @@ use os_program::clients::{Disk, Line, Picture, events};
 use os_program::disk::SECTOR;
 use os_program::machine::Shared;
 use os_program::manager::{GIVEN_UP, Manager, drive, form, name};
-use os_program::{Answer, Handle, ask, channel, end, ended, hold, log, log_to, look, map, memory, now, pack, receive, say, send, sleep, start, wait};
+use os_program::{Answer, Handle, ask, channel, end, ended, hold, log, log_to, look, map, memory, now, pack, processors, receive, say, send, sleep, start, wait};
 
 const MB: usize = 1 << 20;
 
@@ -56,6 +56,9 @@ fn begin(from: Handle) {
         ("rights of memory", rights_of_memory),
         ("wrong calls", wrong_calls),
         ("threads and decimal numbers", threads),
+        ("hand in hand", hand_in_hand),
+        ("memory that goes away", goes_away),
+        ("stopped in the middle", stopped),
         ("all memory comes back", all_comes_back),
     ];
     for (name, test) in all {
@@ -269,7 +272,7 @@ fn touch(at: u64) -> bool {
     raw(call::WAKE, &[at, 0]).is_ok()
 }
 
-/// Sleeps for ever, and needs no stack.
+/// Sleeps for ever. It never reads its stack, so many can have the same one.
 extern "efiapi" fn rests() -> ! {
     // SAFETY: it only waits, for nothing.
     unsafe { asm!("mov eax, 11", "xor edi, edi", "xor esi, esi", "mov rdx, -1", "syscall", "ud2", options(noreturn)) }
@@ -324,6 +327,25 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                 end(7)
             }
             "too much stack" => _ = black_box(deeper(1)),
+            "count there" => {
+                // The first page only for itself, and the second one is also somebody else's.
+                let at = [0, 1].map(|_| map(&given.remove(0), PAGE, right::READ | right::WRITE).unwrap().cast::<u64>());
+                send(from, &(at[0] as u64).to_le_bytes(), vec![]).unwrap();
+                let mut n = 0u64;
+                loop {
+                    n += 1;
+                    at[0].write_volatile(n);
+                    at[1].write_volatile(n);
+                }
+            }
+            "count with four" => {
+                for _ in 0..3 {
+                    let stack = memory(PAGE).unwrap();
+                    let at = map(&stack, PAGE, right::READ | right::WRITE).unwrap() as u64;
+                    raw(call::THREAD, &[uses_memory as *const () as u64, at + PAGE as u64, 0, 0]).unwrap();
+                }
+                uses_memory()
+            }
             "end with 7" => end(7),
             "panic" => panic!("on purpose"),
             "loop" => loop {
@@ -391,7 +413,9 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                 }
             }
             "many threads" => {
-                let count = (0..1000).take_while(|_| raw(call::THREAD, &[rests as *const () as u64, 0x1000, 0, 0]).is_ok()).count();
+                let stack = memory(PAGE).unwrap();
+                let top = map(&stack, PAGE, right::READ | right::WRITE).unwrap() as u64 + PAGE as u64;
+                let count = (0..1000).take_while(|_| raw(call::THREAD, &[rests as *const () as u64, top, 0, 0]).is_ok()).count();
                 end(count as u64)
             }
             "count memory" => {
@@ -835,6 +859,119 @@ fn threads(_: &[u8]) {
         // It can be gone before we sleep.
         assert_eq!((hears != Err(error::TIME), GONE.load(SeqCst)), (n == 0, u32::from(n != 0)), "{n} {hears:?}");
     }
+}
+
+/// Gets new memory and gives it back, again and again.
+extern "efiapi" fn uses_memory() -> ! {
+    loop {
+        let m = memory(4 * PAGE).unwrap();
+        let at = map(&m, 4 * PAGE, right::READ | right::WRITE).unwrap();
+        // SAFETY: it is ours.
+        unsafe {
+            (0..4).for_each(|n| at.add(n * PAGE).write_volatile(1));
+            os_program::unmap(at, 4 * PAGE).unwrap();
+        }
+    }
+}
+
+/// Two threads give each other a number, without the kernel. On one processor, each step takes a whole
+/// turn, so this would need more than a quarter of an hour.
+fn hand_in_hand(_: &[u8]) {
+    use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    static BALL: AtomicU32 = AtomicU32::new(0);
+    const STEPS: u32 = 100_000;
+    extern "efiapi" fn plays(odd: u64) -> ! {
+        for n in 0..STEPS {
+            while BALL.load(SeqCst) != 2 * n + odd as u32 {
+                core::hint::spin_loop();
+            }
+            BALL.store(2 * n + odd as u32 + 1, SeqCst);
+        }
+        let _ = raw(call::WAKE, &[BALL.as_ptr() as u64, 1]);
+        let _ = raw(call::END_THREAD, &[0]);
+        unreachable!()
+    }
+    // The others come when they can. How many there should be, the test outside knows.
+    let from = now();
+    while processors() == 1 && now() < from + SECOND {
+        sleep(1_000_000);
+    }
+    if processors() == 1 {
+        return say!("only one processor");
+    }
+    for odd in 0..2 {
+        let stack = memory(PAGE).unwrap();
+        let top = map(&stack, PAGE, right::READ | right::WRITE).unwrap() as u64 + PAGE as u64;
+        raw(call::THREAD, &[plays as *const () as u64, top, odd, 0]).unwrap();
+    }
+    loop {
+        let now = BALL.load(SeqCst);
+        if now == 2 * STEPS {
+            break;
+        }
+        let _ = raw(call::SLEEP_ON, &[BALL.as_ptr() as u64, now.into(), os_program::now() + SECOND / 100]);
+    }
+    say!("two processors worked at the same time");
+}
+
+/// A program loses memory while it writes there, perhaps on another processor. After the call, nobody
+/// writes there any more. The same when it only stands still.
+fn goes_away(me: &[u8]) {
+    for round in 0..60 {
+        let [own, seen] = [0, 1].map(|_| memory(PAGE).unwrap());
+        let look = |m: &Handle| map(m, PAGE, right::READ).unwrap().cast::<u64>();
+        let (theirs, count) = (look(&own), look(&seen));
+        // SAFETY: both stay there until the end of this round.
+        let read = || unsafe { (theirs.read_volatile(), count.read_volatile()) };
+        let (p, side) = child(me, "count there", 8 * MB, [&own, &seen].map(|m| m.copy(right::ALL).unwrap()).into());
+        let at = u64::from_le_bytes(receive(&side).unwrap().bytes.try_into().unwrap());
+        let goes_on = |than: u64| {
+            while read().1 <= than {
+                core::hint::spin_loop();
+            }
+        };
+        goes_on(0);
+        let stands_still = |both: bool| {
+            let look = || (read().0, if both { read().1 } else { 0 });
+            let before = look();
+            for _ in 0..20_000 {
+                assert_eq!(look(), before, "round {round}");
+            }
+            before.1
+        };
+        hold(&p, true).unwrap();
+        let before = stands_still(true);
+        hold(&p, false).unwrap();
+        goes_on(before + 1000);
+        match round % 3 {
+            0 => _ = raw(call::UNMAP, &[p.0.into(), at, PAGE as u64]).unwrap(),
+            1 => _ = raw(call::PROTECT, &[p.0.into(), at, PAGE as u64, right::READ.into()]).unwrap(),
+            _ => _ = raw(call::STOP, &[p.0.into()]).unwrap(),
+        }
+        // It still has the other page, and can write there once more before it finds out.
+        stands_still(round % 3 == 2);
+        let end = ended(&p).unwrap();
+        assert!(if round % 3 == 2 { end.why == why::STOPPED } else { (end.why, end.code, end.wanted) == (why::FAULT, 14, at) }, "{end:x?}");
+        // SAFETY: nobody looks there any more.
+        [theirs, count].iter().for_each(|at| unsafe { os_program::unmap(at.cast(), PAGE).unwrap() });
+    }
+}
+
+/// Programs are stopped while several of their threads run and use the kernel.
+fn stopped(me: &[u8]) {
+    let free = || raw(call::FREE, &[log().into()]).unwrap();
+    let round = |n: u64| {
+        let all: Vec<_> = (0..2).map(|_| child(me, "count with four", 8 * MB, vec![])).collect();
+        sleep(n % 7 * 300_000);
+        for (p, _) in &all {
+            raw(call::STOP, &[p.0.into()]).unwrap();
+            assert_eq!(ended(p).unwrap().why, why::STOPPED);
+        }
+    };
+    (0..10).for_each(round);
+    let before = free();
+    (0..100).for_each(round);
+    assert_eq!(free(), before, "to the last page");
 }
 
 fn all_comes_back(me: &[u8]) {

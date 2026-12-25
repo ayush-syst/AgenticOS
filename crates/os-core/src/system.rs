@@ -1,15 +1,20 @@
-//! Who runs now, and who is next. All programs take turns on one processor. The kernel itself never
+//! Who runs now, and who is next. All programs take turns on all processors. The kernel itself never
 //! waits: it does what a program asked for, and then goes on with this program or with another.
+//!
+//! Only one processor at a time works in the kernel: the one with the lock. All that is `Alone` belongs
+//! to it. Programs run at the same time.
 use crate::cpu::{self, Alone, CALL, Fpu, Moment, USER_CODE, USER_DATA};
 use crate::kernel::{self, broken, leave, nanos, say, wake_at};
 use crate::programs::{Answer, Event, Handle, Limit, Memory, Message, Missing, Pause, Program, Side, Thing, Thread, woken};
-use crate::{calls, memory};
+use crate::{calls, memory, others};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::mem::take;
+use core::sync::atomic::{AtomicBool, Ordering};
 use os_core::abi::{AGAIN, Ended, NEVER, error, right, why};
 use os_core::maps::COLLECT;
 use os_core::pages::PAGE;
@@ -26,16 +31,8 @@ const STACK: u64 = 256 << 10;
 pub struct System {
     pub threads: BTreeMap<u32, Thread>,
     ready: VecDeque<u32>,
-    pub current: u32,
-    /// Whose decimal numbers are in the processor.
-    loaded: u32,
-    /// Which tables it uses.
-    root: u64,
+    processors: Vec<Processor>,
     last: u32,
-    /// When the current thread went on.
-    since: u64,
-    /// The timer has ended a turn.
-    turn_over: bool,
     first: Option<Rc<Program>>,
     /// Who hears of the interrupts of devices.
     events: Vec<Weak<Event>>,
@@ -43,20 +40,52 @@ pub struct System {
     pub button: Weak<Event>,
 }
 
+/// What one processor does.
+#[derive(Default)]
+struct Processor {
+    /// It is with us.
+    here: bool,
+    /// Its thread, or 0.
+    current: u32,
+    /// Whose decimal numbers it has.
+    loaded: u32,
+    /// Which tables it uses.
+    root: u64,
+    /// When the current thread went on.
+    since: u64,
+    /// The timer has ended a turn.
+    turn_over: bool,
+    /// It sleeps, because it had nothing to do.
+    idle: bool,
+}
+
+static LOCK: AtomicBool = AtomicBool::new(false);
+/// Processors that do not run a program now, and do not use a program's tables.
+static INSIDE: [AtomicBool; cpu::MOST] = [const { AtomicBool::new(true) }; cpu::MOST];
+
+fn lock() {
+    while LOCK.swap(true, Ordering::Acquire) {
+        while LOCK.load(Ordering::Relaxed) {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+fn unlock() {
+    LOCK.store(false, Ordering::Release);
+}
+
 static SYSTEM: Alone<UnsafeCell<Option<System>>> = Alone(UnsafeCell::new(None));
 
 /// Starts the first program.
-pub fn begin(files: &[u8], files_at: u64) -> ! {
-    // SAFETY: only here and in `from_program`, and those never run at the same time.
+pub fn begin(files: &[u8], files_at: u64, low: Option<u64>) -> ! {
+    lock();
+    // SAFETY: we have the lock.
     let s = unsafe { &mut *SYSTEM.0.get() }.insert(System {
         threads: BTreeMap::new(),
         ready: VecDeque::new(),
-        current: 0,
-        loaded: 0,
-        root: memory::root(),
+        processors: (0..cpu::MOST).map(|_| Processor::default()).collect(),
         last: 0,
-        since: 0,
-        turn_over: false,
         first: None,
         events: Vec::new(),
         button: Weak::new(),
@@ -65,33 +94,55 @@ pub fn begin(files: &[u8], files_at: u64) -> ! {
         broken(format_args!("I can't start the first program: {e}"));
     }
     say!("ready");
-    s.go_on()
+    others::start(low);
+    joined()
+}
+
+/// Another processor comes.
+pub fn join() -> ! {
+    lock();
+    joined()
+}
+
+fn joined() -> ! {
+    // SAFETY: we have the lock.
+    if let Some(s) = unsafe { &mut *SYSTEM.0.get() } {
+        *s.me() = Processor { here: true, root: memory::root(), ..Default::default() };
+    }
+    work()
+}
+
+/// Runs programs, for ever. Whoever comes here has the lock.
+fn work() -> ! {
+    loop {
+        // SAFETY: we have the lock. While we sleep, nobody keeps this.
+        let Some(s) = (unsafe { &mut *SYSTEM.0.get() }) else { cpu::stop() };
+        s.go_on();
+        unlock();
+        cpu::sleep();
+        lock();
+    }
 }
 
 /// A program was interrupted, made a mistake or wants something.
 pub fn from_program(m: &Moment) -> ! {
-    // SAFETY: see `begin`.
-    let Some(s) = (unsafe { &mut *SYSTEM.0.get() }) else { cpu::stop() };
-    let Some(thread) = s.threads.get_mut(&s.current) else { cpu::stop() };
-    thread.moment = *m;
-    let ran = &thread.program.ran;
-    ran.set(ran.get() + nanos().saturating_sub(s.since));
-    match m.number {
-        CALL if to_helper(thread) => {}
-        CALL => {
-            if let Some(answer) = calls::run(s)
-                && let Some(thread) = s.threads.get_mut(&s.current)
-            {
-                thread.moment.registers[14] = answer.unwrap_or_else(|e| e as u64);
-            }
-        }
-        ..32 => s.fault(m),
-        n if n >= cpu::DEVICES as u64 => {} // `go_on` looks
-        _ => s.turn_over = true,
+    let waits = LOCK.swap(true, Ordering::Acquire);
+    if waits {
+        // Whoever has the lock may want to change this program or its tables, see `alone`.
+        cpu::use_tables(memory::root());
     }
-    s.go_on()
+    INSIDE[cpu::number()].store(true, Ordering::SeqCst);
+    if waits {
+        lock();
+    }
+    // SAFETY: we have the lock.
+    let Some(s) = (unsafe { &mut *SYSTEM.0.get() }) else { cpu::stop() };
+    if waits {
+        s.me().root = memory::root();
+    }
+    s.happened(m);
+    work()
 }
-
 /// A call that is for the helper in the same program. See `abi::call::HELPER`.
 fn to_helper(t: &mut Thread) -> bool {
     let helper = t.program.helper.take();
@@ -105,6 +156,66 @@ fn to_helper(t: &mut Thread) -> bool {
 }
 
 impl System {
+    fn me(&mut self) -> &mut Processor {
+        &mut self.processors[cpu::number()]
+    }
+
+    /// The thread of this processor.
+    pub fn current(&self) -> u32 {
+        self.processors[cpu::number()].current
+    }
+
+    pub fn processors(&self) -> u64 {
+        self.processors.iter().filter(|p| p.here).count() as u64
+    }
+
+    fn happened(&mut self, m: &Moment) {
+        let (id, since) = (self.current(), self.me().since);
+        // While we waited for the lock, somebody else can have ended it.
+        let Some(thread) = self.threads.get_mut(&id) else { return };
+        thread.moment = *m;
+        let ran = &thread.program.ran;
+        ran.set(ran.get() + nanos().saturating_sub(since));
+        if thread.program.held.get() {
+            // Or somebody holds it. What it wanted comes again when it goes on.
+            if m.number == CALL {
+                thread.moment.at -= 2; // back to the call, which has two bytes
+            }
+            return;
+        }
+        match m.number {
+            CALL if to_helper(thread) => {}
+            CALL => {
+                if let Some(answer) = calls::run(self)
+                    && let Some(thread) = self.threads.get_mut(&id)
+                {
+                    thread.moment.registers[14] = answer.unwrap_or_else(|e| e as u64);
+                }
+            }
+            ..32 => self.fault(m),
+            n if n == cpu::WORD.into() || n >= cpu::DEVICES as u64 => {} // `go_on` looks
+            _ => self.me().turn_over = true,
+        }
+    }
+
+    /// All other processors leave this program. They need the lock to come back, so until we are done,
+    /// nobody runs it, and nobody uses its tables or remembers what they said.
+    pub fn alone(&mut self, p: &Rc<Program>) {
+        let me = cpu::number();
+        let there = |n: &usize| *n != me && self.threads.get(&self.processors[*n].current).is_some_and(|t| Rc::ptr_eq(&t.program, p));
+        let all: Vec<usize> = (0..self.processors.len()).filter(there).collect();
+        let runs = |n: &usize| !INSIDE[*n].load(Ordering::SeqCst);
+        all.iter().copied().filter(runs).for_each(cpu::interrupt);
+        for n in all {
+            while runs(&n) {
+                core::hint::spin_loop();
+            }
+            // It waits now, so its time counts up to here, and not once more later.
+            let since = core::mem::replace(&mut self.processors[n].since, NEVER);
+            p.ran.set(p.ran.get() + nanos().saturating_sub(since));
+        }
+    }
+
     fn first(&mut self, file: &[u8], files: &[u8], files_at: u64) -> Result<(), &'static str> {
         const FULL: &str = "there is not enough memory";
         const WRONG: &str = "it is no program";
@@ -160,7 +271,7 @@ impl System {
             }
         }
         p.threads.set(p.threads.get() + 1);
-        self.threads.insert(self.last, Thread { program: p.clone(), moment, fpu: Box::new(Fpu::new()), own, helper: 0, pause: None });
+        self.threads.insert(self.last, Thread { program: p.clone(), moment, fpu: Box::new(Fpu::new()), home: usize::MAX, own, helper: 0, pause: None });
         self.ready.push_back(self.last);
         Ok(self.last.into())
     }
@@ -181,9 +292,10 @@ impl System {
 
     /// The current thread does not go on now.
     pub fn pause(&mut self, why: Pause, until: u64) {
-        let Some(t) = self.threads.get_mut(&self.current) else { return };
+        let id = self.current();
+        let Some(t) = self.threads.get_mut(&id) else { return };
         match why {
-            Pause::Again => t.moment.at -= 2, // back to the call, which has two bytes
+            Pause::Again => t.moment.at -= 2, // back to the call
             Pause::On(_) => t.moment.registers[14] = error::TIME as u64,
         }
         t.pause = Some((why, until));
@@ -194,6 +306,7 @@ impl System {
         if p.held.replace(yes) == yes {
             return;
         }
+        self.alone(p);
         let of_it = |t: &Thread| Rc::ptr_eq(&t.program, p);
         self.ready.retain(|id| self.threads.get(id).is_some_and(|t| !of_it(t)));
         if !yes {
@@ -217,9 +330,6 @@ impl System {
 
     pub fn end_thread(&mut self, id: u32) {
         let Some(t) = self.threads.remove(&id) else { return };
-        if self.loaded == id {
-            self.loaded = 0;
-        }
         t.program.threads.set(t.program.threads.get() - 1);
         t.program.limit.give(1);
         if t.program.threads.get() == 0 {
@@ -232,16 +342,9 @@ impl System {
             return;
         }
         // Its tables go away now, so nobody may use them.
-        self.root = memory::root();
-        cpu::use_tables(self.root);
-        let loaded = self.loaded;
-        self.threads.retain(|id, t| {
-            let stays = !Rc::ptr_eq(&t.program, p);
-            if !stays && *id == loaded {
-                self.loaded = 0;
-            }
-            stays
-        });
+        self.alone(p);
+        self.no_tables();
+        self.threads.retain(|_, t| !Rc::ptr_eq(&t.program, p));
         p.limit.give(p.threads.take());
         p.end(how);
         if self.first.as_ref().is_some_and(|first| Rc::ptr_eq(first, p)) {
@@ -258,7 +361,7 @@ impl System {
     }
 
     fn fault(&mut self, m: &Moment) {
-        let Some(p) = self.threads.get(&self.current).map(|t| t.program.clone()) else { return };
+        let Some(p) = self.threads.get(&self.current()).map(|t| t.program.clone()) else { return };
         let mut how = Ended { why: why::FAULT, code: m.number, at: m.at, wanted: 0 };
         if m.number == 14 {
             how.wanted = cpu::wanted();
@@ -273,8 +376,16 @@ impl System {
         self.end(&p, how);
     }
 
-    /// Runs the next thread. Without one, the processor sleeps.
-    fn go_on(&mut self) -> ! {
+    /// This processor uses only the kernel's own tables.
+    fn no_tables(&mut self) {
+        self.me().root = memory::root();
+        cpu::use_tables(memory::root());
+    }
+
+    /// Runs the next thread. It comes back only when there is none.
+    fn go_on(&mut self) {
+        let me = cpu::number();
+        self.me().idle = false;
         loop {
             // A driver goes on at once, before all others.
             let before = woken();
@@ -289,7 +400,7 @@ impl System {
                 {
                     t.pause = None;
                     self.ready.push_front(id);
-                    self.turn_over = true;
+                    self.processors[me].turn_over = true;
                 }
             }
             for id in before {
@@ -301,7 +412,7 @@ impl System {
                 }
             }
             let mut next = NEVER;
-            if self.turn_over || self.ready.is_empty() {
+            if self.processors[me].turn_over || self.ready.is_empty() {
                 let now = nanos();
                 for (id, t) in &mut self.threads {
                     match t.pause {
@@ -327,49 +438,62 @@ impl System {
                 }
             }
             let runs = |s: &System, id: &u32| s.threads.get(id).is_some_and(|t| t.pause.is_none() && !t.program.held.get());
-            if !self.turn_over && runs(self, &self.current) {
+            if !self.me().turn_over && runs(self, &self.current()) {
                 self.go(false);
             }
-            if runs(self, &self.current) {
-                self.ready.push_back(self.current);
+            let old = take(&mut self.me().current);
+            if runs(self, &old) {
+                self.ready.push_back(old);
             }
-            self.current = 0;
+            if let Some(t) = self.threads.get_mut(&old) {
+                t.fpu.save(); // perhaps it goes on on another processor
+            }
             while let Some(id) = self.ready.pop_front() {
-                if runs(self, &id) {
-                    self.current = id;
+                if runs(self, &id) && self.processors.iter().all(|p| p.current != id) {
+                    self.me().current = id;
                     self.go(true);
                 }
             }
-            wake_at(next);
-            cpu::sleep();
-            self.turn_over = true;
+            self.no_tables();
+            (self.me().idle, self.me().turn_over) = (true, true);
+            return wake_at(next);
         }
     }
 
     /// Goes on with the current thread. `new`: its turn begins now.
     fn go(&mut self, new: bool) -> ! {
-        self.turn_over = false;
-        if self.loaded != self.current {
-            if let Some(old) = self.threads.get_mut(&self.loaded) {
-                old.fpu.save();
-            }
-            if let Some(t) = self.threads.get(&self.current) {
-                t.fpu.load();
-                cpu::own_data(t.own);
-            }
-            self.loaded = self.current;
+        let me = cpu::number();
+        let p = &mut self.processors[me];
+        p.turn_over = false;
+        let Some(t) = self.threads.get_mut(&p.current) else { cpu::stop() };
+        if p.loaded != p.current || t.home != me {
+            t.fpu.load();
+            cpu::own_data(t.own);
+            (p.loaded, t.home) = (p.current, me);
         }
         if new {
             let next = self.threads.values().filter_map(|t| t.pause.as_ref().map(|(_, until)| *until)).min().unwrap_or(NEVER);
             wake_at(next.min(nanos() + TURN));
         }
-        let Some(t) = self.threads.get(&self.current) else { cpu::stop() };
+        // Somebody who sleeps can take the next one. It looks itself if there are even more.
+        if !self.ready.is_empty()
+            && let Some(n) = self.processors.iter().position(|p| p.idle)
+        {
+            self.processors[n].idle = false;
+            cpu::interrupt(n);
+        }
+        let p = &mut self.processors[me];
+        let Some(t) = self.threads.get(&p.current) else { cpu::stop() };
         let root = t.program.root().unwrap_or(memory::root());
-        if memory::changed() | (root != self.root) {
-            self.root = root;
+        if memory::changed() | (root != p.root) {
+            p.root = root;
             cpu::use_tables(root);
         }
-        self.since = nanos();
-        cpu::go(&t.moment)
+        p.since = nanos();
+        // After this, others may change the list, so we take a copy with us.
+        let moment = t.moment;
+        INSIDE[me].store(false, Ordering::SeqCst);
+        unlock();
+        cpu::go(&moment)
     }
 }

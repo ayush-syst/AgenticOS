@@ -76,7 +76,7 @@ fn gifts(me: &Program, numbers: &[u32]) -> Answer<Vec<Handle>> {
 
 /// `None`: the thread sleeps, or it is gone.
 pub fn run(s: &mut System) -> Option<Answer> {
-    let id = s.current;
+    let id = s.current();
     let thread = s.threads.get(&id)?;
     let me = thread.program.clone();
     let r = &thread.moment.registers;
@@ -108,6 +108,16 @@ pub fn run(s: &mut System) -> Option<Answer> {
         call::START => start(s, &me, a, b, c, d),
         call::THREAD => if a < END && b < END && c < END && d < END { s.thread(&me, a, b, c, d) } else { Err(error::ADDRESS) },
         call::INTERRUPT => interrupt(s, &me, a, b, c),
+        // Whoever has a part of the memory at hand must let it go first, also on another processor.
+        call::UNMAP => program(&me, a).and_then(|p| {
+            s.alone(&p);
+            p.change(b, c, None).map(|()| 0)
+        }),
+        call::PROTECT => program(&me, a).and_then(|p| {
+            s.alone(&p);
+            protect(&p, b, c, d)
+        }),
+        call::PROCESSORS => Ok(s.processors()),
         call::STOP => program(&me, a).map(|p| {
             s.end(&p, Ended { why: why::STOPPED, ..Default::default() });
             0
@@ -172,11 +182,6 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             let Thing::Memory(m) = thing(me, b, f as u32)? else { return Err(error::HANDLE) };
             let most = me.handles.borrow_mut().get(b)?.rights;
             program(me, a)?.put(&m, c, d, e, f as u32, most)
-        }
-        call::UNMAP => program(me, a)?.change(b, c, None).map(|()| 0),
-        call::PROTECT => {
-            let p = program(me, a)?;
-            protect(&p, b, c, d)
         }
         call::CHANNEL => {
             enough()?;
@@ -390,7 +395,7 @@ fn wait(s: &mut System, me: &Program, list: u64, count: u64, until: u64) -> Answ
     if hits == 0 && until > nanos() {
         for t in &things {
             if let Some(w) = t.waiting() {
-                w.add(s.current);
+                w.add(s.current());
             }
         }
         s.pause(Pause::Again, until);

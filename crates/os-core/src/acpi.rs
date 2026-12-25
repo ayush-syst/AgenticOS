@@ -31,6 +31,23 @@ pub fn code<'a>(root: u64, to: &mut [&'a [u8]], mut bytes: impl FnMut(u64, usize
     to.iter_mut().zip([main].into_iter().chain(others)).map(|(to, l)| *to = l).count()
 }
 
+/// The numbers of all processors that one can use ("MADT").
+pub fn processors(list: &[u8]) -> impl Iterator<Item = u32> {
+    let mut rest = list.get(44..).unwrap_or_default();
+    core::iter::from_fn(move || {
+        loop {
+            let (one, more) = rest.split_at_checked((*rest.get(1)?).max(2).into())?;
+            rest = more;
+            let n = |at| number::<4>(one, at).unwrap_or(0) as u32;
+            match one[0] {
+                0 if n(4) & 1 == 1 => return Some(one[3].into()),
+                9 if n(8) & 1 == 1 => return Some(n(4)),
+                _ => {}
+            }
+        }
+    })
+}
+
 /// Which old interrupt line arrives where ("MADT").
 #[derive(Debug, PartialEq)]
 pub struct Lines {
@@ -118,6 +135,22 @@ mod tests {
         list.extend([7, 0]); // it has no size
         assert!(Lines::read(&list).is_some());
         assert_eq!(Lines::read(&list[..52]), None);
+    }
+
+    #[test]
+    fn processors_that_are_there_count() {
+        let mut list = vec![0; 44];
+        list.extend([0, 8, 0, 7, 1, 0, 0, 0]);
+        list.extend([0, 8, 1, 8, 0, 0, 0, 0]); // turned off
+        list.extend([1, 12, 0, 0, 0, 0, 0xC0, 0xFE, 0, 0, 0, 0]);
+        list.extend([0, 8, 2, 9, 3, 0, 0, 0]);
+        list.extend([9, 16, 0, 0, 44, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]); // the new kind
+        assert_eq!(processors(&list).collect::<Vec<_>>(), [7, 9, 300]);
+        for end in 0..list.len() {
+            assert!(processors(&list[..end]).count() < 3);
+        }
+        list.extend([0, 0, 0, 0]); // no size: it still ends
+        assert_eq!(processors(&list).count(), 3);
     }
 
     #[test]

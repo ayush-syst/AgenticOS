@@ -220,6 +220,11 @@ pub fn ran(p: &Handle) -> Answer {
     ask!(RAN, p.0)
 }
 
+/// So many processors run programs now.
+pub fn processors() -> u64 {
+    ask!(PROCESSORS).unwrap_or(1)
+}
+
 /// Ends a program at once.
 pub fn stop(p: &Handle) -> Answer {
     ask!(STOP, p.0)

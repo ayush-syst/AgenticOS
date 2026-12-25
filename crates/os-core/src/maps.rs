@@ -1,6 +1,7 @@
 //! The processor's tables that say which address means which place in the memory, and what may be
 //! done there. There are four steps of tables. Each table has 512 entries.
 use crate::pages::PAGE;
+use core::sync::atomic::{Ordering, fence};
 
 pub const LARGE_PAGE: usize = 512 * PAGE;
 
@@ -50,6 +51,8 @@ pub fn map(m: &mut impl Memory, root: u64, address: u64, place: u64, size: usize
         }
         // The last table decides what is allowed. The others only pass it on.
         let next = if old & PRESENT != 0 { old & PLACE } else { m.empty().ok_or("no memory is left for a table")? };
+        // Another processor can use these tables now, so a new one must be empty before it is found.
+        fence(Ordering::Release);
         // SAFETY: `at` is a table of ours.
         unsafe { (*m.table(at))[entry(address, step)] = next | PRESENT | WRITE | (old | may) & USER };
         at = next;
@@ -59,6 +62,7 @@ pub fn map(m: &mut impl Memory, root: u64, address: u64, place: u64, size: usize
     if *to & PRESENT != 0 {
         return Err("this address has a page already");
     }
+    fence(Ordering::Release); // the same for what is in the page
     *to = place | may | PRESENT | if last == 1 { LARGE } else { 0 };
     Ok(())
 }
