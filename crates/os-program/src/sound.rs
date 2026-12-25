@@ -3,6 +3,7 @@
 use crate::manager::{Service, serve};
 use crate::virtio::{DATA, Virtio};
 use crate::{Answer, Handle, now, pack, say, sleep, unpack};
+use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use os_core::abi::error;
@@ -20,7 +21,7 @@ pub const CLOSE: u64 = 2;
 pub const READ: u64 = 3;
 /// (end), bytes -> so many it took. Only whole numbers for all sides.
 pub const WRITE: u64 = 4;
-/// (end) -> bytes that nobody heard yet
+/// (end) -> bytes that the speaker did not say yet, or that nobody took from the microphone yet
 pub const LEFT: u64 = 5;
 
 pub const SPEAKER: u64 = 1;
@@ -39,8 +40,9 @@ const HEAD: usize = 4;
 const STATUS: usize = 8;
 /// Where the card's answer to an order for itself begins.
 const ANSWER: usize = TALK + 512;
-/// Of what the microphone heard, we keep so many pieces. The oldest ones go first.
-const MOST_HEARD: usize = 100;
+/// Of what the microphone heard, we keep so many pieces: 40 seconds, and at most 8 MB. On a busy computer,
+/// whoever listens can be some seconds late. The oldest ones go first.
+const MOST_HEARD: usize = 2000;
 
 const GOOD: u32 = 0x8000;
 const WHAT: u32 = 0x100;
@@ -69,7 +71,7 @@ struct End {
     /// Places that the card does not have now, and how many bytes are in each one that it has.
     free: Vec<u16>,
     inside: [usize; PLACES],
-    heard: Vec<Vec<u8>>,
+    heard: VecDeque<Vec<u8>>,
 }
 
 struct Sound {
@@ -91,7 +93,7 @@ pub fn run(control: &Handle, given: [Handle; 3], parts: [u64; 5]) -> Answer<()> 
         let (formats, speeds) = (all(8), all(16));
         let channels = [25, 26].map(|at| s.v.shared.get::<u8>(ANSWER + 4 + at));
         let free = (0..places).collect();
-        s.ends[place].get_or_insert(End { stream, formats, speeds, channels, owner: None, piece: 0, moment: 1, starts: false, free, inside: [0; PLACES], heard: vec![] });
+        s.ends[place].get_or_insert(End { stream, formats, speeds, channels, owner: None, piece: 0, moment: 1, starts: false, free, inside: [0; PLACES], heard: VecDeque::new() });
     }
     serve(control, &mut s)
 }
@@ -131,9 +133,9 @@ impl Sound {
                     let mut piece = vec![0; (size - STATUS).min(e.piece)];
                     self.v.shared.read(place(1, one) + HEAD, &mut piece);
                     if e.heard.len() >= MOST_HEARD {
-                        e.heard.remove(0);
+                        e.heard.pop_front();
                     }
-                    e.heard.push(piece);
+                    e.heard.push_back(piece);
                 }
                 e.inside[one as usize] = 0;
                 e.free.push(one);
@@ -253,18 +255,18 @@ impl Sound {
             READ if n == 1 => {
                 let a = a.min(crate::files::MOST as u64);
                 let mut all = vec![];
-                while let Some(piece) = e.heard.first_mut() {
+                while let Some(piece) = e.heard.front_mut() {
                     let count = piece.len().min(a as usize - all.len());
                     all.extend(piece.drain(..count));
                     if !piece.is_empty() {
                         break;
                     }
-                    e.heard.remove(0);
+                    e.heard.pop_front();
                 }
                 Ok(all)
             }
             WRITE if n == 0 => self.write(data).map(|n| pack(&[n])),
-            LEFT => Ok(pack(&[e.inside.iter().sum::<usize>() as u64])),
+            LEFT => Ok(pack(&[(e.inside.iter().sum::<usize>() + e.heard.iter().map(Vec::len).sum::<usize>()) as u64])),
             _ => Err(error::VALUE),
         }
     }

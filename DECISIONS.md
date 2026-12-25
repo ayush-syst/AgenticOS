@@ -550,6 +550,7 @@ The image is the same for the same source, version, key and version of Rust. The
 | When is the microphone on? | From the moment when a program opens it until it closes it or ends. The driver says "on" and "off" in the log | So a mistake in the window can't leave an open ear |
 | How do the ears and the voice get their files? | The window can read the files of our signed system in memory. Nobody copies them | 180 MB would be there twice |
 | Does the driver wait for the card? | Only a moment, for orders. For sound it answers at once, and the helper asks again | One slow reader can't block the other end |
+| What if the window is late, on a busy computer? | The driver keeps the last 40 seconds. When the user lets go, the window still takes what waits there | It kept 2 seconds before. In a test on a busy computer, the start of a sentence was lost |
 | How much memory does the window get? | At most 768 MB, before 384 MB | The ears need it while they listen |
 
 The image with the voice needs more than 128 MB of memory to start. The test of small computers uses one without these files.

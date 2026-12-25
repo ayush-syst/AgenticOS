@@ -234,6 +234,17 @@ fn hears(manager: &Handle) {
         try_it([sound::CLOSE, microphone, 0, 0], b"").unwrap();
     }
     listen(&to, 48_000);
+    // Whoever is some seconds late still gets all of it.
+    let waits = || number(try_it([sound::LEFT, microphone, 0, 0], b""));
+    let late = 5 * 2 * 48_000;
+    while waits() < late {
+        sleep(20_000_000);
+    }
+    let mut got = 0;
+    while got < late {
+        got += try_it([sound::READ, microphone, late - got, 0], b"").unwrap().len() as u64;
+    }
+    assert!(waits() < late, "it is taken");
     assert_eq!(try_it([sound::WRITE, speaker, 0, 0], b"xx"), Err(error::RIGHT));
     // The driver ends while the microphone is on. The next one works.
     if let Some(driver) = found.pop() {
