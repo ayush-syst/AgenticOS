@@ -38,7 +38,8 @@ numbers! {
         RECEIVE = 10,
         /// (list of `Wait`, count, time) -> how many are true. Sleeps until one is.
         WAIT = 11,
-        /// (name, bytes, limit of memory in bytes) -> handle
+        /// (name, bytes, limit of memory in bytes) -> handle. It ends at the latest when the program ends
+        /// that made it.
         PROGRAM = 12,
         /// (program, first command, stack, handle): the handle goes over. Its number there is in `rdi`.
         START = 13,

@@ -477,8 +477,9 @@ Somebody reads the whole kernel from the first line to the last, and asks at eac
 
 1. Programs make random calls with random numbers, some of them good ones: several programs at once, each with several threads, on several processors. They hold, stop and change each other. The kernel never makes a mistake, it goes on, and at the end all memory is free again.
 2. No memory can be written and run at the same time, not when a program asks for it at once, and not when it changes the rights later.
-3. A thread that waits for something and then ends leaves nothing behind in the kernel, also after 20,000 times.
-4. If the processor has the mistake "Meltdown", the kernel says so at the start.
+3. When a program ends, all programs that it made end too. So nobody lives on without anybody who can stop it.
+4. A thread that waits for something and then ends leaves nothing behind in the kernel, also after 20,000 times.
+5. If a processor of Intel does not say that it is free of the mistake "Meltdown", the kernel says so at the start.
 
 What the kernel does not protect against:
 

@@ -590,6 +590,22 @@ The reader was also tried with a copy of the lists of a real laptop. It read all
 | How much memory? | At most 2 GB. It looks first how much is free | A computer with little memory goes on without it |
 | Is it the same speed? | It answers about as fast, but it needs longer to get ready | Our disk driver does one thing after the other |
 
+## 44. The security check of our own kernel
+
+The whole kernel was read again, line by line. And programs made hundreds of thousands of random calls, on one to twelve processors.
+
+| Found | What we did |
+|---|---|
+| A program could start another one, let it stand still, and end. Nobody could reach the other one any more, and it kept its memory for ever. The random calls found this | When a program ends, all that it made end too |
+| The kernel remembered each thread that ever waited for a thing, also after the thread ended. This list grew slowly | It forgets those that ended before the list grows |
+| A program could ask for memory that it can write and run at the same time | The kernel refuses this. So a mistake in a program is harder to use |
+
+| Question | Decision | Why |
+|---|---|---|
+| Do we protect against processors with "Meltdown"? | No. The kernel says at the start if a processor can have it | It needs two sets of tables for each program. New processors don't have the mistake |
+| Can an evil driver take over the computer? | Yes, through its device. Only our own drivers get this right | A wall against this needs a driver for each kind of computer. It comes with the spare laptop, if at all |
+| Did somebody from outside check it? | No | Before others use it, somebody who did not write it should read it |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

@@ -49,6 +49,8 @@ pub fn woken() -> Vec<u32> {
 pub struct Limit {
     pub pages: usize,
     used: Cell<usize>,
+    /// Its program has ended.
+    over: Cell<bool>,
     above: Option<Rc<Limit>>,
 }
 
@@ -57,7 +59,7 @@ const DEEPEST: usize = 64;
 
 impl Limit {
     pub fn new(pages: usize) -> Rc<Limit> {
-        Rc::new(Limit { pages, used: Cell::new(0), above: None })
+        Rc::new(Limit { pages, used: Cell::new(0), over: Cell::new(false), above: None })
     }
 
     /// A limit for a new program.
@@ -65,7 +67,12 @@ impl Limit {
         if self.all().count() >= DEEPEST {
             return Err(error::MEMORY);
         }
-        Ok(Rc::new(Limit { pages: pages.min(self.pages), used: Cell::new(0), above: Some(self.clone()) }))
+        Ok(Rc::new(Limit { pages: pages.min(self.pages), used: Cell::new(0), over: Cell::new(false), above: Some(self.clone()) }))
+    }
+
+    /// Has the program ended, or one that made it?
+    pub fn is_over(&self) -> bool {
+        self.all().any(|l| l.over.get())
     }
 
     /// This one and all above it.
@@ -649,6 +656,7 @@ impl Program {
             return;
         }
         self.ended.set(how);
+        self.limit.over.set(true);
         let handles = take(&mut *self.handles.borrow_mut());
         self.limit.give(handles.1 + self.tables.take());
         drop(handles);

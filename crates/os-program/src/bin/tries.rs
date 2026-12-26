@@ -60,6 +60,7 @@ fn begin(from: Handle) {
         ("memory that goes away", goes_away),
         ("stopped in the middle", stopped),
         ("nothing stays of those who waited", waited),
+        ("nobody lives longer than its maker", with_its_maker),
         ("random calls", random_calls),
         ("all memory comes back", all_comes_back),
     ];
@@ -345,6 +346,16 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                     at[0].write_volatile(n);
                     at[1].write_volatile(n);
                 }
+            }
+            "makes two" => {
+                // One of them stands still, so it could never end by itself.
+                let size = usize::from_le_bytes(receive(from).unwrap().bytes.try_into().unwrap());
+                let me = core::slice::from_raw_parts(map(&given[0], size, right::READ).unwrap(), size);
+                let (a, b) = (child(me, "loop", 8 * MB, vec![]), child(me, "loop", 8 * MB, vec![]));
+                hold(&a.0, true).unwrap();
+                let never = Handle(raw(call::PROGRAM, &[0, 0, MB as u64]).unwrap() as u32);
+                send(from, &[], vec![a.0, b.0, never]).unwrap();
+                let _ = receive(from);
             }
             "random" => {
                 // A partner, a channel to it, an event, and where the random numbers begin.
@@ -1025,17 +1036,47 @@ extern "efiapi" fn guesses(seed: u64) -> ! {
             0 => random(),
             n => n % 40,
         };
-        // Those would end it too soon. Half of the programs may stop themselves and their partner.
-        if [call::END, call::END_THREAD, call::SAY].contains(&what) || what == call::STOP && seed & 4 == 0 {
+        // With these, a program soon destroys itself or its partner, so they are rare.
+        let hard = [call::STOP, call::UNMAP, call::PROTECT, call::HELPER, call::HELPER_STACK].contains(&what);
+        if [call::END, call::END_THREAD, call::SAY].contains(&what) || hard && random() % 128 != 0 {
             continue;
         }
+        // Mostly the right kind of number at each place, else no call would come far.
+        let kinds = match what {
+            call::COPY => "hr",
+            call::MAP => "phzazr",
+            call::UNMAP => "paz",
+            call::PROTECT => "pazr",
+            call::SEND => "hasas",
+            call::RECEIVE => "hasasa",
+            call::WAIT => "as",
+            call::PROGRAM => "asz",
+            call::START => "haaa",
+            call::THREAD => "aaaa",
+            call::SLEEP_ON => "as",
+            call::CLOSE | call::SET | call::SIZE | call::RAN | call::HOLD => "hs",
+            call::ENDED => "ha",
+            call::MEMORY => "z",
+            call::CHANNEL | call::WAKE | call::OWN_DATA | call::HELPER_STACK => "as",
+            _ => "",
+        };
         let mut with = [0; 6];
-        for w in &mut with {
-            *w = match random() % 16 {
-                0 => random(),
-                1 => random() % 64,
-                n => ODD[(random() as usize + n as usize) % ODD.len()].load(Relaxed),
-            };
+        for (n, w) in with.iter_mut().enumerate() {
+            let (kind, any) = (kinds.as_bytes().get(n), random() as usize);
+            *w = ODD[match kind {
+                _ if any % 16 == 0 => any / 16 % ODD.len(),
+                Some(b'p') => 0,
+                Some(b's') => any / 16 % 6,
+                Some(b'r') => any / 16 % 5,
+                Some(b'z') => [0, 6, 7][any / 16 % 3],
+                Some(b'a') => 8 + any / 16 % 6,
+                Some(b'h') => 22 + any / 16 % 10,
+                _ => any / 16 % ODD.len(),
+            }]
+            .load(Relaxed);
+            if any % 256 == 0 {
+                *w = random();
+            }
         }
         if [call::WAIT, call::SLEEP_ON].contains(&what) {
             with[2] = with[2].min(raw(call::NOW, &[]).unwrap_or(0) + 100_000); // not for ever
@@ -1060,8 +1101,7 @@ fn random_calls(me: &[u8]) {
             let things = vec![both[1 - n].0.copy(right::ALL).unwrap(), line, event.copy(right::ALL).unwrap()];
             send(side, &(seed + 10 * n as u64).to_le_bytes(), things).unwrap();
         }
-        // Each one can let the other one stand still, or send itself in a circle for ever. How far they come
-        // until we stop them does not matter.
+        // Each one can let the other one stand still. How far they come until we stop them does not matter.
         for _ in 0..200 {
             let mut all = both.each_ref().map(|(p, _)| Wait { handle: p.0, want: news::ENDED, got: 0 });
             let _ = wait(&mut all, now() + 1_000_000);
@@ -1075,19 +1115,34 @@ fn random_calls(me: &[u8]) {
             assert_ne!(ended(p).unwrap().why, why::NOT);
         }
     };
-    // The kernel's own memory grows with the most that it ever needed. If something stays each time, there
-    // are never 20 rounds with the same number at the end.
-    let free = || raw(call::FREE, &[log().into()]).unwrap();
-    let (mut last, mut same, mut seed) = (0, 0, 0);
-    while same < 20 {
-        round(seed * 100);
-        seed += 1;
-        let now = free();
-        same = if now == last { same + 1 } else { 0 };
-        last = now;
-        assert!(seed < 1000, "something stays: {now} pages are free");
+    // Only the kernel of this test tells this: the pieces that it keeps, and the pages that no program has.
+    let kept = || {
+        let mut all = [0u64; 2];
+        raw(call::FREE, &[log().into(), all.as_mut_ptr() as u64]).unwrap();
+        all
+    };
+    (0..10).for_each(round);
+    let before = kept();
+    (10..150).for_each(round);
+    // A few can differ: lists that grew, and what waits to be thrown away.
+    let after = kept();
+    assert!(after[0] <= before[0] + 10 && after[1] + 4 >= before[1], "something stays: {before:?}, and now {after:?}");
+}
+
+fn with_its_maker(me: &[u8]) {
+    let code = memory(me.len()).unwrap();
+    let at = map(&code, me.len(), right::READ | right::WRITE).unwrap();
+    // SAFETY: the memory is new and large enough.
+    unsafe { at.copy_from_nonoverlapping(me.as_ptr(), me.len()) };
+    let (maker, side) = child(me, "makes two", 32 * MB, vec![code]);
+    send(&side, &me.len().to_le_bytes(), vec![]).unwrap();
+    let both = receive(&side).unwrap().handles;
+    raw(call::STOP, &[maker.0.into()]).unwrap();
+    for p in &both[..2] {
+        assert_eq!(ended(p).unwrap().why, why::STOPPED);
     }
-    say!("random calls: {seed} rounds");
+    // And nobody can start the third one any more.
+    assert_eq!(raw(call::START, &[both[2].0.into(), 0x10000, 0x10000, 0]), Err(error::VALUE));
 }
 
 /// The kernel makes this 0 when the last thread of `waited` is gone.
@@ -1096,7 +1151,7 @@ static THERE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new
 /// Waits a moment for this event, and ends.
 extern "efiapi" fn waits_once(event: u64) -> ! {
     let mut one = [Wait { handle: event as u32, want: news::SET, got: 0 }];
-    let _ = wait(&mut one, now() + 1);
+    let _ = wait(&mut one, now() + 100_000);
     let _ = raw(call::END_THREAD, &[THERE.as_ptr() as u64]);
     unreachable!()
 }

@@ -253,6 +253,8 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             _ => Err(error::HANDLE),
         },
         call::FREE => match thing(me, a, right::READ)? {
+            #[cfg(feature = "tries")]
+            Thing::Log if b != 0 => me.write(b, bytes(&memory::kept())).map(|()| 0),
             Thing::Log => Ok(memory::free() as u64),
             _ => Err(error::HANDLE),
         },
@@ -418,7 +420,7 @@ fn sleep_on(s: &mut System, me: &Program, address: u64, value: u32, until: u64) 
 
 fn start(s: &mut System, me: &Rc<Program>, number: u64, first: u64, stack: u64, gift: u64) -> Answer {
     let p = program(me, number)?;
-    if number == 0 || p.threads.get() > 0 || p.ended.get().why != 0 {
+    if number == 0 || p.threads.get() > 0 || p.limit.is_over() {
         return Err(error::VALUE);
     }
     if first >= END || stack >= END {

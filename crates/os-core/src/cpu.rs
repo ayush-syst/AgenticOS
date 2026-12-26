@@ -434,7 +434,8 @@ pub fn me() -> u32 {
     __cpuid(1).ebx >> 24
 }
 
-/// Programs can read all memory on this processor, whatever the tables say ("Meltdown").
+/// Perhaps programs can read all memory on this processor, whatever the tables say ("Meltdown"): it is from
+/// Intel, and does not say that it is free of this.
 pub fn leaks() -> bool {
     let intel = __cpuid(0).ebx == u32::from_le_bytes(*b"Genu");
     let tells = __cpuid(0).eax >= 7 && __cpuid_count(7, 0).edx >> 29 & 1 == 1;

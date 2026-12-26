@@ -342,7 +342,17 @@ impl System {
         }
     }
 
+    /// The program is over, and with it all that it made, and what those made. Else one that stands still, and
+    /// that nobody knows any more, would keep its memory for ever.
     pub fn end(&mut self, p: &Rc<Program>, how: Ended) {
+        self.end_one(p, how);
+        let below: Vec<_> = self.threads.values().map(|t| &t.program).filter(|q| q.limit.is_over()).cloned().collect();
+        for one in below {
+            self.end_one(&one, Ended { why: why::STOPPED, ..Default::default() });
+        }
+    }
+
+    fn end_one(&mut self, p: &Rc<Program>, how: Ended) {
         if p.ended.get().why != 0 {
             return;
         }

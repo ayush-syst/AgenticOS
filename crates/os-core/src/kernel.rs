@@ -214,7 +214,7 @@ pub extern "sysv64" fn run(found: *const Found) -> ! {
     let mb = found.memory >> 20;
     say!("memory: {mb} MB, {} pages of it are free", pages.free());
     if cpu::leaks() {
-        say!("this processor has the mistake \"Meltdown\": the walls between programs are weak");
+        say!("this processor does not say that it is free of the mistake \"Meltdown\": the walls between programs can be weak");
     }
     say!("files: {} KB", found.files.1.div_ceil(1024));
     let mut bytes = |at: u64, size: usize| {

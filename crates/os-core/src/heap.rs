@@ -17,6 +17,11 @@ impl Heap {
         Heap { free: [0; 48], next: start, end }
     }
 
+    /// So many bytes it has taken so far. It never gives any back.
+    pub const fn size(&self, start: usize) -> usize {
+        self.next - start
+    }
+
     fn kind(layout: Layout) -> usize {
         layout.size().max(layout.align()).max(16).next_power_of_two().trailing_zeros() as usize
     }
