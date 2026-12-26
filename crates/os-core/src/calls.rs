@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr::copy_nonoverlapping;
-use os_core::abi::{BUTTON, END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, MOST_WAITS, Wait, call, error, news, right, why};
+use os_core::abi::{BUTTON, END, Ended, GIFTS, MESSAGE, MESSAGE_LINE, MOST_WAITS, Wait, call, error, may_be, news, right, why};
 use os_core::maps::DEVICE;
 use os_core::pages::PAGE;
 
@@ -176,9 +176,7 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
         }
         call::MAP => {
             enough()?;
-            if f > (right::READ | right::WRITE | right::RUN).into() {
-                return Err(error::VALUE);
-            }
+            may_be(u32::try_from(f).map_err(|_| error::VALUE)?)?;
             let Thing::Memory(m) = thing(me, b, f as u32)? else { return Err(error::HANDLE) };
             let most = me.handles.borrow_mut().get(b)?.rights;
             program(me, a)?.put(&m, c, d, e, f as u32, most)
@@ -255,6 +253,8 @@ fn simple(me: &Rc<Program>, what: u64, [a, b, c, d, e, f]: [u64; 6]) -> Answer {
             _ => Err(error::HANDLE),
         },
         call::FREE => match thing(me, a, right::READ)? {
+            #[cfg(feature = "tries")]
+            Thing::Log if b != 0 => me.write(b, bytes(&memory::kept())).map(|()| 0),
             Thing::Log => Ok(memory::free() as u64),
             _ => Err(error::HANDLE),
         },
@@ -371,10 +371,9 @@ fn interrupt(s: &mut System, me: &Program, number: u64, line: u64, to: u64) -> A
 }
 
 fn protect(p: &Program, from: u64, size: u64, rights: u64) -> Answer {
-    if rights > (right::READ | right::WRITE | right::RUN).into() {
-        return Err(error::VALUE);
-    }
-    p.change(from, size, Some(rights as u32)).map(|()| 0)
+    let rights = u32::try_from(rights).map_err(|_| error::VALUE)?;
+    may_be(rights)?;
+    p.change(from, size, Some(rights)).map(|()| 0)
 }
 
 /// `None`: nothing is true yet, so the thread sleeps and asks again later.
@@ -395,7 +394,7 @@ fn wait(s: &mut System, me: &Program, list: u64, count: u64, until: u64) -> Answ
     if hits == 0 && until > nanos() {
         for t in &things {
             if let Some(w) = t.waiting() {
-                w.add(s.current());
+                w.add(s.current(), |id| s.threads.contains_key(&id));
             }
         }
         s.pause(Pause::Again, until);
@@ -421,7 +420,7 @@ fn sleep_on(s: &mut System, me: &Program, address: u64, value: u32, until: u64) 
 
 fn start(s: &mut System, me: &Rc<Program>, number: u64, first: u64, stack: u64, gift: u64) -> Answer {
     let p = program(me, number)?;
-    if number == 0 || p.threads.get() > 0 || p.ended.get().why != 0 {
+    if number == 0 || p.threads.get() > 0 || p.limit.is_over() {
         return Err(error::VALUE);
     }
     if first >= END || stack >= END {

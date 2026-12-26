@@ -148,6 +148,17 @@ impl Drop for Space {
     }
 }
 
+/// For tests: so many pieces the kernel has now, and so many pages that are free or in its store. Both stay
+/// the same if nothing gets lost.
+#[cfg(feature = "tries")]
+pub fn kept() -> [u64; 2] {
+    let store = PIECES.0.borrow().size(HEAP).div_ceil(PAGE);
+    [COUNT.load(Ordering::Relaxed), (free() + store) as u64]
+}
+
+#[cfg(feature = "tries")]
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
 struct Pieces;
 static PIECES: Alone<RefCell<Heap>> = Alone(RefCell::new(Heap::new(HEAP, HEAP + HEAP_SIZE)));
 
@@ -164,11 +175,15 @@ unsafe impl GlobalAlloc for Pieces {
                     })
             })
         };
+        #[cfg(feature = "tries")]
+        COUNT.fetch_add(1, Ordering::Relaxed);
         // SAFETY: see above.
         unsafe { PIECES.0.borrow_mut().take(layout, more) }
     }
 
     unsafe fn dealloc(&self, piece: *mut u8, layout: Layout) {
+        #[cfg(feature = "tries")]
+        COUNT.fetch_sub(1, Ordering::Relaxed);
         // SAFETY: it comes from `alloc`.
         unsafe { PIECES.0.borrow_mut().give(piece, layout) }
     }

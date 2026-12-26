@@ -38,7 +38,8 @@ numbers! {
         RECEIVE = 10,
         /// (list of `Wait`, count, time) -> how many are true. Sleeps until one is.
         WAIT = 11,
-        /// (name, bytes, limit of memory in bytes) -> handle
+        /// (name, bytes, limit of memory in bytes) -> handle. It ends at the latest when the program ends
+        /// that made it.
         PROGRAM = 12,
         /// (program, first command, stack, handle): the handle goes over. Its number there is in `rdi`.
         START = 13,
@@ -116,6 +117,18 @@ numbers! {
         /// It has changed in the meantime.
         CHANGED = -11,
         CALL = -12,
+    }
+}
+
+/// What an address may be. None can be written and run at the same time. The same memory can still lie at
+/// two addresses.
+pub fn may_be(rights: u32) -> Result<(), i64> {
+    if rights & !(right::READ | right::WRITE | right::RUN) != 0 {
+        Err(error::VALUE)
+    } else if rights & right::WRITE != 0 && rights & right::RUN != 0 {
+        Err(error::RIGHT)
+    } else {
+        Ok(())
     }
 }
 

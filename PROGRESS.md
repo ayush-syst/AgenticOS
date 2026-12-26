@@ -70,10 +70,10 @@ Then type, for example, "Pay 20 rupees to Test Shop for a pen". To end it, click
 | 7. The internet, over a network card | Done, in a virtual machine |
 | 8. Updates that we signed, and a recovery disk that repairs a computer that does not start | Done, in a virtual machine |
 | 9. The rest of Phase 1: the voice, the battery and sleep, several processors, the planning model | Done, in a virtual machine |
-| 10. A security check of the whole kernel | Not done |
+| 10. A security check of the whole kernel | Done, in a virtual machine |
 | 11. Good enough for every day, on one real laptop | Waits for a spare laptop |
 
-The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk, the internet, updates, the voice, the battery, sleep and the planning model. The MascotOS that you normally start is still the one with Linux, until the security check (step 10) is done.
+The Mascot now runs on our own kernel, without Linux: the board, typed commands, test payments, files, memory, the encrypted disk, the internet, updates, the voice, the battery, sleep and the planning model. The MascotOS that you normally start is still the one with Linux, because your files are on its disk, and our own kernel can't read that disk.
 
 **Try the one with our own kernel:**
 
