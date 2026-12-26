@@ -580,6 +580,16 @@ The reader was also tried with a copy of the lists of a real laptop. It read all
 | What if the clock of a processor says something else? | It has to stay away. The clock of the firmware shows this. Smaller differences never let the time go back | All programs trust the time |
 | How many do we use? | At most 64 | That is enough for laptops |
 
+## 43. The planning model on our own kernel
+
+| Question | Decision | Why |
+|---|---|---|
+| What runs there? | The same file as on Linux, as a third program beside the window and the service | One model, one set of tests |
+| What may it do? | Read its own disk, and answer at one address. The disk's driver refuses everything but reading, and the program that connects others refuses every other call | The model reads what others wrote. If somebody tricks it, it has nothing to steal and nobody to tell |
+| Who finds its disk? | "house" reads the first bytes of each disk, once | The model never sees another disk |
+| How much memory? | At most 2 GB. It looks first how much is free | A computer with little memory goes on without it |
+| Is it the same speed? | It answers about as fast, but it needs longer to get ready | Our disk driver does one thing after the other |
+
 ## Needs Ayush
 
 Ayush decided on 24 December 2026 that both of these wait. Nothing here is downloaded.

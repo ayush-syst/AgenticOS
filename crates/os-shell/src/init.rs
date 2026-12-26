@@ -315,9 +315,10 @@ pub fn model(program: &str) -> Option<Command> {
 }
 
 /// The process of the planning model. It opens the model's disk and takes calls from programs in
-/// this computer. Then it gives everything else away, and only after that it reads the disk.
-pub fn think() -> Result<(), String> {
-    let disk = fs::File::open(disk::model().ok_or("there is no planning model")?).map_err(|e| e.to_string())?;
+/// this computer. Then it gives everything else away, and only after that it reads the disk. `disk`: our own
+/// kernel says which one.
+pub fn think(disk: Option<PathBuf>) -> Result<(), String> {
+    let disk = fs::File::open(disk.or_else(disk::model).ok_or("there is no planning model")?).map_err(|e| e.to_string())?;
     let calls = TcpListener::bind("127.0.0.1:11434").map_err(|e| e.to_string())?; // where Ollama is on Windows
     shut_in()?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).clamp(1, 4));

@@ -13,7 +13,7 @@ use os_core::archive;
 use os_program::linux::{self, Start};
 use os_program::machine::Machine;
 use os_program::manager::{Manager, drive, find, form, name, options};
-use os_program::{Handle, Message, channel, end, ended, files, format, hold, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, sound, start, stop, unpack, wait};
+use os_program::{Handle, Message, channel, disk, end, ended, files, format, hold, house, log_copy, log_to, map, now, pack, ran, receive, say, send, size, sleep, sound, start, stop, talk, unpack, wait};
 
 fn begin(from: Handle) {
     let Ok(mut m) = receive(&from) else { return };
@@ -25,6 +25,8 @@ fn begin(from: Handle) {
         "user" => user(&m.handles[0]),
         "asks" => asks(&m.handles[0], m.bytes.len() > 8),
         "hears" => hears(&m.handles[0]),
+        "whole" => assert!(os_program::clients::Disk::new(&m.handles[0], "disk1").unwrap().keep().is_ok()),
+        "model" => model(&m.handles[0]),
         "house" => keep_house(m),
         "crashes" => crashes(&m.handles[0], &m.handles[1]),
         name => drive(name, &from, m),
@@ -271,6 +273,33 @@ fn asks(manager: &Handle, sound: bool) {
     assert_ne!(unpack::<1>(&receive(manager).unwrap().bytes).unwrap().0, [0]);
 }
 
+/// Has the rights of the planning model, and asks for more.
+fn model(manager: &Handle) {
+    let ask = |to: &Handle, numbers: &[u64], more: Vec<Handle>| {
+        send(to, &pack(numbers), more).unwrap();
+        unpack::<1>(&receive(to).unwrap().bytes).unwrap().0[0] as i64
+    };
+    let line = || {
+        let [a, b] = channel().unwrap();
+        (a, vec![b])
+    };
+    let disk = &find(manager, "disk1").unwrap()[0];
+    assert_eq!(ask(disk, &[disk::INFO, 0, 0], vec![]), 0);
+    assert_eq!(ask(disk, &[disk::READ, 0, 1], vec![]), 0);
+    for what in [disk::WRITE, disk::KEEP, 9] {
+        assert_eq!(ask(disk, &[what, 0, 1], vec![]), error::RIGHT);
+    }
+    let talk = &find(manager, "talk0").unwrap()[0];
+    let (_here, there) = line();
+    assert_eq!(ask(talk, &[talk::LISTEN, 11434], there), 0);
+    for order in [[talk::LISTEN, 0], [talk::LISTEN, 11435], [talk::CALL, 11434], [talk::CALL, 1]] {
+        assert_eq!(ask(talk, &order, line().1), error::RIGHT, "{order:?}");
+    }
+    for name in ["files0", "disk0", "net0", "screen0", "keys0", "sound0", "update0"] {
+        assert_eq!(find(manager, name).err(), Some(error::RIGHT), "{name}");
+    }
+}
+
 /// The real house, but "crashes" gets each program that it starts.
 fn keep_house(m: Message) {
     let ([started], _) = unpack(&m.bytes[8..]).unwrap();
@@ -296,22 +325,26 @@ fn crashes(watch: &Handle, manager: &Handle) {
         m.handles.remove(0)
     };
     let runs = |p: &Handle| wait(&mut [Wait { handle: p.0, want: 0, got: 0 }], 0).is_err();
-    let (service, window) = (next("service"), next("window"));
+    let (model, service, window) = (next("model"), next("service"), next("window"));
     // The house has a channel to this one, and has to ask the next one.
     stop(&find(manager, "update0").unwrap()[1]).unwrap();
     sleep(3 * SECOND);
-    // As while the computer sleeps: both stand still, whatever they were doing, and then go on.
-    for p in [&window, &service] {
+    // As while the computer sleeps: all stand still, whatever they were doing, and then go on.
+    for p in [&window, &service, &model] {
         hold(p, true).unwrap();
     }
-    let before = [&window, &service].map(|p| ran(p).unwrap());
+    let before = [&window, &service, &model].map(|p| ran(p).unwrap());
     sleep(2 * SECOND);
-    assert_eq!([&window, &service].map(|p| ran(p).unwrap()), before, "they should stand still");
-    for p in [&window, &service] {
+    assert_eq!([&window, &service, &model].map(|p| ran(p).unwrap()), before, "they should stand still");
+    for p in [&window, &service, &model] {
         hold(p, false).unwrap();
     }
     sleep(2 * SECOND);
-    assert!([&window, &service].iter().zip(before).all(|(p, before)| runs(p) && ran(p).unwrap() > before), "they should go on");
+    // The model has nothing to do.
+    assert!(runs(&model) && [&window, &service].iter().zip(before).all(|(p, before)| runs(p) && ran(p).unwrap() > before), "they should go on");
+    stop(&model).unwrap();
+    let model = next("model");
+    assert!(runs(&window) && runs(&service), "a mistake of the model ended the others");
     stop(&window).unwrap();
     let window = next("window");
     assert!(runs(&service), "a mistake of the window ended the service");
@@ -333,7 +366,7 @@ fn crashes(watch: &Handle, manager: &Handle) {
         say!("INSIDE: the {name} needs {part}% of the processor while nobody does anything");
         assert!(part < 50, "it should sleep");
     }
-    assert!(runs(&window) && runs(&service));
+    assert!(runs(&window) && runs(&service) && runs(&model));
     say!("INSIDE: the window and the service came back: ok");
     // The house still wants to tell somebody.
     loop {
@@ -438,6 +471,15 @@ fn first(m: Message) {
         let who = i.role("asks", if may.contains(&"sound0") { "sound" } else { "" }, may);
         i.manager.run();
         check("nobody else gets the keys", good(&ended(&who).unwrap()));
+    }
+    if state == files::state::NONE {
+        let who = i.role("model", "", &["disk1 read", "talk0 listen=11434"]);
+        i.manager.run();
+        check("the model can only read its disk and answer", good(&ended(&who).unwrap()));
+        // Another program with the whole disk is not refused.
+        let whole = i.role("whole", "", &["disk1"]);
+        i.manager.run();
+        check("the same disk, for somebody who may do all", good(&ended(&whole).unwrap()));
     }
     for open in [false, true, false] {
         i.manager.open = open;

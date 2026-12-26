@@ -1,6 +1,7 @@
 //! Keeps the house: asks for the password, starts the window and the agent's service, starts each one
 //! again after a mistake, and ends all in the right order. On Linux, the first process does this
 //! (`os-shell/src/init.rs`), and both speak in the same way with the password screen.
+use crate::clients::Disk;
 use crate::files::{self, how, state};
 use crate::linux::{self, Start};
 use crate::manager::{GIVEN_UP, find};
@@ -18,9 +19,15 @@ pub const PASSWORD: [&str; 5] = ["screen0", "keys0", "mouse0", "power0", "files0
 /// The service has the data and the way to the internet, and no device.
 pub const SERVICE: [&str; 3] = ["talk0 listen", "net0", "files0 /sys=r /data=w /home/Mascot=w /run/mascot=w /run/meeting=w /tmp=w"];
 
+/// The planning model answers only here, and may also read its own disk. It has nothing else.
+const MODEL: &str = "talk0 listen=11434";
+
 /// What the house itself may use, beside bringing others. "alone": while the computer sleeps, nobody else
 /// gets the keys. "woke": the network looks for its address again.
-pub const HOUSE: [&str; 11] = ["others", "screen0", "keys0 alone", "power0 alone", "net0 woke", "update0", "sound0", "sound1", "sound2", "sound3", "files0 /=w keys"];
+pub const HOUSE: [&str; 19] = [
+    "others", "disk0 read", "disk1 read", "disk2 read", "disk3 read", "disk4 read", "disk5 read", "disk6 read", "disk7 read",
+    "screen0", "keys0 alone", "power0 alone", "net0 woke", "update0", "sound0", "sound1", "sound2", "sound3", "files0 /=w keys",
+];
 
 const OF_WINDOW: [&str; 4] = ["HOME=/run/screen", "XDG_RUNTIME_DIR=/run/screen", MEETING, TIME];
 const OF_SERVICE: [&str; 6] = ["HOME=/home/Mascot", "XDG_RUNTIME_DIR=/run/mascot", MEETING, TIME, "MASCOT_HOME=/data", "MASCOT_FOLDER=/home/Mascot"];
@@ -30,8 +37,10 @@ const TIME: &str = "TZ=IST-5:30"; // India, until there is a place to choose it
 
 /// So much memory the window may use, and also the service.
 const LIMIT: usize = 768 << 20;
+/// And the planning model.
+const LIMIT_OF_MODEL: usize = 2 << 30;
 /// So much the house needs. What the programs use that it starts counts for it, too.
-pub const MEMORY: usize = (32 << 20) + 2 * LIMIT;
+pub const MEMORY: usize = (32 << 20) + 2 * LIMIT + LIMIT_OF_MODEL;
 /// The window ends with this number when the user wants the computer to sleep.
 const SLEEP: u64 = 3;
 /// And with this one when the user wants the newer system.
@@ -71,6 +80,9 @@ pub struct House<'a> {
     offer: Option<String>,
     /// The board was on the screen, so this system works.
     works: bool,
+    /// The disk with the planning model, if there is one, and the program that uses it.
+    brain: Option<String>,
+    model: Option<Handle>,
     /// For tests: who gets each program that we start.
     pub watch: Option<Handle>,
 }
@@ -91,7 +103,7 @@ fn is_good(e: &Ended) -> bool {
 impl<'a> House<'a> {
     pub fn new(manager: Handle, me: &'a [u8], mascot: &'a [u8], system: Handle, started: u64) -> Answer<House<'a>> {
         let files = one(&manager, "files0")?;
-        Ok(House { manager, me, mascot, system, started, files, lost: true, stale: false, gone: false, key: None, update: None, asked: false, offer: None, works: false, watch: None })
+        Ok(House { manager, me, mascot, system, started, files, lost: true, stale: false, gone: false, key: None, update: None, asked: false, offer: None, works: false, brain: None, model: None, watch: None })
     }
 
     pub fn run(&mut self) -> Answer<u64> {
@@ -106,6 +118,8 @@ impl<'a> House<'a> {
         if self.ask_update(update::RECOVERY).is_some_and(|(yes, _)| yes == 1) {
             return self.repair();
         }
+        self.brain = (0..8).map(|n| format!("disk{n}")).find(|name| Disk::new(&self.manager, name).and_then(|mut d| d.read(0, 1)).is_ok_and(|b| b.starts_with(b"GGUF")));
+        self.think();
         let disk = self.state() != state::NONE;
         let mut service = Service::No;
         if disk && !self.open(false, &service) {
@@ -123,6 +137,10 @@ impl<'a> House<'a> {
                 break end;
             }
         };
+        // It holds nothing that could be lost.
+        if let Some(p) = self.model.take() {
+            let _ = crate::stop(&p);
+        }
         if let Service::Yes(p) = service {
             // It ends by itself: the window has told it.
             let _ = wait(&mut [Wait { handle: p.0, want: news::ENDED, got: 0 }], now() + PATIENCE);
@@ -143,6 +161,13 @@ impl<'a> House<'a> {
         }
         say!("starting again");
         Ok(AGAIN)
+    }
+
+    /// Starts the planning model, if there is one. What it says about its mistakes is thrown away.
+    fn think(&mut self) {
+        let Some(disk) = &self.brain else { return };
+        let may = format!("{disk} read");
+        self.model = self.start(&["model", "think", &format!("/dev/{disk}")], &[MODEL, &may], &[], None, true).inspect_err(|e| say!("model: error {e}")).ok();
     }
 
     fn check_log(&self) -> Answer<()> {
@@ -250,7 +275,7 @@ impl<'a> House<'a> {
     /// a closed laptop in a bag would never sleep.
     fn sleep(&mut self, service: &Service, window: Option<&Handle>) {
         let _ = self.ask(&[files::KEEP, files::BY_PATH], b""); // perhaps the battery gets empty
-        let held: Vec<&Handle> = window.into_iter().chain(if let Service::Yes(p) = service { Some(p) } else { None }).collect();
+        let held: Vec<&Handle> = window.into_iter().chain(if let Service::Yes(p) = service { Some(p) } else { None }).chain(&self.model).collect();
         let hold = |yes| {
             for p in &held {
                 let _ = hold(p, yes); // it can have ended
@@ -369,7 +394,7 @@ impl<'a> House<'a> {
         receive(&self.manager)?;
         // Only the board hears and speaks, and needs the files for it.
         let system = if words == ["window", "shell"] { Some(self.system.copy(right::READ | right::GIVE)?) } else { None };
-        let p = linux::launch(self.me, self.mascot, Start { words, settings, first, quiet, system }, self.started, LIMIT, there)?;
+        let p = linux::launch(self.me, self.mascot, Start { words, settings, first, quiet, system }, self.started, if words[0] == "model" { LIMIT_OF_MODEL } else { LIMIT }, there)?;
         if let Some(to) = &self.watch {
             let _ = send(to, words[0].as_bytes(), vec![p.copy(right::ALL)?]);
         }
@@ -453,7 +478,10 @@ impl<'a> House<'a> {
                 window = self.start(&["window", "shell"], &WINDOW, &OF_WINDOW, None, false).inspect_err(|e| say!("window: error {e}")).ok();
             }
             self.look_for_update();
-            let all = [window.as_ref(), if let Service::Yes(p) = &*service { Some(p) } else { None }];
+            if self.model.is_none() {
+                self.think();
+            }
+            let all = [window.as_ref(), if let Service::Yes(p) = &*service { Some(p) } else { None }, self.model.as_ref()];
             // Something did not start, or the board is not there yet: again in a second.
             let soon = self.update.is_some() && !self.asked && self.offer.is_none();
             let until = if soon || window.is_none() || matches!(service, Service::No) { now() + SECOND } else { NEVER };
@@ -470,6 +498,11 @@ impl<'a> House<'a> {
                 }
                 say!("window: it ended, starting it again");
                 window = None;
+                sleep(SECOND);
+            }
+            if self.model.as_ref().and_then(how).is_some() {
+                say!("model: it ended, starting it again");
+                self.model = None;
                 sleep(SECOND);
             }
             if let Service::Yes(p) = service

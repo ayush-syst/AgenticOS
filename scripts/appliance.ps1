@@ -3,12 +3,14 @@
 # the encrypted disk of the virtual machine, "disk\mascot.img". It holds the user's data. To begin
 # with an empty one, move that file away.
 #   appliance.ps1           build the image and start it in a window
+#   appliance.ps1 own       the same with our own kernel in place of Linux (Phase 2). It has its own disk,
+#                           "disk\own.img", because it keeps the files in another way
 #   appliance.ps1 build     only build the image
 #   appliance.ps1 test      run the acceptance tests of SPEC.md in the virtual machine
 #   appliance.ps1 get       only get the base files (270 MB) into the folder "base"
 #   appliance.ps1 core      only build the images with our own kernel (Phase 2). The same source, version
 #                           and key always give the same bytes, in any folder.
-param([ValidateSet('start', 'build', 'test', 'get', 'core')][string]$do = 'start',
+param([ValidateSet('start', 'own', 'build', 'test', 'get', 'core')][string]$do = 'start',
   [long]$version = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), [string]$key = 'keys\system.key',
   [string]$ears = 'ears', [string]$voice = 'voice')
 $ErrorActionPreference = 'Stop'
@@ -187,21 +189,22 @@ if ($do -eq 'core') {
 }
 Get-Base
 if ($do -eq 'get') { return }
-Build-Image
+if ($do -eq 'own') { Build-Common; Build-Core } else { Build-Image }
 if ($do -eq 'build') { return }
-if ($do -eq 'start') {
+if ($do -in 'start', 'own') {
+  $image, $disk = if ($do -eq 'own') { 'core', 'disk\own.img' } else { 'mascot-os', 'disk\mascot.img' }
   'Close the window or press "Turn off" to end it.'
   New-Item -ItemType Directory -Force disk | Out-Null
-  New-Disk disk\mascot.img 1GB
+  New-Disk $disk 1GB
   # QEMU would let two virtual machines write to one disk, and that destroys it.
-  try { [IO.File]::Open("$PWD\disk\mascot.img", 'Open', 'ReadWrite', 'None').Close() }
-  catch { throw 'MascotOS is running already, or another program uses disk\mascot.img.' }
+  try { [IO.File]::Open("$PWD\$disk", 'Open', 'ReadWrite', 'None').Close() }
+  catch { throw 'MascotOS is running already, or another program uses its disk.' }
   $more = @()
   $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
   if (-not (Get-Brain)) { 'There is no planning model on this computer (lfm3:1.7b in Ollama). It starts without one, and does only clear commands.' }
   elseif ($free -lt 3) { 'Windows has only {0:n1} GB of free memory. The planning model needs 3 GB, so it starts without it. To use it, close some programs and start again.' -f $free }
   else { $more = $thinking }
-  Run $qemu @(Get-Machine mascot-os) @cable @sound @more -drive "if=virtio,format=raw,file=$PWD\disk\mascot.img" -name MascotOS -serial "file:$out\serial.log"
+  Run $qemu @(Get-Machine $image) @cable @sound @more -drive "if=virtio,format=raw,file=$PWD\$disk" -name MascotOS -serial "file:$out\serial.log"
   return
 }
 
@@ -295,25 +298,27 @@ try {
 }
 # The planning model needs much memory and many processors, so each of these runs alone.
 $env:MASCOT_THINKING = $thinking -join "`n"
-Run cargo test --locked -p os-shell --test boot it_plans '--' --ignored --nocapture
+Run cargo test --locked -p os-shell --test boot it_plans '--' --ignored --nocapture --test-threads=1
 Run cargo test --locked --release -p thinker --test known '--' --ignored --test-threads=1
 Run cargo test --locked --release -p agent-core --lib most_free_requests '--' --ignored --nocapture
-# The image in a real window, as "start" shows it.
-$log2 = "$out\window.log"
-if (Test-Path $log2) { Remove-Item $log2 }
-$options = @(Get-Machine mascot-os) + $cable + $sound + @('-name', 'MascotOS', '-serial', "file:$log2")
-$machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru
-try {
-  $end = (Get-Date).AddSeconds(60)
-  do {
-    Start-Sleep 1
-    $shown = (Test-Path $log2) -and (Select-String -Quiet 'the board is on the screen' $log2)
-  } until ($shown -or $machine.HasExited -or (Get-Date) -gt $end)
-} finally {
-  if (-not $machine.HasExited) { $machine.Kill() }
+# Both images in a real window, as "start" and "own" show them.
+foreach ($image in 'mascot-os', 'core') {
+  $log2 = "$out\window-$image.log"
+  if (Test-Path $log2) { Remove-Item $log2 }
+  $options = @(Get-Machine $image) + $cable + $sound + @('-name', 'MascotOS', '-serial', "file:$log2")
+  $machine = Start-Process $qemu ($options | ForEach-Object { "`"$_`"" }) -PassThru
+  try {
+    $end = (Get-Date).AddSeconds(60)
+    do {
+      Start-Sleep 1
+      $shown = (Test-Path $log2) -and (Select-String -Quiet 'the board is on the screen' $log2)
+    } until ($shown -or $machine.HasExited -or (Get-Date) -gt $end)
+  } finally {
+    if (-not $machine.HasExited) { $machine.Kill() }
+  }
+  if (-not $shown) { throw "The image $image does not start in a window. See $log2." }
+  "In a window: the board is on the screen ($image)"
 }
-if (-not $shown) { throw "The image does not start in a window. See $log2." }
-'In a window: the board is on the screen'
 Get-Content $log | Select-String '^INSIDE|^test result|FAILED|panicked'
 if (-not (Select-String -Quiet '^INSIDE: all passed' $log)) { throw "Tests inside the appliance failed. See $log." }
 'All tests of the appliance passed.'

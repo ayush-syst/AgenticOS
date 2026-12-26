@@ -7,9 +7,11 @@ mod load;
 mod online;
 mod talk;
 
+use crate::clients;
+use crate::disk::SECTOR;
 use crate::files::{self, Facts, how};
 use crate::manager::find;
-use crate::{Handle, Lock, Message, end, log, map, memory, now, pack, receive, say, send, sleep, unpack};
+use crate::{Handle, Lock, Message, end, format, log, map, memory, now, pack, receive, say, send, sleep, unpack};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -119,6 +121,8 @@ enum What {
     /// A file of our system.
     Part(&'static [u8], Lock<usize>),
     Sound(Sound),
+    /// A whole disk, only to read: its size, and where the program is.
+    Disk(Lock<clients::Disk<'static>>, u64, Lock<u64>),
     File(File),
     Talk(Talk),
     Screen(Screen),
@@ -415,12 +419,19 @@ impl Linux {
         os_core::archive::file(self.system, name)
     }
 
-    fn open(&self, path: Vec<u8>, flags: u64, mode: u64) -> Answer {
+    fn open(&'static self, path: Vec<u8>, flags: u64, mode: u64) -> Answer {
         let has = |bit: u64| flags & bit != 0;
         let what = match &path[..] {
             b"/dev/null" => What::Nothing,
             b"/dev/urandom" | b"/dev/random" => What::Random,
             _ if let Some(device) = devices::open(&path) => device?,
+            _ if let Some(name) = path.strip_prefix(b"/dev/").filter(|n| n.starts_with(b"disk")) => {
+                let mut disk = clients::Disk::new(&self.manager, &text(name)).map_err(|_| no::NOT_FOUND)?;
+                let size = disk.info().map_err(|_| no::BROKEN)?.0 * SECTOR as u64;
+                What::Disk(Lock::new(disk), size, Lock::new(0))
+            }
+            // What is free in the whole computer.
+            b"/proc/meminfo" => What::Text(format!("MemAvailable: {} kB\n", ask!(FREE, log()).unwrap_or(0) * 4).into_bytes(), Lock::new(0)),
             _ if let Some(part) = self.part(&path) => What::Part(part, Lock::new(0)),
             _ if let Some(text) = online::file(&path) => What::Text(text?, Lock::new(0)),
             _ => {
