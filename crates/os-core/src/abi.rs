@@ -120,7 +120,8 @@ numbers! {
     }
 }
 
-/// What memory may be. Nothing can be written and run at the same time.
+/// What an address may be. None can be written and run at the same time. The same memory can still lie at
+/// two addresses.
 pub fn may_be(rights: u32) -> Result<(), i64> {
     if rights & !(right::READ | right::WRITE | right::RUN) != 0 {
         Err(error::VALUE)

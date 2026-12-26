@@ -598,7 +598,7 @@ The whole kernel was read again, line by line. And in each test run, programs ma
 |---|---|
 | A program could start another one, let it stand still, and end. Nobody could reach the other one any more, and it kept its memory for ever. The random calls found this | When a program ends, all that it made end too |
 | The kernel remembered each thread that ever waited for a thing, also after the thread ended. This list grew slowly | It forgets those that ended before the list grows |
-| A program could ask for memory that it can write and run at the same time | The kernel refuses this. So a mistake in a program is harder to use |
+| A program could ask for an address that it can write and run at the same time | The kernel refuses this. So a mistake in a program is harder to use. An evil program can still put the same memory at two addresses |
 
 | Question | Decision | Why |
 |---|---|---|
