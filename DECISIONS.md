@@ -592,7 +592,7 @@ The reader was also tried with a copy of the lists of a real laptop. It read all
 
 ## 44. The security check of our own kernel
 
-The whole kernel was read again, line by line. And programs made hundreds of thousands of random calls, on one to twelve processors.
+The whole kernel was read again, line by line. And in each test run, programs make about five million random calls, on one to twelve processors.
 
 | Found | What we did |
 |---|---|

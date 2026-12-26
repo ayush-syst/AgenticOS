@@ -366,7 +366,7 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                 let stack = memory(4 * PAGE).unwrap();
                 let top = map(&stack, 4 * PAGE, right::READ | right::WRITE).unwrap() as u64 + PAGE as u64;
                 let page = PAGE as u64;
-                let good = [0, 1, 2, 3, 7, 64, page, 4 * page, at, at + 8, at + page - 4, at + 5 * page, top, guesses as *const () as u64, &raw const ODD as u64, 0x1_0000_0000, 0x7FFF_FFFF_F000, 0x8000_0000_0000, 0xFFFF_8000_0010_0000, 0xFFFF_FFFF_8000_0000, u64::MAX - 7, u64::MAX];
+                let good = [0, 1, 2, 3, 7, 64, page, 4 * page, at, at + 8, at + page - 4, at + 5 * page, at + 9 * page, guesses as *const () as u64, &raw const ODD as u64, 0x1_0000_0000, 0x7FFF_FFFF_F000, 0x8000_0000_0000, 0xFFFF_8000_0010_0000, 0xFFFF_FFFF_8000_0000, u64::MAX - 7, u64::MAX];
                 for (to, n) in ODD.iter().zip(good.into_iter().chain(given.iter().map(|h| h.0.into()))) {
                     to.store(n, core::sync::atomic::Ordering::Relaxed);
                 }
@@ -1018,7 +1018,7 @@ fn stopped(me: &[u8]) {
     assert_eq!(free(), before, "to the last page");
 }
 
-/// Numbers that make a call go far. What a call gives comes in, too, because it can be a new handle.
+/// Numbers that make a call go far. New handles come in, too.
 static ODD: [core::sync::atomic::AtomicU64; 32] = [const { core::sync::atomic::AtomicU64::new(0) }; 32];
 
 /// Random calls with random numbers. The same `seed` begins with the same calls.
@@ -1037,7 +1037,7 @@ extern "efiapi" fn guesses(seed: u64) -> ! {
             n => n % 40,
         };
         // With these, a program soon destroys itself or its partner, so they are rare.
-        let hard = [call::STOP, call::UNMAP, call::PROTECT, call::HELPER, call::HELPER_STACK].contains(&what);
+        let hard = [call::STOP, call::THREAD, call::UNMAP, call::PROTECT, call::HELPER, call::HELPER_STACK].contains(&what);
         if [call::END, call::END_THREAD, call::SAY].contains(&what) || hard && random() % 128 != 0 {
             continue;
         }
@@ -1047,8 +1047,8 @@ extern "efiapi" fn guesses(seed: u64) -> ! {
             call::MAP => "phzazr",
             call::UNMAP => "paz",
             call::PROTECT => "pazr",
-            call::SEND => "hasas",
-            call::RECEIVE => "hasasa",
+            call::SEND => "hasaf",
+            call::RECEIVE => "hamama",
             call::WAIT => "as",
             call::PROGRAM => "asz",
             call::START => "haaa",
@@ -1067,6 +1067,8 @@ extern "efiapi" fn guesses(seed: u64) -> ! {
                 _ if any % 16 == 0 => any / 16 % ODD.len(),
                 Some(b'p') => 0,
                 Some(b's') => any / 16 % 6,
+                Some(b'f') => any / 16 % 3,
+                Some(b'm') => 5,
                 Some(b'r') => any / 16 % 5,
                 Some(b'z') => [0, 6, 7][any / 16 % 3],
                 Some(b'a') => 8 + any / 16 % 6,
@@ -1081,10 +1083,24 @@ extern "efiapi" fn guesses(seed: u64) -> ! {
         if [call::WAIT, call::SLEEP_ON].contains(&what) {
             with[2] = with[2].min(raw(call::NOW, &[]).unwrap_or(0) + 100_000); // not for ever
         }
-        if let Ok(n) = raw(what, &with)
-            && n > 64
+        // Two numbers in our own memory: what goes along with a message, or the sides of a new channel.
+        let start = ODD[8].load(Relaxed);
+        let two = |at: u64| (start..start + PAGE as u64).contains(&at).then_some((at & !3) as *mut [u32; 2]);
+        let mut place = || 22 + random() as usize % 10;
+        if what == call::SEND
+            && let Some(at) = two(with[3])
         {
-            ODD[22 + random() as usize % 10].store(n, Relaxed);
+            // SAFETY: this page is only for such things.
+            unsafe { at.write_volatile([0; 2].map(|_| ODD[place()].load(Relaxed) as u32)) };
+        }
+        let Ok(new) = raw(what, &with) else { continue };
+        if [call::COPY, call::MEMORY, call::PROGRAM, call::EVENT].contains(&what) {
+            ODD[place()].store(new, Relaxed);
+        } else if what == call::CHANNEL
+            && let Some(at) = two(with[0])
+        {
+            // SAFETY: the same.
+            unsafe { at.read_volatile() }.map(|n| ODD[place()].store(n.into(), Relaxed));
         }
     }
     let _ = raw(call::END_THREAD, &[0]);
