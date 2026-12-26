@@ -1100,7 +1100,9 @@ extern "efiapi" fn guesses(seed: u64) -> ! {
             && let Some(at) = two(with[0])
         {
             // SAFETY: the same.
-            unsafe { at.read_volatile() }.map(|n| ODD[place()].store(n.into(), Relaxed));
+            for n in unsafe { at.read_volatile() } {
+                ODD[place()].store(n.into(), Relaxed);
+            }
         }
     }
     let _ = raw(call::END_THREAD, &[0]);
