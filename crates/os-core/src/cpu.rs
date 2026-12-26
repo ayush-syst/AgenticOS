@@ -434,6 +434,14 @@ pub fn me() -> u32 {
     __cpuid(1).ebx >> 24
 }
 
+/// Programs can read all memory on this processor, whatever the tables say ("Meltdown").
+pub fn leaks() -> bool {
+    let intel = __cpuid(0).ebx == u32::from_le_bytes(*b"Genu");
+    let tells = __cpuid(0).eax >= 7 && __cpuid_count(7, 0).edx >> 29 & 1 == 1;
+    // SAFETY: it only reads, and the processor has said that this is there. Bit 0: it has no such mistake.
+    intel && !(tells && unsafe { setting(0x10A) } & 1 == 1)
+}
+
 /// Whether the first processor uses the newer way to its timer.
 static NEWER: AtomicBool = AtomicBool::new(false);
 

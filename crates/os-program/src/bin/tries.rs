@@ -59,6 +59,8 @@ fn begin(from: Handle) {
         ("hand in hand", hand_in_hand),
         ("memory that goes away", goes_away),
         ("stopped in the middle", stopped),
+        ("nothing stays of those who waited", waited),
+        ("random calls", random_calls),
         ("all memory comes back", all_comes_back),
     ];
     for (name, test) in all {
@@ -329,7 +331,7 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
             "the last address" => {
                 // The command after "syscall" would be at an address that does not exist.
                 let m = memory(PAGE).unwrap();
-                assert_eq!(raw(call::MAP, &[0, m.0.into(), 0, 0x7FFF_FFFF_F000, PAGE as u64, 7]), Err(error::ADDRESS));
+                assert_eq!(raw(call::MAP, &[0, m.0.into(), 0, 0x7FFF_FFFF_F000, PAGE as u64, 5]), Err(error::ADDRESS));
                 end(7)
             }
             "too much stack" => _ = black_box(deeper(1)),
@@ -343,6 +345,25 @@ fn role(role: &str, from: &Handle, mut given: Vec<Handle>) {
                     at[0].write_volatile(n);
                     at[1].write_volatile(n);
                 }
+            }
+            "random" => {
+                // A partner, a channel to it, an event, and where the random numbers begin.
+                let m = receive(from).unwrap();
+                given.extend(m.handles);
+                given.push(memory(16 * PAGE).unwrap());
+                let at = map(given.last().unwrap(), 16 * PAGE, right::READ | right::WRITE).unwrap() as u64;
+                let stack = memory(4 * PAGE).unwrap();
+                let top = map(&stack, 4 * PAGE, right::READ | right::WRITE).unwrap() as u64 + PAGE as u64;
+                let page = PAGE as u64;
+                let good = [0, 1, 2, 3, 7, 64, page, 4 * page, at, at + 8, at + page - 4, at + 5 * page, top, guesses as *const () as u64, &raw const ODD as u64, 0x1_0000_0000, 0x7FFF_FFFF_F000, 0x8000_0000_0000, 0xFFFF_8000_0010_0000, 0xFFFF_FFFF_8000_0000, u64::MAX - 7, u64::MAX];
+                for (to, n) in ODD.iter().zip(good.into_iter().chain(given.iter().map(|h| h.0.into()))) {
+                    to.store(n, core::sync::atomic::Ordering::Relaxed);
+                }
+                let seed = u64::from_le_bytes(m.bytes.try_into().unwrap());
+                for n in 1..4 {
+                    raw(call::THREAD, &[guesses as *const () as u64, top + n * page, seed + n, 0]).unwrap();
+                }
+                guesses(seed)
             }
             "count with four" => {
                 for _ in 0..3 {
@@ -762,6 +783,12 @@ fn rights_of_memory(me: &[u8]) {
     assert_eq!(writes, [true; 5]);
     let writes: Vec<_> = (0..5).map(|n| raw(call::CHANNEL, &[at + n * page]).is_ok()).collect();
     assert_eq!(writes, [true, false, true, false, true]);
+    // Nothing can be written and run at the same time.
+    for (rights, good) in [(right::WRITE | right::RUN, false), (7, false), (right::READ | right::RUN, true), (right::READ | right::WRITE, true)] {
+        let wanted = if good { Ok(()) } else { Err(error::RIGHT) };
+        assert_eq!(raw(call::MAP, &[0, m.0.into(), 0, 0, page, rights.into()]).map(|_| ()), wanted, "{rights}");
+        assert_eq!(raw(call::PROTECT, &[0, at + page, page, rights.into()]).map(|_| ()), wanted, "{rights}");
+    }
 }
 
 fn wrong_calls(_: &[u8]) {
@@ -978,6 +1005,122 @@ fn stopped(me: &[u8]) {
     let before = free();
     (0..100).for_each(round);
     assert_eq!(free(), before, "to the last page");
+}
+
+/// Numbers that make a call go far. What a call gives comes in, too, because it can be a new handle.
+static ODD: [core::sync::atomic::AtomicU64; 32] = [const { core::sync::atomic::AtomicU64::new(0) }; 32];
+
+/// Random calls with random numbers. The same `seed` begins with the same calls.
+extern "efiapi" fn guesses(seed: u64) -> ! {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mut next = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut random = || {
+        next ^= next << 13;
+        next ^= next >> 7;
+        next ^= next << 17;
+        next >> 8
+    };
+    for _ in 0..3000 {
+        let what = match random() % 64 {
+            0 => random(),
+            n => n % 40,
+        };
+        // Those would end it too soon. Half of the programs may stop themselves and their partner.
+        if [call::END, call::END_THREAD, call::SAY].contains(&what) || what == call::STOP && seed & 4 == 0 {
+            continue;
+        }
+        let mut with = [0; 6];
+        for w in &mut with {
+            *w = match random() % 16 {
+                0 => random(),
+                1 => random() % 64,
+                n => ODD[(random() as usize + n as usize) % ODD.len()].load(Relaxed),
+            };
+        }
+        if [call::WAIT, call::SLEEP_ON].contains(&what) {
+            with[2] = with[2].min(raw(call::NOW, &[]).unwrap_or(0) + 100_000); // not for ever
+        }
+        if let Ok(n) = raw(what, &with)
+            && n > 64
+        {
+            ODD[22 + random() as usize % 10].store(n, Relaxed);
+        }
+    }
+    let _ = raw(call::END_THREAD, &[0]);
+    unreachable!()
+}
+
+/// Two programs with four threads each make random calls, again and again. The test outside sees if the
+/// kernel makes a mistake.
+fn random_calls(me: &[u8]) {
+    let round = |seed: u64| {
+        let event = Handle(raw(call::EVENT, &[]).unwrap() as u32);
+        let both = [0; 2].map(|_| child(me, "random", 4 * MB, vec![]));
+        for (n, (line, (_, side))) in channel().unwrap().into_iter().zip(&both).enumerate() {
+            let things = vec![both[1 - n].0.copy(right::ALL).unwrap(), line, event.copy(right::ALL).unwrap()];
+            send(side, &(seed + 10 * n as u64).to_le_bytes(), things).unwrap();
+        }
+        // Each one can let the other one stand still, or send itself in a circle for ever. How far they come
+        // until we stop them does not matter.
+        for _ in 0..200 {
+            let mut all = both.each_ref().map(|(p, _)| Wait { handle: p.0, want: news::ENDED, got: 0 });
+            let _ = wait(&mut all, now() + 1_000_000);
+            if all.iter().all(|w| w.got != 0) {
+                break;
+            }
+            both.iter().for_each(|(p, _)| _ = hold(p, false));
+        }
+        for (p, _) in &both {
+            let _ = raw(call::STOP, &[p.0.into()]);
+            assert_ne!(ended(p).unwrap().why, why::NOT);
+        }
+    };
+    // The kernel's own memory grows with the most that it ever needed. If something stays each time, there
+    // are never 20 rounds with the same number at the end.
+    let free = || raw(call::FREE, &[log().into()]).unwrap();
+    let (mut last, mut same, mut seed) = (0, 0, 0);
+    while same < 20 {
+        round(seed * 100);
+        seed += 1;
+        let now = free();
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+        assert!(seed < 1000, "something stays: {now} pages are free");
+    }
+    say!("random calls: {seed} rounds");
+}
+
+/// The kernel makes this 0 when the last thread of `waited` is gone.
+static THERE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Waits a moment for this event, and ends.
+extern "efiapi" fn waits_once(event: u64) -> ! {
+    let mut one = [Wait { handle: event as u32, want: news::SET, got: 0 }];
+    let _ = wait(&mut one, now() + 1);
+    let _ = raw(call::END_THREAD, &[THERE.as_ptr() as u64]);
+    unreachable!()
+}
+
+/// The kernel remembers who waits. Threads that ended must not fill its memory.
+fn waited(_: &[u8]) {
+    use core::sync::atomic::Ordering::SeqCst;
+    let event = Handle(raw(call::EVENT, &[]).unwrap() as u32);
+    let stack = memory(4 * PAGE).unwrap();
+    let top = map(&stack, 4 * PAGE, right::READ | right::WRITE).unwrap() as u64 + 4 * PAGE as u64;
+    let free = || raw(call::FREE, &[log().into()]).unwrap();
+    let round = || {
+        for _ in 0..1000 {
+            THERE.store(1, SeqCst);
+            raw(call::THREAD, &[waits_once as *const () as u64, top, event.0.into(), 0]).unwrap();
+            while THERE.load(SeqCst) == 1 {
+                let _ = raw(call::SLEEP_ON, &[THERE.as_ptr() as u64, 1, abi::NEVER]);
+            }
+        }
+    };
+    round();
+    let before = free();
+    (0..20).for_each(|_| round());
+    assert!(free() + 5 > before, "{before} pages were free, and now {}", free());
 }
 
 fn all_comes_back(me: &[u8]) {

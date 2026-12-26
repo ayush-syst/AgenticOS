@@ -300,7 +300,7 @@ fn all_passed(vm: Vm) {
     assert!(all.contains("DRIVERS: all passed") && all.contains("there is no second disk") && !all.contains("FAULT: "), "{all}");
     assert!(all.contains("a name FORGED made a mistake") && !all.contains("\nFORGED"), "{all}");
     let count = all.matches("first: TEST ").count();
-    assert!(count >= 17, "{count}");
+    assert!(count >= 19, "{count}");
     println!("inside our own kernel: {count} tests passed");
 }
 

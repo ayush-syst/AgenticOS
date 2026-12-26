@@ -25,9 +25,13 @@ pub struct Waiting(RefCell<Vec<u32>>);
 static WOKEN: Alone<RefCell<Vec<u32>>> = Alone(RefCell::new(Vec::new()));
 
 impl Waiting {
-    pub fn add(&self, thread: u32) {
+    /// `lives`: is this thread still there?
+    pub fn add(&self, thread: u32, lives: impl Fn(u32) -> bool) {
         let mut all = self.0.borrow_mut();
         if !all.contains(&thread) {
+            if all.len() == all.capacity() {
+                all.retain(|id| lives(*id)); // before it grows
+            }
             all.push(thread);
         }
     }
